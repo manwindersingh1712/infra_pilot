@@ -10,12 +10,23 @@
 # Certificates: Let's Encrypt by default (CADDY_TLS_ISSUER=acme, ACME_EMAIL).
 # CADDY_TLS_ISSUER=internal uses Caddy's local CA instead (smoke test only).
 #
-# No `log` directive on purpose: Caddy writes no access log, so stream tickets
-# (?ticket= on /logs/deployments/:id/stream) are never recorded here.
+# Logs: no access log (no `log` directive in any site). Caddy still writes an
+# error entry for every failed proxied request (http.log.error, e.g. while the
+# API restarts), and that entry carries the request URI. The global `log`
+# block below rewrites the query value of `ticket` to REDACTED in every entry,
+# so a stream ticket (?ticket= on /logs/deployments/:id/stream, valid for 60 s
+# until used) never reaches `docker logs`.
 {
 	email {$ACME_EMAIL}
 	# The container cannot (and need not) add the local CA to a trust store.
 	skip_install_trust
+	log {
+		format filter {
+			request>uri query {
+				replace ticket REDACTED
+			}
+		}
+	}
 }
 
 (edge_tls) {

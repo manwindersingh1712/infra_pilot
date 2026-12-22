@@ -17,7 +17,7 @@ alias dcp='docker compose -f docker-compose.yml -f docker-compose.prod.yml --env
 
 | Service | Listens on the host | Notes |
 |---|---|---|
-| caddy | `0.0.0.0:80`, `0.0.0.0:443` (+ `443/udp`) | The only public listener. `https://API_HOST` -> api:8080; `https://APP_HOST` serves the built cp-ui (baked into the image, `VITE_API_BASE=https://API_HOST`); any other host over plain HTTP -> nginx:80 (tenant apps). Let's Encrypt certificates, kept in the `caddy_data` volume. No access log (stream tickets travel in the query string). Read-only rootfs, all caps dropped except `NET_BIND_SERVICE`. Fixed address `<EDGE_NET_PREFIX>.2` on the internal `edge` network. |
+| caddy | `0.0.0.0:80`, `0.0.0.0:443` (+ `443/udp`) | The only public listener. `https://API_HOST` -> api:8080; `https://APP_HOST` serves the built cp-ui (baked into the image, `VITE_API_BASE=https://API_HOST`); any other host over plain HTTP -> nginx:80 (tenant apps). Let's Encrypt certificates, kept in the `caddy_data` volume. No access log; the error log (failed proxied requests) is kept, and a global log filter rewrites `?ticket=` to `ticket=REDACTED` in every entry (stream tickets travel in the query string). Read-only rootfs, all caps dropped except `NET_BIND_SERVICE`. Fixed address `<EDGE_NET_PREFIX>.2` on the internal `edge` network. |
 | nginx | none | Tenant apps at `http://<serviceId>.<SERVICE_BASE_DOMAIN>/` through Caddy (wildcard DNS). Route files live in the `nginx_routes` volume, written by the worker. |
 | api | none | Reached only by Caddy over the `edge` network. `TRUSTED_PROXIES` is Caddy's /32 and `CORS_ORIGINS` is `https://APP_HOST` (both set by the compose file), so rate limits key on the real client. Read-only rootfs, all caps dropped. |
 | worker | none | Mounts `/var/run/docker.sock`: root-equivalent on the host (spec §12). Read-only rootfs, all caps dropped; writable: `/work` (clones), `/root/.docker` (buildx builder list), `/routes`, `/tmp`. |
@@ -145,6 +145,6 @@ The worker reads `LEGACY_VOLUME_ROOT` itself but the HOST daemon bind-mounts the
 - `.env.production` is never committed (`.gitignore` ignores `.env.*`; only `.env.production.example` is tracked). Check with `git check-ignore -v control-plane-go/.env.production`.
 - Changing `POSTGRES_PASSWORD` after the first start does not change the database user's password: run `ALTER USER` in Postgres first, then update the file and `dcp up -d`.
 - Do not run `down -v` on this project: it deletes the database, the registry and every log.
-- Do not add a `log` directive to the Caddyfile for the API host without filtering the query string: stream tickets travel as `?ticket=`.
+- Keep the global `log { format filter { request>uri query { replace ticket REDACTED } } }` block in the Caddyfile: without it Caddy's error log records stream tickets (`?ticket=`) in clear. A per-site `log` directive (access log) needs the same filter.
 - Editing `infra/caddy/Caddyfile` needs `dcp restart caddy`; changing `API_HOST` needs `dcp up -d --build caddy` (the UI has the API origin built in).
 - To test the overlay on a workstation that runs the dev stack, use `scripts/smoke-prod.sh`: it runs an isolated project (`cp-prodsmoke`) with its own names, loopback ports, networks and volumes, and Caddy with its local CA (`CADDY_TLS_ISSUER=internal`) instead of Let's Encrypt.

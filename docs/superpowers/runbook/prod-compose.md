@@ -1,6 +1,13 @@
 # Runbook: production compose (single VM)
 
-Files: `control-plane-go/docker-compose.yml` (base) + `control-plane-go/docker-compose.prod.yml` (overlay) + `control-plane-go/.env.production` (yours, never committed). Needs Docker Engine with Compose v2.24.4 or newer (`!reset`/`!override`; checked with v5.5.1). Run every command from `control-plane-go/`. Shorthand used below:
+Files: `control-plane-go/docker-compose.yml` (base) + `control-plane-go/docker-compose.prod.yml` (overlay) + `control-plane-go/.env.production` (yours, never committed) + `control-plane-go/infra/caddy/` (Caddyfile, Caddy image with the built UI). Run every command from `control-plane-go/`; the Caddy image is built from `../cp-ui`, so check out the whole repository.
+
+Requirements:
+- **Docker Engine 28.0 or newer.** The registry and the Temporal UI are published on `127.0.0.1` only and have no authentication. Before Engine 28.0, hosts on the same L2 segment could reach ports published on 127.0.0.1 (fixed in moby 28.0), which on a cloud VM with shared L2 neighbours exposes both. Check with `docker version --format '{{.Server.Version}}'`.
+- Docker Compose v2.24.4 or newer (`!reset`/`!override`; checked with v5.5.1).
+- DNS: A/AAAA records for `API_HOST` and `APP_HOST` pointing at the VM, and a wildcard record `*.<SERVICE_BASE_DOMAIN>` for tenant apps. Ports 80 and 443 (TCP, plus 443/UDP for HTTP/3) open to the internet: Caddy gets the Let's Encrypt certificates over them on first start.
+
+Shorthand used below:
 
 ```bash
 alias dcp='docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.production'
@@ -10,8 +17,9 @@ alias dcp='docker compose -f docker-compose.yml -f docker-compose.prod.yml --env
 
 | Service | Listens on the host | Notes |
 |---|---|---|
-| nginx | `0.0.0.0:80` | Tenant apps at `http://<serviceId>.<SERVICE_BASE_DOMAIN>/` (wildcard DNS). Route files live in the `nginx_routes` volume, written by the worker. |
-| api | `0.0.0.0:8080` | Plain HTTP. Put a TLS-terminating proxy in front and, if it forwards `X-Forwarded-For`, set `TRUSTED_PROXIES` to that proxy's address only. Read-only rootfs, all caps dropped. |
+| caddy | `0.0.0.0:80`, `0.0.0.0:443` (+ `443/udp`) | The only public listener. `https://API_HOST` -> api:8080; `https://APP_HOST` serves the built cp-ui (baked into the image, `VITE_API_BASE=https://API_HOST`); any other host over plain HTTP -> nginx:80 (tenant apps). Let's Encrypt certificates, kept in the `caddy_data` volume. No access log (stream tickets travel in the query string). Read-only rootfs, all caps dropped except `NET_BIND_SERVICE`. Fixed address `<EDGE_NET_PREFIX>.2` on the internal `edge` network. |
+| nginx | none | Tenant apps at `http://<serviceId>.<SERVICE_BASE_DOMAIN>/` through Caddy (wildcard DNS). Route files live in the `nginx_routes` volume, written by the worker. |
+| api | none | Reached only by Caddy over the `edge` network. `TRUSTED_PROXIES` is Caddy's /32 and `CORS_ORIGINS` is `https://APP_HOST` (both set by the compose file), so rate limits key on the real client. Read-only rootfs, all caps dropped. |
 | worker | none | Mounts `/var/run/docker.sock`: root-equivalent on the host (spec §12). Read-only rootfs, all caps dropped; writable: `/work` (clones), `/root/.docker` (buildx builder list), `/routes`, `/tmp`. |
 | registry | `127.0.0.1:5001` | Loopback on purpose: the worker's `docker push` and app image pulls run in the host daemon, which reaches the registry through this port. |
 | temporal-ui | `127.0.0.1:8233` | No authentication. SSH tunnel only (below). |
@@ -25,16 +33,19 @@ Metrics: the API on `:9090` and the worker on `:9091` inside the compose network
 1. `cp .env.production.example .env.production && chmod 600 .env.production`, then fill in every value (the secrets ship empty; `dcp config` refuses to run until the Postgres and ClickHouse passwords are set, and the API/worker refuse an empty `JWT_SECRET` or `ENV_ENCRYPTION_KEY`):
    - `POSTGRES_PASSWORD`, `CLICKHOUSE_PASSWORD`: `openssl rand -hex 24` (hex: the password goes into `DATABASE_URL` unescaped).
    - `JWT_SECRET`, `ENV_ENCRYPTION_KEY`: `openssl rand -base64 32`. Store `ENV_ENCRYPTION_KEY` in your password manager now; without it stored env vars and managed-DB passwords cannot be decrypted.
-   - `CORS_ORIGINS`, `SERVICE_BASE_DOMAIN`, `TRUSTED_PROXIES` as described in the file.
+   - `API_HOST`, `APP_HOST`, `ACME_EMAIL`, `SERVICE_BASE_DOMAIN` as described in the file. `CORS_ORIGINS` and `TRUSTED_PROXIES` are set by the compose file; do not set them here.
 2. `dcp config >/dev/null && echo CONFIG_OK` (a missing required value fails here, before anything starts).
-3. `dcp up -d --build`. Order: postgres (healthy) -> migrate (exits 0) and temporal (auto-setup creates its databases and the `default` namespace, then healthy) -> api, worker.
+3. `dcp up -d --build`. Order: postgres (healthy) -> migrate (exits 0) and temporal (auto-setup creates its databases and the `default` namespace, then healthy) -> api, worker, caddy.
 4. Check:
    ```bash
-   dcp logs migrate | tail -3                      # goose: no migrations to run / OK lines
-   curl -s localhost:8080/readyz                   # {"ok":true}
+   dcp ps -a migrate                               # Exited (0)
+   curl -s https://$API_HOST/readyz                # {"ok":true} (valid Let's Encrypt certificate)
+   curl -sI https://$APP_HOST/ | head -1           # HTTP/2 200
    dcp logs worker | grep -m1 '"msg":"worker up"'
    dcp exec temporal temporal operator namespace describe -n default
+   dcp logs caddy | grep -i 'certificate obtained'  # one line per host on the first start
    ```
+   If Caddy logs ACME errors, check the DNS records and that 80/443 reach the VM. Let's Encrypt rate-limits failed attempts, so fix the cause before restarting it repeatedly.
 
 ## Migrations
 
@@ -45,7 +56,7 @@ dcp run --rm migrate status
 dcp run --rm migrate up
 ```
 
-A database that came from the Node era must be baselined first (`dcp run --rm migrate baseline`, see the cutover runbook). Until then `migrate up` fails and the API and worker do not start, which is the intended safe failure.
+A database that came from the Node era must be baselined first: `dcp run --rm migrate status`, then `dcp run --rm migrate baseline` (it needs the `_prisma_migrations` table with every Prisma migration finished; `docs/superpowers/release-note-plan1.md`, operator note step 5). Until then `migrate up` fails in migration 00001 (`type "DeploymentStatus" already exists`, rolled back) and the API and worker do not start, which is the intended safe failure.
 
 ## Upgrades
 
@@ -53,10 +64,10 @@ A database that came from the Node era must be baselined first (`dcp run --rm mi
 
 ## After recreating nginx, restart the worker
 
-nginx joins each project's network only during a deploy. A recreated `cp_nginx` (config change, image update, `dcp up` that touched it) is on `cp_net` alone and every app answers 502 until its next deploy. The worker reattaches nginx to every running project's network at startup (STAFF-1), so:
+nginx joins each project's network only during a deploy. A recreated `cp_nginx` is on `cp_net` alone and every app answers 502 until its next deploy. The worker reattaches nginx to every running project's network at startup. When compose recreates nginx (`dcp up` after a config or image change) it restarts the worker itself (`depends_on ... restart: true`). After anything outside compose (`docker restart cp_nginx`, a manual `docker rm`), restart the worker by hand:
 
 ```bash
-dcp up -d nginx && dcp restart worker
+dcp restart worker
 ```
 
 ## Temporal UI (SSH tunnel)
@@ -81,9 +92,49 @@ dcp exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -Fc temporal' > temporal
 dcp exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -Fc temporal_visibility' > temporal_visibility-$ts.dump
 ```
 
-Also back up: `.env.production` (above all `ENV_ENCRYPTION_KEY`), and, if you need them, the `registry_data` volume (images can be rebuilt by redeploying), the managed services' `cp-vol-<serviceId>` volumes (`docker run --rm -v cp-vol-<id>:/v:ro -v "$PWD":/b alpine tar czf /b/cp-vol-<id>.tgz -C /v .`) and `clickhouse_data` (historical logs). Route files are regenerated by deploys.
+Also back up, off the host:
+- `.env.production`, above all `ENV_ENCRYPTION_KEY`: without it the stored env vars and generated managed-DB passwords in the dump cannot be decrypted. Keep a copy in a password manager, separate from the dumps.
+- the `caddy_data` volume (certificates and ACME account; Caddy can re-issue them, but Let's Encrypt rate limits apply);
+- if you need them: the `registry_data` volume (images can be rebuilt by redeploying), the managed services' `cp-vol-<serviceId>` volumes (`docker run --rm -v cp-vol-<id>:/v:ro -v "$PWD":/b alpine tar czf /b/cp-vol-<id>.tgz -C /v .`) and `clickhouse_data` (historical logs). Route files are regenerated by deploys.
 
-Restore `control_plane` with `pg_restore -U "$POSTGRES_USER" -d control_plane --clean` into a stopped-API stack (`dcp stop api worker`).
+### Restore
+
+Restore all three databases from the **same** backup run: `control_plane` alone would leave Temporal with workflows for deployments the restored rows no longer match. With everything that uses them stopped:
+
+```bash
+dcp stop caddy api worker temporal temporal-ui
+for db in control_plane temporal temporal_visibility; do
+  dcp exec -T postgres sh -c "pg_restore -U \"\$POSTGRES_USER\" -d $db --clean --if-exists --no-owner" < $db-<ts>.dump
+done
+dcp up -d
+```
+
+`pg_restore` reads the dump from stdin (`< file`); `--clean --if-exists` drops the existing objects first. If a database itself is gone, create it first (`dcp exec postgres createdb -U "$POSTGRES_USER" <db>`).
+
+## From an existing host (dev compose or a Node-era database)
+
+The overlay keeps the compose project `control-plane` and its volumes (`cp_pgdata`, `clickhouse_data`, `registry_data`, `redis_data`), so it can take over a host that ran the dev compose. Four things do not carry over by themselves. In order:
+
+1. **Drain Temporal and stop the dev processes.** The dev Temporal (SQLite in the `temporal_data` volume) is replaced by Temporal on Postgres; its workflows are not migrated, so an in-flight deploy or teardown would be lost. Stop the host-run API first (no new deploys), then wait until nothing runs:
+   ```bash
+   docker exec cp_temporal temporal workflow list --query 'ExecutionStatus="Running"'   # must print nothing
+   ```
+   Then stop the host-run worker. Pending outbox rows are fine: the new worker starts them on the new Temporal. Keep `control-plane_temporal_data` until you are satisfied, then remove it.
+2. **Postgres password.** `cp_pgdata` keeps the password it was initialised with (`cp` for a dev or Node volume); a new `POSTGRES_PASSWORD` in the env file does not change it, and migrate, temporal and the API would fail authentication. Keep `POSTGRES_USER=cp` (the existing role) and set the new password in the database before switching, interactively so it stays out of shell history and `ps`:
+   ```bash
+   docker exec -it cp_postgres psql -U cp -d control_plane
+   control_plane=# \password cp
+   ```
+   Put the same value into `POSTGRES_PASSWORD`. (ClickHouse needs nothing: the image rewrites its users from the env on every start.)
+3. **Migrations.** A database already on goose (Go worker era) needs nothing; `migrate up` is a no-op. A Node-era database must be baselined first, see "Migrations" above and `docs/superpowers/release-note-plan1.md` (operator note, steps 3 to 5: take a `pg_dump -Fc` backup first).
+4. **Route files.** Routes now live in the `nginx_routes` volume, which starts empty: every running app answers 404 until it is redeployed. After `dcp up -d`, copy the existing files in (as root-owned copies, so the worker can replace them) and reload nginx:
+   ```bash
+   docker run --rm -v control-plane_nginx_routes:/routes -v "$PWD/infra/nginx/conf.d/routes":/src:ro busybox:1.36 cp -R /src/. /routes/
+   docker exec cp_nginx nginx -t && docker exec cp_nginx nginx -s reload
+   ```
+   Or redeploy every service. The worker's startup reconcile reattaches nginx to the running projects' networks.
+
+Then `dcp up -d --build` as in "First bring-up" (the dev containers with the same names are recreated with the production settings).
 
 ## Node-era managed-DB data (cutover only)
 
@@ -94,4 +145,6 @@ The worker reads `LEGACY_VOLUME_ROOT` itself but the HOST daemon bind-mounts the
 - `.env.production` is never committed (`.gitignore` ignores `.env.*`; only `.env.production.example` is tracked). Check with `git check-ignore -v control-plane-go/.env.production`.
 - Changing `POSTGRES_PASSWORD` after the first start does not change the database user's password: run `ALTER USER` in Postgres first, then update the file and `dcp up -d`.
 - Do not run `down -v` on this project: it deletes the database, the registry and every log.
-- To test the overlay on a workstation that runs the dev stack, use `scripts/smoke-prod.sh`: it runs an isolated project (`cp-prodsmoke`) with its own names, ports, network and volumes.
+- Do not add a `log` directive to the Caddyfile for the API host without filtering the query string: stream tickets travel as `?ticket=`.
+- Editing `infra/caddy/Caddyfile` needs `dcp restart caddy`; changing `API_HOST` needs `dcp up -d --build caddy` (the UI has the API origin built in).
+- To test the overlay on a workstation that runs the dev stack, use `scripts/smoke-prod.sh`: it runs an isolated project (`cp-prodsmoke`) with its own names, loopback ports, networks and volumes, and Caddy with its local CA (`CADDY_TLS_ISSUER=internal`) instead of Let's Encrypt.

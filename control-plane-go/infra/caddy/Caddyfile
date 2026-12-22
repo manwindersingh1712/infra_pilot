@@ -29,9 +29,18 @@
 	}
 }
 
+# API_HOST and APP_HOST only (not the tenant catch-all). HSTS without
+# includeSubDomains/preload: tenant apps under SERVICE_BASE_DOMAIN are plain
+# HTTP and may share a parent domain. Deferred (applied when the response is
+# written) so they replace, not duplicate, headers the API sets itself.
 (edge_tls) {
 	tls {
 		issuer {$CADDY_TLS_ISSUER:acme}
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		defer
 	}
 }
 
@@ -46,6 +55,8 @@
 
 {$APP_HOST} {
 	import edge_tls
+	# The dashboard must not be framed (clickjacking).
+	header Content-Security-Policy "frame-ancestors 'none'"
 	root * /srv
 	encode zstd gzip
 	# Client-side routes (/projects/...) fall back to the SPA entry point.

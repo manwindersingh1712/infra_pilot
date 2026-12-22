@@ -1,0 +1,5 @@
+.env
+.env.*
+bin/
+infra/
+**/*_test.go

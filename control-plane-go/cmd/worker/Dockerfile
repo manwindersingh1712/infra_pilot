@@ -8,7 +8,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/worker ./cmd/worke
 
 # The worker drives the host's Docker through /var/run/docker.sock (mounted in
 # compose). That access is root-equivalent on the host: see spec §12.
-FROM alpine:3.20
+FROM alpine:3.23
 RUN apk add --no-cache docker-cli docker-cli-buildx git ca-certificates
 COPY --from=build /out/worker /usr/local/bin/worker
 ENTRYPOINT ["/usr/local/bin/worker"]

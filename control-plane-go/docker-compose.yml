@@ -29,7 +29,7 @@ services:
       - "127.0.0.1:80:80"
     volumes:
       - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
-      - ./infra/nginx/conf.d:/etc/nginx/conf.d
+      - ./infra/nginx/conf.d:/etc/nginx/conf.d:ro
     networks:
       - cp_net
 

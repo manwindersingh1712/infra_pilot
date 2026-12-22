@@ -144,7 +144,7 @@ func TestSupervisorLogsExitAndCancels(t *testing.T) {
 }
 
 func TestComposeTemporalIsLoopbackOnly(t *testing.T) {
-	b, err := os.ReadFile("../../../control-plane/docker-compose.yml")
+	b, err := os.ReadFile("../../docker-compose.yml")
 	if err != nil {
 		t.Skipf("compose file not found: %v", err)
 	}

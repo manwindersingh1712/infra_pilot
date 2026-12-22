@@ -1,5 +1,12 @@
-.env
-.env.*
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
 bin/
 infra/
 **/*_test.go
+# Stray root build outputs (go build ./cmd/x at the module root); the
+# leading slash matches only the files at the context root, not cmd/api/.
+/api
+/worker
+/migrate

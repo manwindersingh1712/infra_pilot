@@ -392,3 +392,12 @@ Source: `review/plan2/task-11-product.md`. The backend is fine for users; the ri
 - STAFF-R2-2: worker `depends_on` nginx; runbook line "after recreating cp_nginx, restart the worker".
 - Task 1 STAFF-3/STAFF-4 and Verifier notes: buildx config volume at `/root/.docker` (or document re-create); `LEGACY_VOLUME_ROOT=""` (or a same-path bind) in the prod worker; metrics addrs set; `NGINX_CONTAINER` matches the nginx container name.
 - Hardening suggested by Security: `read_only`, `cap_drop: [ALL]`, `no-new-privileges` where they work (API surely; worker as far as docker CLI/git allow), ClickHouse password, Postgres credentials from the env file only.
+
+## Plan 3 Task 3 (production compose)
+- Pin `temporalio/*` image tags to digests (low). The overlay pins tags (`auto-setup:1.29.7`, `ui:2.61.0`), not digests; the base file still uses `temporalio/temporal:latest` and `clickhouse/clickhouse-server:latest`.
+- `temporalio/auto-setup` stops at 1.29.x (upstream publishes no 1.30+ tag; `temporalio/server` is at 1.33). Move to `temporalio/server` plus a one-shot `temporalio/admin-tools` schema job (`temporal-sql-tool setup-schema/update-schema`) before 1.29 leaves support (medium).
+- Temporal SDK metrics via tally/prometheus on the worker's registry (`client.Options.MetricsHandler`) (low, spec §8 says "added in Plan 3 with the production compose"; deferred by the plan text).
+- Postgres credentials in the base compose are dev defaults (`cp/cp`); production must override them. The overlay requires `POSTGRES_USER`/`POSTGRES_PASSWORD` from the env file (`${VAR:?}`), but the password is applied only on first init of `cp_pgdata`: rotating it needs `ALTER USER` (runbook) (medium, roadmap Phase 1).
+- The API publishes plain HTTP on `0.0.0.0:8080` (plan text). No TLS terminator is part of the compose; decide between a TLS proxy service (then bind the API to the compose network only and set `TRUSTED_PROXIES` to the proxy's /32) or documenting an external one (medium).
+- The registry has no authentication and stays on `127.0.0.1:5001` in production because the host daemon pushes/pulls through it; anything on the host can push images. Registry auth or a socket-only path comes with Phase 6 (low).
+- Temporal's `default` namespace retention is auto-setup's 24h default; decide a production value (low).

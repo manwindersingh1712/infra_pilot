@@ -22,7 +22,7 @@ Metrics: the API on `:9090` and the worker on `:9091` inside the compose network
 
 ## First bring-up
 
-1. `cp .env.production.example .env.production && chmod 600 .env.production`, then replace every value:
+1. `cp .env.production.example .env.production && chmod 600 .env.production`, then fill in every value (the secrets ship empty; `dcp config` refuses to run until the Postgres and ClickHouse passwords are set, and the API/worker refuse an empty `JWT_SECRET` or `ENV_ENCRYPTION_KEY`):
    - `POSTGRES_PASSWORD`, `CLICKHOUSE_PASSWORD`: `openssl rand -hex 24` (hex: the password goes into `DATABASE_URL` unescaped).
    - `JWT_SECRET`, `ENV_ENCRYPTION_KEY`: `openssl rand -base64 32`. Store `ENV_ENCRYPTION_KEY` in your password manager now; without it stored env vars and managed-DB passwords cannot be decrypted.
    - `CORS_ORIGINS`, `SERVICE_BASE_DOMAIN`, `TRUSTED_PROXIES` as described in the file.

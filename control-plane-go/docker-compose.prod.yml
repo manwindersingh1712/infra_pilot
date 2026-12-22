@@ -184,6 +184,9 @@ services:
         condition: service_started
       nginx:
         condition: service_started
+        # Compose restarts the worker when it recreates nginx, so the startup
+        # reconcile reattaches nginx to the project networks (STAFF-7).
+        restart: true
     # tini (the image's entrypoint) is PID 1, so `init: true` is not needed.
     read_only: true
     cap_drop: [ALL]

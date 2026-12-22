@@ -135,6 +135,37 @@ func TestEnsureNetworkCreatesAndAttachesNginx(t *testing.T) {
 	}
 }
 
+// STAFF-1: AttachNginx connects nginx to an existing network and never creates
+// one; "already connected" is success, a missing network is an error.
+func TestAttachNginxConnectsOnly(t *testing.T) {
+	r := &testutil.FakeRunner{Handle: func(c testutil.Call) (string, error) {
+		return "", errors.New("Error response from daemon: endpoint with name cp_nginx already exists in network cp-proj-p1")
+	}}
+	if err := newDocker(r).AttachNginx(context.Background(), "cp-proj-p1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(r.Commands(), "\n"); got != "docker network connect cp-proj-p1 cp_nginx" {
+		t.Fatalf("got:\n%s", got)
+	}
+
+	missing := &testutil.FakeRunner{Handle: func(testutil.Call) (string, error) {
+		return "", errors.New("Error response from daemon: network cp-proj-gone not found")
+	}}
+	if err := newDocker(missing).AttachNginx(context.Background(), "cp-proj-gone"); err == nil {
+		t.Fatal("a missing network must be an error")
+	}
+	if got := missing.Commands(); len(got) != 1 {
+		t.Fatalf("must not create the network, got %v", got)
+	}
+
+	noNginx := &testutil.FakeRunner{}
+	d := newDocker(noNginx)
+	d.Nginx = ""
+	if err := d.AttachNginx(context.Background(), "cp-proj-p1"); err == nil || len(noNginx.Commands()) != 0 {
+		t.Fatalf("no nginx container configured: want an error and no docker call, got %v %v", err, noNginx.Commands())
+	}
+}
+
 func TestVolumesProbeAndInspect(t *testing.T) {
 	r := &testutil.FakeRunner{Handle: func(c testutil.Call) (string, error) {
 		if c.Args[0] == "inspect" {
@@ -308,6 +339,7 @@ func TestRejectsUnsafeArgumentsBeforeDocker(t *testing.T) {
 		"detect port":     func(d Docker) error { _, err := d.DetectContainerPort(ctx, "-f"); return err },
 		"remove":          func(d Docker) error { return d.Remove(ctx, "-v") },
 		"network":         func(d Docker) error { return d.EnsureNetwork(ctx, "--internal") },
+		"attach nginx":    func(d Docker) error { return d.AttachNginx(ctx, "--internal") },
 		"create volume":   func(d Docker) error { return d.CreateVolume(ctx, "a/b") },
 		"copy volume":     func(d Docker) error { return d.CopyIntoVolume(ctx, "/tmp/x", "-v") },
 		"copy relative":   func(d Docker) error { return d.CopyIntoVolume(ctx, "tmp/x", "cp-vol-s1") },

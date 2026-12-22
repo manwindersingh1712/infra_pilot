@@ -244,6 +244,21 @@ func (s *Store) ListRunningDeployments(ctx context.Context) ([]Deployment, error
 	return collect(rows, err, scanDeployment)
 }
 
+// ListRunningProjectIDs returns the distinct projects that have a running
+// deployment (as in ListRunningDeployments) of a service that is not
+// soft-deleted. The worker reattaches nginx to their networks at startup.
+func (s *Store) ListRunningProjectIDs(ctx context.Context) ([]string, error) {
+	rows, err := s.db.Query(ctx,
+		`SELECT DISTINCT s."projectId" FROM "Deployment" d JOIN "Service" s ON s."id" = d."serviceId"
+		 WHERE d."status" = 'deployed' AND d."containerId" IS NOT NULL AND d."stoppedAt" IS NULL
+		   AND s."deletedAt" IS NULL
+		 ORDER BY s."projectId"`)
+	return collect(rows, err, func(row pgx.Row) (string, error) {
+		var id string
+		return id, row.Scan(&id)
+	})
+}
+
 // Job is everything the deploy workflow needs about one deployment.
 type Job struct {
 	DeploymentID string

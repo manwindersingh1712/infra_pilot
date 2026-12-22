@@ -33,6 +33,9 @@ const (
 	flushInterval        = 5 * time.Minute
 	outboxMetricInterval = 15 * time.Second
 	probePullTimeout     = 2 * time.Minute
+	// nginx network reconcile at startup (STAFF-1).
+	reconcileAttachTimeout = 15 * time.Second
+	reconcileBudget        = 2 * time.Minute
 )
 
 func main() {
@@ -185,6 +188,17 @@ func run(cfg config.Config, logger *slog.Logger) error {
 	} else {
 		list := resumeList(running)
 		sup.Start(ctx, "resume", resumeLoop(ctx, logger, func() int { return streamer.Resume(ctx, list, docker.IsRunning) }))
+	}
+	// Reattach nginx to running projects' networks (lost when cp_nginx is
+	// recreated). Supervised like resume so a slow Docker daemon delays nothing.
+	if projectIDs, err := st.ListRunningProjectIDs(ctx); err != nil {
+		logger.Warn("nginx network reconcile: cannot list running projects", "err", err)
+	} else {
+		sup.Start(ctx, "nginx network reconcile", func() error {
+			reconcileNginxNetworks(ctx, logger, projectIDs, docker.AttachNginx, reconcileAttachTimeout, reconcileBudget)
+			<-ctx.Done()
+			return nil
+		})
 	}
 	sup.Start(ctx, "outbox starter", func() error { publisher.Run(ctx); return nil })
 	sup.Start(ctx, "log flush", func() error { every(ctx, flushInterval, func() { flush(ctx, agg, logger) }); return nil })

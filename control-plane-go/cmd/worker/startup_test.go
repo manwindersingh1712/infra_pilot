@@ -383,3 +383,56 @@ func TestLogEncryptionKeyFingerprint(t *testing.T) {
 		t.Fatalf("key material in %q", out)
 	}
 }
+
+// STAFF-1: after cp_nginx is recreated it is only on cp_net; the startup
+// reconcile reattaches it to the network of every project with a running
+// deployment. Failures and hangs are logged, never fatal, and bounded.
+func TestReconcileNginxNetworks(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	var got []string
+	attach := func(ctx context.Context, network string) error {
+		got = append(got, network)
+		switch network {
+		case "cp-proj-bad":
+			return errors.New("network cp-proj-bad not found")
+		case "cp-proj-hang":
+			<-ctx.Done() // a hung Docker daemon
+			return ctx.Err()
+		}
+		return nil
+	}
+	start := time.Now()
+	n := reconcileNginxNetworks(context.Background(), log, []string{"p1", "bad", "hang", "p2"}, attach, 50*time.Millisecond, time.Minute)
+	if n != 2 {
+		t.Fatalf("attached = %d, want 2", n)
+	}
+	if want := []string{"cp-proj-p1", "cp-proj-bad", "cp-proj-hang", "cp-proj-p2"}; !slices.Equal(got, want) {
+		t.Fatalf("networks = %v, want %v (never a shared network)", got, want)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatal("a hung attach was not bounded by the per-call timeout")
+	}
+	out := buf.String()
+	if strings.Contains(out, "level=ERROR") || !strings.Contains(out, "cp-proj-bad") ||
+		!strings.Contains(out, "reconciled nginx project networks") || !strings.Contains(out, "attached=2") || !strings.Contains(out, "failed=2") {
+		t.Fatalf("log = %s", out)
+	}
+
+	// The overall budget stops the loop: nothing after it is attempted.
+	got, buf = nil, bytes.Buffer{}
+	log = slog.New(slog.NewTextHandler(&buf, nil))
+	if n := reconcileNginxNetworks(context.Background(), log, []string{"hang", "p3"}, attach, time.Minute, 50*time.Millisecond); n != 0 {
+		t.Fatalf("attached = %d after the budget ran out", n)
+	}
+	if !slices.Equal(got, []string{"cp-proj-hang"}) || !strings.Contains(buf.String(), "level=WARN") {
+		t.Fatalf("networks = %v, log = %s", got, buf.String())
+	}
+
+	// No running projects: no docker call, no warning.
+	got, buf = nil, bytes.Buffer{}
+	log = slog.New(slog.NewTextHandler(&buf, nil))
+	if n := reconcileNginxNetworks(context.Background(), log, nil, attach, time.Second, time.Second); n != 0 || got != nil || strings.Contains(buf.String(), "level=WARN") {
+		t.Fatalf("n = %d, networks = %v, log = %s", n, got, buf.String())
+	}
+}

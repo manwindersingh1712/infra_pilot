@@ -333,6 +333,25 @@ func (d Docker) EnsureNetwork(ctx context.Context, name string) error {
 	return nil
 }
 
+// AttachNginx connects the nginx container to an existing network. Unlike
+// EnsureNetwork it never creates the network: the worker's startup reconcile
+// uses it to restore attachments lost when nginx was recreated (STAFF-1), and
+// a network that no longer exists has nothing to route to. Already connected
+// is success.
+func (d Docker) AttachNginx(ctx context.Context, name string) error {
+	if err := checkName("network", name); err != nil {
+		return err
+	}
+	if d.Nginx == "" {
+		return errors.New("attach nginx: no nginx container configured")
+	}
+	_, err := d.R.Run(ctx, "", "docker", "network", "connect", name, d.Nginx)
+	if err != nil && !strings.Contains(err.Error(), "already exists") {
+		return err
+	}
+	return nil
+}
+
 func (d Docker) VolumeExists(ctx context.Context, name string) bool {
 	if checkName("volume", name) != nil {
 		return false

@@ -188,6 +188,43 @@ func resumeLoop(ctx context.Context, log *slog.Logger, resume func() int) func()
 	}
 }
 
+// reconcileNginxNetworks reattaches nginx to the network of every project with
+// a running deployment. nginx joins a project network only during a deploy, so
+// a recreated cp_nginx (compose up after a config change) is on cp_net alone
+// and every running app answers 502 until its next deploy (STAFF-1). Network
+// names come only from workflows.NetworkName, so nginx is never attached to a
+// shared network. Each attach gets perCall and the whole pass gets budget;
+// failures are logged as warnings and never stop the worker. It returns how
+// many networks were attached.
+func reconcileNginxNetworks(ctx context.Context, log *slog.Logger, projectIDs []string,
+	attach func(context.Context, string) error, perCall, budget time.Duration) int {
+	if len(projectIDs) == 0 {
+		log.Info("reconciled nginx project networks", "attached", 0, "failed", 0)
+		return 0
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	attached, failed := 0, 0
+	for _, id := range projectIDs {
+		if ctx.Err() != nil {
+			log.Warn("nginx network reconcile stopped early", "err", ctx.Err(), "remaining", len(projectIDs)-attached-failed)
+			break
+		}
+		network := workflows.NetworkName(id)
+		callCtx, callCancel := context.WithTimeout(ctx, perCall)
+		err := attach(callCtx, network)
+		callCancel()
+		if err != nil {
+			failed++
+			log.Warn("nginx network reconcile: attach failed", "network", network, "err", err)
+			continue
+		}
+		attached++
+	}
+	log.Info("reconciled nginx project networks", "attached", attached, "failed", failed, "projects", len(projectIDs))
+	return attached
+}
+
 // resolveRoutesDir returns NGINX_ROUTES_DIR as an absolute path. A relative
 // value depends on the working directory: when the resolved directory does not
 // exist the worker was most likely started from the wrong directory and would

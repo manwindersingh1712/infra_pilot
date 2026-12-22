@@ -423,3 +423,44 @@ func TestClaimDeployAndGetJobIgnoreSoftDeletedService(t *testing.T) {
 		t.Fatalf("queued row moved to %s", d.Status)
 	}
 }
+
+// STAFF-1: the startup reconcile reattaches nginx to the network of every
+// project with a running deployment of a live (not soft-deleted) service.
+func TestListRunningProjectIDs(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	running := testutil.Seed(t, st, store.TypeNodejs)
+	queued := testutil.Seed(t, st, store.TypeNodejs)
+	stopped := testutil.Seed(t, st, store.TypeNodejs)
+	deleted := testutil.Seed(t, st, store.TypeNodejs)
+
+	deploy := func(serviceID string) store.Deployment {
+		d, err := st.CreateDeployment(ctx, serviceID, "v1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.MarkDeployed(ctx, d.ID, store.DeployedInfo{ContainerID: "ctr-" + d.ID, ContainerPort: 3000}); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	deploy(running.ServiceID)
+	deploy(running.ServiceID) // two running deployments, one project ID
+	if _, err := st.CreateDeployment(ctx, queued.ServiceID, "v1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkStopped(ctx, []string{deploy(stopped.ServiceID).ID}); err != nil {
+		t.Fatal(err)
+	}
+	deploy(deleted.ServiceID)
+	if err := st.SoftDeleteService(ctx, deleted.ServiceID); err != nil {
+		t.Fatal(err)
+	}
+
+	ids, err := st.ListRunningProjectIDs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(ids, []string{running.ProjectID}) {
+		t.Fatalf("ids = %v, want [%s]", ids, running.ProjectID)
+	}
+}

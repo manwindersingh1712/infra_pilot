@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 
 	"infrapilot/internal/config"
 	"infrapilot/internal/metrics"
+	"infrapilot/internal/runtime"
 	"infrapilot/internal/secrets"
 	"infrapilot/internal/store"
 	"infrapilot/internal/workflows"
@@ -395,7 +397,9 @@ func TestReconcileNginxNetworks(t *testing.T) {
 		got = append(got, network)
 		switch network {
 		case "cp-proj-bad":
-			return errors.New("network cp-proj-bad not found")
+			return errors.New("permission denied")
+		case "cp-proj-gone": // a stale deployment row: nothing to route to
+			return fmt.Errorf("attach: %w", runtime.ErrNoSuchNetwork)
 		case "cp-proj-hang":
 			<-ctx.Done() // a hung Docker daemon
 			return ctx.Err()
@@ -403,11 +407,11 @@ func TestReconcileNginxNetworks(t *testing.T) {
 		return nil
 	}
 	start := time.Now()
-	n := reconcileNginxNetworks(context.Background(), log, []string{"p1", "bad", "hang", "p2"}, attach, 50*time.Millisecond, time.Minute)
+	n := reconcileNginxNetworks(context.Background(), log, []string{"p1", "bad", "gone", "hang", "p2"}, attach, 50*time.Millisecond, time.Minute)
 	if n != 2 {
 		t.Fatalf("attached = %d, want 2", n)
 	}
-	if want := []string{"cp-proj-p1", "cp-proj-bad", "cp-proj-hang", "cp-proj-p2"}; !slices.Equal(got, want) {
+	if want := []string{"cp-proj-p1", "cp-proj-bad", "cp-proj-gone", "cp-proj-hang", "cp-proj-p2"}; !slices.Equal(got, want) {
 		t.Fatalf("networks = %v, want %v (never a shared network)", got, want)
 	}
 	if time.Since(start) > 5*time.Second {
@@ -415,7 +419,8 @@ func TestReconcileNginxNetworks(t *testing.T) {
 	}
 	out := buf.String()
 	if strings.Contains(out, "level=ERROR") || !strings.Contains(out, "cp-proj-bad") ||
-		!strings.Contains(out, "reconciled nginx project networks") || !strings.Contains(out, "attached=2") || !strings.Contains(out, "failed=2") {
+		!strings.Contains(out, "reconciled nginx project networks") || !strings.Contains(out, "attached=2") || !strings.Contains(out, "failed=2") || !strings.Contains(out, "skipped=1") ||
+		strings.Contains(out, "level=WARN msg=\"nginx network reconcile: attach failed\" network=cp-proj-gone") {
 		t.Fatalf("log = %s", out)
 	}
 

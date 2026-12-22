@@ -120,6 +120,9 @@ func (d Docker) limitArgs() []string {
 // non-retryable error.
 var ErrInvalidSpec = errors.New("invalid run spec")
 
+// ErrNoSuchNetwork is returned by AttachNginx when the network does not exist.
+var ErrNoSuchNetwork = errors.New("no such network")
+
 // validate rejects a spec before any docker call is made. Errors wrap
 // ErrInvalidSpec and name keys, never values.
 func (s RunSpec) validate() error {
@@ -346,10 +349,13 @@ func (d Docker) AttachNginx(ctx context.Context, name string) error {
 		return errors.New("attach nginx: no nginx container configured")
 	}
 	_, err := d.R.Run(ctx, "", "docker", "network", "connect", name, d.Nginx)
-	if err != nil && !strings.Contains(err.Error(), "already exists") {
-		return err
+	switch {
+	case err == nil || strings.Contains(err.Error(), "already exists"):
+		return nil
+	case errContains(err, "network "+name+" not found"):
+		return fmt.Errorf("%w: %s", ErrNoSuchNetwork, name)
 	}
-	return nil
+	return err
 }
 
 func (d Docker) VolumeExists(ctx context.Context, name string) bool {

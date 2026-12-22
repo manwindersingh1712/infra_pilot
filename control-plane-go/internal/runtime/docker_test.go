@@ -151,8 +151,8 @@ func TestAttachNginxConnectsOnly(t *testing.T) {
 	missing := &testutil.FakeRunner{Handle: func(testutil.Call) (string, error) {
 		return "", errors.New("Error response from daemon: network cp-proj-gone not found")
 	}}
-	if err := newDocker(missing).AttachNginx(context.Background(), "cp-proj-gone"); err == nil {
-		t.Fatal("a missing network must be an error")
+	if err := newDocker(missing).AttachNginx(context.Background(), "cp-proj-gone"); !errors.Is(err, ErrNoSuchNetwork) {
+		t.Fatalf("a missing network must be ErrNoSuchNetwork, got %v", err)
 	}
 	if got := missing.Commands(); len(got) != 1 {
 		t.Fatalf("must not create the network, got %v", got)

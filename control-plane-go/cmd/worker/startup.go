@@ -194,34 +194,41 @@ func resumeLoop(ctx context.Context, log *slog.Logger, resume func() int) func()
 // and every running app answers 502 until its next deploy (STAFF-1). Network
 // names come only from workflows.NetworkName, so nginx is never attached to a
 // shared network. Each attach gets perCall and the whole pass gets budget;
-// failures are logged as warnings and never stop the worker. It returns how
-// many networks were attached.
+// a missing network is skipped (INFO), other failures are logged as
+// warnings, and nothing stops the worker. It returns how many networks were
+// attached.
 func reconcileNginxNetworks(ctx context.Context, log *slog.Logger, projectIDs []string,
 	attach func(context.Context, string) error, perCall, budget time.Duration) int {
 	if len(projectIDs) == 0 {
-		log.Info("reconciled nginx project networks", "attached", 0, "failed", 0)
+		log.Info("reconciled nginx project networks", "attached", 0, "skipped", 0, "failed", 0, "projects", 0)
 		return 0
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	attached, failed := 0, 0
-	for _, id := range projectIDs {
+	attached, skipped, failed := 0, 0, 0
+	for i, id := range projectIDs {
 		if ctx.Err() != nil {
-			log.Warn("nginx network reconcile stopped early", "err", ctx.Err(), "remaining", len(projectIDs)-attached-failed)
+			log.Warn("nginx network reconcile stopped early", "err", ctx.Err(), "remaining", len(projectIDs)-i)
 			break
 		}
 		network := workflows.NetworkName(id)
 		callCtx, callCancel := context.WithTimeout(ctx, perCall)
 		err := attach(callCtx, network)
 		callCancel()
-		if err != nil {
+		switch {
+		case err == nil:
+			attached++
+		case errors.Is(err, runtime.ErrNoSuchNetwork):
+			// A deployment row still says deployed but its project network
+			// is gone, so no container can be serving on it.
+			skipped++
+			log.Info("nginx network reconcile: network does not exist, skipped", "network", network)
+		default:
 			failed++
 			log.Warn("nginx network reconcile: attach failed", "network", network, "err", err)
-			continue
 		}
-		attached++
 	}
-	log.Info("reconciled nginx project networks", "attached", attached, "failed", failed, "projects", len(projectIDs))
+	log.Info("reconciled nginx project networks", "attached", attached, "skipped", skipped, "failed", failed, "projects", len(projectIDs))
 	return attached
 }
 

@@ -8,7 +8,7 @@ services:
       POSTGRES_PASSWORD: cp
       POSTGRES_DB: control_plane
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - cp_pgdata:/var/lib/postgresql/data
 
@@ -16,7 +16,7 @@ services:
     image: registry:2
     container_name: cp_registry
     ports:
-      - "5001:5000"
+      - "127.0.0.1:5001:5000"
     environment:
       REGISTRY_STORAGE_DELETE_ENABLED: "true"
   
@@ -24,7 +24,7 @@ services:
     image: nginx:alpine
     container_name: cp_nginx
     ports:
-      - "80:80"
+      - "127.0.0.1:80:80"
     volumes:
       - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./infra/nginx/conf.d:/etc/nginx/conf.d
@@ -44,8 +44,8 @@ services:
     image: clickhouse/clickhouse-server:latest
     container_name: cp_clickhouse
     ports:
-      - "8123:8123"   # HTTP interface
-      - "9009:9000"   # Native protocol (mapped to avoid conflict with MinIO)
+      - "127.0.0.1:8123:8123"   # HTTP interface
+      - "127.0.0.1:9009:9000"   # Native protocol (mapped to avoid conflict with MinIO)
     environment:
       CLICKHOUSE_DB: default
       CLICKHOUSE_USER: default

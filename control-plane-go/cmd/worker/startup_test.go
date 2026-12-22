@@ -143,29 +143,70 @@ func TestSupervisorLogsExitAndCancels(t *testing.T) {
 	}
 }
 
-func TestComposeTemporalIsLoopbackOnly(t *testing.T) {
+// composePorts returns the published port entries of every service in the
+// base compose file, keyed by service name. A missing file fails the test: it
+// lives in this module, so a skip would silently disable the guards (STAFF-7).
+func composePorts(t *testing.T) map[string][]string {
+	t.Helper()
 	b, err := os.ReadFile("../../docker-compose.yml")
 	if err != nil {
-		t.Skipf("compose file not found: %v", err)
+		t.Fatalf("read compose file: %v", err)
 	}
-	inService, inPorts, seen := false, false, 0
+	ports := map[string][]string{}
+	inServices, service, inPorts := false, "", false
 	for _, l := range strings.Split(string(b), "\n") {
 		trimmed := strings.TrimSpace(l)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
 		indent := len(l) - len(strings.TrimLeft(l, " "))
 		switch {
-		case indent == 2 && strings.HasSuffix(trimmed, ":"):
-			inService, inPorts = trimmed == "temporal:", false
-		case inService && indent == 4:
+		case indent == 0:
+			inServices, service, inPorts = trimmed == "services:", "", false
+		case inServices && indent == 2 && strings.HasSuffix(trimmed, ":"):
+			service, inPorts = strings.TrimSuffix(trimmed, ":"), false
+			ports[service] = nil
+		case service != "" && indent == 4:
 			inPorts = trimmed == "ports:"
-		case inService && inPorts && strings.HasPrefix(trimmed, "- "):
+		case service != "" && inPorts && strings.HasPrefix(trimmed, "- "):
+			ports[service] = append(ports[service], strings.TrimPrefix(trimmed, "- "))
+		}
+	}
+	if len(ports) == 0 {
+		t.Fatal("no services found in the compose file")
+	}
+	return ports
+}
+
+func TestComposeTemporalIsLoopbackOnly(t *testing.T) {
+	temporal := composePorts(t)["temporal"]
+	if len(temporal) == 0 {
+		t.Fatal("no temporal port mappings found")
+	}
+	for _, p := range temporal {
+		if !strings.HasPrefix(p, `"127.0.0.1:`) {
+			t.Errorf("temporal port is not bound to loopback: %s", p)
+		}
+	}
+}
+
+// SEC-1: every published port of the base compose binds loopback. Postgres,
+// ClickHouse and the registry have no or a default password, nginx fronts
+// tenant apps; none of them may be reachable from the LAN. Only the short,
+// quoted "127.0.0.1:host:container" form passes (the long form could hide a
+// host_ip-less entry from this line parser).
+func TestComposePublishedPortsAreLoopbackOnly(t *testing.T) {
+	seen := 0
+	for service, list := range composePorts(t) {
+		for _, p := range list {
 			seen++
-			if !strings.HasPrefix(trimmed, `- "127.0.0.1:`) {
-				t.Errorf("temporal port is not bound to loopback: %s", trimmed)
+			if !strings.HasPrefix(p, `"127.0.0.1:`) {
+				t.Errorf("%s publishes %s on every interface; use \"127.0.0.1:host:container\"", service, p)
 			}
 		}
 	}
-	if seen == 0 {
-		t.Fatal("no temporal port mappings found")
+	if seen < 5 {
+		t.Fatalf("found only %d published ports; the parser no longer matches the compose layout", seen)
 	}
 }
 

@@ -252,16 +252,32 @@ func TestResumeLoopDoesNotBlockOthersOrCancel(t *testing.T) {
 	}
 }
 
-func TestResolveRoutesDirWarnsWhenRelative(t *testing.T) {
+// STAFF-3/SEC-4: a relative NGINX_ROUTES_DIR warns only when the resolved
+// directory does not exist (the worker was started from the wrong directory and
+// would create a stray routes dir nginx never reads). An existing one logs INFO.
+func TestResolveRoutesDirWarnsOnlyWhenRelativeDirIsMissing(t *testing.T) {
 	var buf bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&buf, nil))
+	t.Chdir(t.TempDir())
 
 	got := resolveRoutesDir("infra/nginx/conf.d/routes", log)
 	if !filepath.IsAbs(got) || !strings.HasSuffix(got, filepath.FromSlash("infra/nginx/conf.d/routes")) {
 		t.Fatalf("relative dir must resolve to an absolute path, got %q", got)
 	}
-	if !strings.Contains(buf.String(), "level=WARN") || !strings.Contains(buf.String(), "NGINX_ROUTES_DIR is relative; set an absolute path") {
-		t.Fatalf("expected a relative-path warning, got %q", buf.String())
+	if out := buf.String(); !strings.Contains(out, "level=WARN") || !strings.Contains(out, "does not exist") {
+		t.Fatalf("a missing relative dir must warn, got %q", out)
+	}
+
+	if err := os.MkdirAll(filepath.FromSlash("infra/nginx/conf.d/routes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	buf.Reset()
+	got2 := resolveRoutesDir("infra/nginx/conf.d/routes", log)
+	if got2 != got {
+		t.Fatalf("got %q, want %q", got2, got)
+	}
+	if out := buf.String(); strings.Contains(out, "level=WARN") || !strings.Contains(out, "level=INFO") || !strings.Contains(out, got) {
+		t.Fatalf("an existing relative dir must log INFO with the resolved path, got %q", out)
 	}
 
 	buf.Reset()

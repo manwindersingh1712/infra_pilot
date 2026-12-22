@@ -188,17 +188,26 @@ func resumeLoop(ctx context.Context, log *slog.Logger, resume func() int) func()
 	}
 }
 
-// resolveRoutesDir returns NGINX_ROUTES_DIR as an absolute path (relative
-// values depend on the working directory) and warns when it was relative.
+// resolveRoutesDir returns NGINX_ROUTES_DIR as an absolute path. A relative
+// value depends on the working directory: when the resolved directory does not
+// exist the worker was most likely started from the wrong directory and would
+// create a routes dir nginx never reads, so that case warns (STAFF-3/SEC-4).
+// An existing directory is logged at INFO with the path it resolved to.
 func resolveRoutesDir(dir string, log *slog.Logger) string {
 	if filepath.IsAbs(dir) {
 		return dir
 	}
-	log.Warn("NGINX_ROUTES_DIR is relative; set an absolute path", "value", dir)
 	abs, err := filepath.Abs(dir)
 	if err != nil { // only fails if the working directory is unreadable
+		log.Warn("NGINX_ROUTES_DIR is relative and cannot be resolved; set an absolute path", "value", dir, "err", err)
 		return dir
 	}
+	if fi, err := os.Stat(abs); err != nil || !fi.IsDir() {
+		log.Warn("NGINX_ROUTES_DIR is relative and the resolved directory does not exist; start the worker from control-plane-go or set an absolute path",
+			"value", dir, "resolved", abs)
+		return abs
+	}
+	log.Info("NGINX_ROUTES_DIR resolved", "value", dir, "resolved", abs)
 	return abs
 }
 

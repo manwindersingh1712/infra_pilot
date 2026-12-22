@@ -113,7 +113,7 @@ dcp up -d
 
 ## From an existing host (dev compose or a Node-era database)
 
-The overlay keeps the compose project `control-plane` and its volumes (`cp_pgdata`, `clickhouse_data`, `registry_data`, `redis_data`), so it can take over a host that ran the dev compose. Four things do not carry over by themselves. In order:
+The overlay keeps the compose project `control-plane` and its volumes (`cp_pgdata`, `clickhouse_data`, `registry_data`, `redis_data`), so it can take over a host that ran the dev compose. Some things do not carry over by themselves. In order: steps 1 to 3 before the first `dcp up`, step 4 is the up, step 5 after it:
 
 1. **Drain Temporal and stop the dev processes.** The dev Temporal (SQLite in the `temporal_data` volume) is replaced by Temporal on Postgres; its workflows are not migrated, so an in-flight deploy or teardown would be lost. Stop the host-run API first (no new deploys), then wait until nothing runs:
    ```bash
@@ -127,14 +127,13 @@ The overlay keeps the compose project `control-plane` and its volumes (`cp_pgdat
    ```
    Put the same value into `POSTGRES_PASSWORD`. (ClickHouse needs nothing: the image rewrites its users from the env on every start.)
 3. **Migrations.** A database already on goose (Go worker era) needs nothing; `migrate up` is a no-op. A Node-era database must be baselined first, see "Migrations" above and `docs/superpowers/release-note-plan1.md` (operator note, steps 3 to 5: take a `pg_dump -Fc` backup first).
-4. **Route files.** Routes now live in the `nginx_routes` volume, which starts empty: every running app answers 404 until it is redeployed. After `dcp up -d`, copy the existing files in (as root-owned copies, so the worker can replace them) and reload nginx:
+4. **Start the stack:** `dcp up -d --build` as in "First bring-up" (the dev containers with the same names are recreated with the production settings). Do this before step 5: compose must create the `control-plane_nginx_routes` volume itself (a `docker run -v` before the first up creates an unlabelled volume and compose then warns "already exists but was not created by Docker Compose"), and step 5 reloads the running `cp_nginx`.
+5. **Route files (same `SERVICE_BASE_DOMAIN` only).** Routes now live in the `nginx_routes` volume, which starts empty: every running app answers 404 until it is redeployed. A route file keeps the domain it was rendered with (`server_name <id>.<old SERVICE_BASE_DOMAIN>;`, e.g. `<id>.localhost` on a dev host), so copying helps only when `SERVICE_BASE_DOMAIN` is unchanged. **If the domain changed, do not copy: redeploy every service** (the worker renders the route with the new domain at deploy time). With the same domain, after step 4 copy the existing files in (as root-owned copies, so the worker can replace them) and reload nginx:
    ```bash
    docker run --rm -v control-plane_nginx_routes:/routes -v "$PWD/infra/nginx/conf.d/routes":/src:ro busybox:1.36 cp -R /src/. /routes/
    docker exec cp_nginx nginx -t && docker exec cp_nginx nginx -s reload
    ```
-   Or redeploy every service. The worker's startup reconcile reattaches nginx to the running projects' networks.
-
-Then `dcp up -d --build` as in "First bring-up" (the dev containers with the same names are recreated with the production settings).
+   Or redeploy every service anyway. The worker's startup reconcile reattaches nginx to the running projects' networks.
 
 ## Node-era managed-DB data (cutover only)
 

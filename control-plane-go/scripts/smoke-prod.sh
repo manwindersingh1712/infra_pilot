@@ -101,16 +101,23 @@ cleanup() {
     step "tearing down"
     if [[ -n "$SERVICE_ID" && -n "$TOKEN" ]]; then
       code="$(api -X DELETE "$API/services/$SERVICE_ID?purgeData=true" -o /dev/null -w '%{http_code}')"
-      if [[ "$code" == 401 ]]; then # access token expired (15 min): log in again
-        TOKEN="$(curl -sS --max-time 20 "${CURL_TLS[@]}" -H 'Content-Type: application/json' --data @"$TMP/login.json" "$API/auth/login" | jq -r .token)"
+      # Access token expired (15 min): rotate the refresh token saved at
+      # register. Not /auth/login: the rate-limit check below drives this
+      # client's login bucket to 429 on purpose; refresh has its own bucket.
+      if [[ "$code" == 401 && -s "$TMP/refresh.json" ]]; then
+        TOKEN="$(curl -sS --max-time 20 "${CURL_TLS[@]}" -H 'Content-Type: application/json' --data @"$TMP/refresh.json" "$API/auth/refresh" | jq -r .token)"
         [[ -n "$TOKEN" && "$TOKEN" != null ]] && printf 'Authorization: Bearer %s\n' "$TOKEN" >"$TMP/auth.hdr"
         code="$(api -X DELETE "$API/services/$SERVICE_ID?purgeData=true" -o /dev/null -w '%{http_code}')"
       fi
       echo "smoke: DELETE service -> $code"
-      for _ in $(seq 1 60); do
-        [[ -z "$(docker ps -aq --filter "label=cp.serviceId=$SERVICE_ID")" ]] && break
-        sleep 2
-      done
+      # Wait for the teardown only when the API accepted it; otherwise go
+      # straight to the label fallback below.
+      if [[ "$code" == 202 ]]; then
+        for _ in $(seq 1 60); do
+          [[ -z "$(docker ps -aq --filter "label=cp.serviceId=$SERVICE_ID")" ]] && break
+          sleep 2
+        done
+      fi
     fi
     # Fallback when the API could not delete (dead API, expired token): the
     # host daemon created these, so `down` would not remove them. Only this
@@ -302,8 +309,12 @@ echo "api ports: $(docker inspect -f '{{json .NetworkSettings.Ports}}' "$("${DC[
 step "register, project, nodejs service, deploy (through Caddy)"
 email="smoke-$(openssl rand -hex 4)@smoke.invalid"
 printf '{"email":"%s","password":"%s"}' "$email" "$(openssl rand -hex 16)" >"$TMP/login.json"
-TOKEN="$(curl -sS --max-time 20 "${CURL_TLS[@]}" -H 'Content-Type: application/json' --data @"$TMP/login.json" "$API/auth/register" | jq -r .token)"
+curl -sS --max-time 20 "${CURL_TLS[@]}" -H 'Content-Type: application/json' --data @"$TMP/login.json" -o "$TMP/register.out" "$API/auth/register" || true
+TOKEN="$(jq -r .token "$TMP/register.out" 2>/dev/null || true)"
 [[ -n "$TOKEN" && "$TOKEN" != null ]] || die "register failed"
+# Kept for teardown after the access token expires (see cleanup).
+jq -c '{refreshToken}' "$TMP/register.out" >"$TMP/refresh.json"
+rm -f "$TMP/register.out"
 printf 'Authorization: Bearer %s\n' "$TOKEN" >"$TMP/auth.hdr"
 id_ok() { [[ "$1" =~ ^[a-z0-9]{10,40}$ ]]; }
 v="$(api -d '{"name":"prodsmoke"}' "$API/projects" | jq -r .id)"; id_ok "$v" || die "create project failed"; PROJECT_ID="$v"

@@ -45,7 +45,7 @@ services:
     container_name: cp_clickhouse
     ports:
       - "127.0.0.1:8123:8123"   # HTTP interface
-      - "127.0.0.1:9009:9000"   # Native protocol (mapped to avoid conflict with MinIO)
+      - "127.0.0.1:9009:9000"   # Native protocol (host 9009 keeps port 9000 free)
     environment:
       CLICKHOUSE_DB: default
       CLICKHOUSE_USER: default

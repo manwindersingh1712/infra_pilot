@@ -1,0 +1,49 @@
+# Caddy: the public edge of the production stack (decisions.md 2026-12-23,
+# "Caddy fronts the production stack"). Mounted read-only by
+# docker-compose.prod.yml; values in {$...} come from the caddy service's
+# environment.
+#
+# - {$API_HOST}  HTTPS -> api:8080 (the API has no published port)
+# - {$APP_HOST}  HTTPS, the built cp-ui (baked into the image at /srv)
+# - any other host, plain HTTP -> nginx:80 (tenant apps; tenant HTTPS is backlog)
+#
+# Certificates: Let's Encrypt by default (CADDY_TLS_ISSUER=acme, ACME_EMAIL).
+# CADDY_TLS_ISSUER=internal uses Caddy's local CA instead (smoke test only).
+#
+# No `log` directive on purpose: Caddy writes no access log, so stream tickets
+# (?ticket= on /logs/deployments/:id/stream) are never recorded here.
+{
+	email {$ACME_EMAIL}
+	# The container cannot (and need not) add the local CA to a trust store.
+	skip_install_trust
+}
+
+(edge_tls) {
+	tls {
+		issuer {$CADDY_TLS_ISSUER:acme}
+	}
+}
+
+{$API_HOST} {
+	import edge_tls
+	# Caddy replaces X-Forwarded-For with the client address (it trusts no
+	# upstream proxy), and the API trusts Caddy's fixed edge address only
+	# (TRUSTED_PROXIES), so rate limits key on the real client. Responses of
+	# type text/event-stream (log streams) are flushed immediately.
+	reverse_proxy api:8080
+}
+
+{$APP_HOST} {
+	import edge_tls
+	root * /srv
+	encode zstd gzip
+	# Client-side routes (/projects/...) fall back to the SPA entry point.
+	try_files {path} /index.html
+	file_server
+}
+
+# Tenant apps: http://<serviceId>.<SERVICE_BASE_DOMAIN>/. The Host header is
+# passed through unchanged, which is how nginx picks the route.
+http:// {
+	reverse_proxy nginx:80
+}

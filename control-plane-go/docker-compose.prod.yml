@@ -6,11 +6,15 @@
 # v2.24.4 or newer for the !reset / !override tags.
 #
 # What changes against the dev base file:
+# - Caddy owns the only public ports, 80 and 443 (decisions.md 2026-12-23
+#   "Caddy fronts the production stack"): HTTPS with Let's Encrypt for API_HOST
+#   (-> api:8080) and APP_HOST (the built cp-ui), plain HTTP for every other
+#   host (-> nginx:80, tenant apps). The API and nginx publish no port.
 # - Postgres, Redis, ClickHouse and Temporal publish no host port. The registry
 #   stays on 127.0.0.1:5001 (loopback only): the worker's `docker push` and the
 #   app containers' image pulls run in the HOST Docker daemon, which reaches the
 #   registry through that published port, not through the compose network.
-# - nginx is the only public listener for tenant apps (port 80).
+#   Loopback publishing is LAN-safe only from Docker Engine 28.0 (runbook).
 # - Postgres and ClickHouse credentials come from the env file; there are no
 #   defaults, a missing value stops `docker compose` before anything starts.
 # - Temporal runs on the shared Postgres (databases temporal and
@@ -53,10 +57,8 @@ services:
     restart: unless-stopped
 
   nginx:
-    # The base file binds 127.0.0.1:80; !override replaces that list (a plain
-    # list would be merged with it, and !reset alone would publish nothing).
-    ports: !override
-      - "80:80"
+    # No host port: Caddy reaches it over cp_net and is the public listener.
+    ports: !reset []
     volumes: !override
       - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./infra/nginx/conf.d/default.conf:/etc/nginx/conf.d/default.conf:ro
@@ -128,6 +130,10 @@ services:
     build: { context: ., dockerfile: cmd/api/Dockerfile }
     env_file: .env.production
     environment:
+      # Caddy is the only client that reaches the API, from its fixed edge
+      # address; the API takes the client from X-Forwarded-For only from there.
+      TRUSTED_PROXIES: ${EDGE_NET_PREFIX:-10.253.53}.2/32
+      CORS_ORIGINS: https://${APP_HOST:?set APP_HOST in the env file}
       APP_ENV: production
       LOG_FORMAT: json
       API_METRICS_ADDR: 0.0.0.0:9090 # only reachable inside the compose network
@@ -136,10 +142,9 @@ services:
       CLICKHOUSE_URL: http://clickhouse:8123
       CLICKHOUSE_USER: default
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
-    ports:
-      # Plain HTTP on every interface: put a TLS-terminating proxy in front
-      # (runbook) and set TRUSTED_PROXIES to its address.
-      - "8080:8080"
+    # No host port: only Caddy (edge network) reaches it, over TLS from outside.
+    ports: !reset []
+    networks: [default, edge]
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -206,7 +211,58 @@ services:
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
 
+  caddy:
+    build:
+      context: ../cp-ui
+      dockerfile: ../control-plane-go/infra/caddy/Dockerfile
+      args:
+        VITE_API_BASE: https://${API_HOST:?set API_HOST in the env file}
+    environment:
+      API_HOST: ${API_HOST:?set API_HOST in the env file}
+      APP_HOST: ${APP_HOST:?set APP_HOST in the env file}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in the env file}
+      # acme (Let's Encrypt) in production; internal = Caddy's local CA (smoke test).
+      CADDY_TLS_ISSUER: ${CADDY_TLS_ISSUER:-acme}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp" # HTTP/3
+    volumes:
+      - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data # certificates and ACME account: keep it
+      - caddy_config:/config
+    tmpfs:
+      - /tmp
+    networks:
+      edge:
+        ipv4_address: ${EDGE_NET_PREFIX:-10.253.53}.2
+      cp_net: {} # reaches nginx; tenant containers are on cp-proj-* networks, not here
+    depends_on:
+      api:
+        condition: service_started
+      nginx:
+        condition: service_started
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+networks:
+  # Caddy <-> API. Fixed subnet so Caddy's address (.2, TRUSTED_PROXIES) is
+  # stable; other containers get dynamic addresses from .8-.15 only, so they
+  # can never take .2. Set EDGE_NET_PREFIX if 10.253.53.0/28 clashes with a
+  # network on the host.
+  edge:
+    ipam:
+      config:
+        - subnet: ${EDGE_NET_PREFIX:-10.253.53}.0/28
+          ip_range: ${EDGE_NET_PREFIX:-10.253.53}.8/29
+          gateway: ${EDGE_NET_PREFIX:-10.253.53}.1
+
 volumes:
+  caddy_data:
+  caddy_config:
   nginx_routes:
   worker_docker_config:
   build_work:

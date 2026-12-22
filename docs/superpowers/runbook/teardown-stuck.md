@@ -80,8 +80,8 @@ List what matches first, read it, and only then remove:
 docker ps -a --filter "label=cp.serviceId=$SID"          # read this list; it must be only this service
 IDS=$(docker ps -aq --filter "label=cp.serviceId=$SID")
 [ -n "$IDS" ] && docker rm -f $IDS                        # never run rm with an empty filter or list
-ls control-plane/infra/nginx/conf.d/routes/"svc-$SID.conf"
-rm control-plane/infra/nginx/conf.d/routes/"svc-$SID.conf"
+ls control-plane-go/infra/nginx/conf.d/routes/"svc-$SID.conf"
+rm control-plane-go/infra/nginx/conf.d/routes/"svc-$SID.conf"
 docker exec cp_nginx nginx -s reload
 ```
 

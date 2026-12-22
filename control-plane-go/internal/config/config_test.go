@@ -396,3 +396,14 @@ func TestWarnIfLegacyEnv(t *testing.T) {
 		}
 	}
 }
+
+// STAFF-6 (Plan 3 Task 3): an empty value cannot be told apart from an unset
+// one through getenv, so "off" is the explicit way to disable the Node-era
+// legacy volume copy/purge. Any other value is a path.
+func TestLoadLegacyVolumeRootOff(t *testing.T) {
+	for in, want := range map[string]string{"off": "", " OFF ": "", "/srv/cp-volumes": "/srv/cp-volumes", "": "/tmp/cp-volumes"} {
+		if got := mustLoad(t, map[string]string{"DATABASE_URL": "postgres://x", "LEGACY_VOLUME_ROOT": in}).LegacyVolumeRoot; got != want {
+			t.Errorf("LEGACY_VOLUME_ROOT=%q: LegacyVolumeRoot = %q, want %q", in, got, want)
+		}
+	}
+}

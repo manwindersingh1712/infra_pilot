@@ -54,7 +54,7 @@ type Config struct {
 	ExposeManagedPorts   bool // publish managed DB ports on 127.0.0.1 (dev convenience)
 	PortRangeStart       int
 	PortRangeEnd         int
-	LegacyVolumeRoot     string // where the Node worker kept managed DB data
+	LegacyVolumeRoot     string // where the Node worker kept managed DB data; "" (LEGACY_VOLUME_ROOT=off) disables the legacy copy/purge
 	ProbeImage           string
 	HealthTimeout        time.Duration
 
@@ -73,6 +73,15 @@ var dockerSize = regexp.MustCompile(`^[1-9][0-9]*[bkmgBKMG]?$`)
 
 // Placeholders that must never be used as a JWT secret outside development.
 var placeholderSecrets = []string{"dev-secret-change-me", "generate-with-openssl-rand-base64-32"}
+
+// legacyVolumeRoot maps the explicit "off" to "" (feature disabled). getenv
+// cannot tell an empty value from an unset one, so empty means the default.
+func legacyVolumeRoot(v string) string {
+	if strings.EqualFold(v, "off") {
+		return ""
+	}
+	return v
+}
 
 // Load reads configuration through getenv (os.Getenv in production).
 // Every value except CLICKHOUSE_PASSWORD is trimmed of surrounding whitespace.
@@ -181,7 +190,7 @@ func Load(getenv func(string) string) (Config, error) {
 		ExposeManagedPorts:   flag("EXPOSE_MANAGED_PORTS", appEnv == "development"),
 		PortRangeStart:       num("DATA_PLANE_PORT_RANGE_START", 20000, 1, 65535),
 		PortRangeEnd:         num("DATA_PLANE_PORT_RANGE_END", 20100, 1, 65535),
-		LegacyVolumeRoot:     str("LEGACY_VOLUME_ROOT", "/tmp/cp-volumes"),
+		LegacyVolumeRoot:     legacyVolumeRoot(str("LEGACY_VOLUME_ROOT", "/tmp/cp-volumes")),
 		ProbeImage:           str("PROBE_IMAGE", "busybox:1.36"),
 		HealthTimeout:        time.Duration(num("HEALTH_TIMEOUT_SECONDS", 60, 1, maxHealthTimeoutSeconds)) * time.Second,
 

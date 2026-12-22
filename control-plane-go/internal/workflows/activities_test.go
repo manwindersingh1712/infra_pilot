@@ -1179,3 +1179,27 @@ func TestRunContainerAcceptsLowerCaseAndDigitKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// STAFF-6 (Plan 3 Task 3): an empty LegacyVolumeRoot disables the legacy copy.
+// Before, legacyDir joined "" with the service ID, i.e. a path relative to the
+// worker's working directory.
+func TestLegacyDirDisabledWhenRootEmpty(t *testing.T) {
+	e := newEnv(t)
+	e.acts.Cfg.LegacyVolumeRoot = ""
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	j := e.job(t, store.TypeRedis)
+	mustT(t, os.MkdirAll(j.ServiceID, 0o755)) // <cwd>/<serviceId> must not be used
+	abs := filepath.Join(cwd, j.ServiceID)
+	for name, vp := range map[string]*string{"nil": nil, "absolute": &abs, "relative": ptr(j.ServiceID)} {
+		if got := e.acts.legacyDir(store.Job{DeploymentID: "d1", ServiceID: j.ServiceID, VolumePath: vp}); got != "" {
+			t.Errorf("%s: legacyDir = %q, want \"\"", name, got)
+		}
+	}
+	if _, err := e.run(t, e.acts.EnsureVolume, j); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"create cp-vol-" + j.ServiceID}; !slices.Equal(e.docker.calls, want) {
+		t.Fatalf("calls = %v, want %v", e.docker.calls, want)
+	}
+}

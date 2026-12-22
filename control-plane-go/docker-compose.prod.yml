@@ -155,9 +155,10 @@ services:
       BUILD_WORKDIR: /work/builds
       EXPOSE_MANAGED_PORTS: "false"
       # Node-era managed-DB data is bind-mounted by the HOST daemon from this
-      # path, so it only works with a same-path bind (cutover runbook). Empty
-      # disables the legacy copy/purge on a fresh install.
-      LEGACY_VOLUME_ROOT: ""
+      # path, so it only works with a same-path bind (runbook, "Node-era
+      # managed-DB data"). "off" disables the legacy copy/purge; an empty value
+      # would mean the default /tmp/cp-volumes (STAFF-6).
+      LEGACY_VOLUME_ROOT: "off"
     volumes:
       # Root-equivalent access to the host's Docker (spec §12, roadmap Phase 6 fixes this).
       - /var/run/docker.sock:/var/run/docker.sock

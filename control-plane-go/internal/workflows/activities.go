@@ -305,8 +305,12 @@ func (a *Activities) EnsureVolume(ctx context.Context, job store.Job) (string, e
 // path that does not exist) falls back to <root>/<serviceId>. If that default
 // is itself a symlink leaving the root, "" is returned (no legacy data). The
 // symlink-resolved path is returned, so swapping a link after the check cannot
-// redirect the bind mount.
+// redirect the bind mount. An empty LegacyVolumeRoot (LEGACY_VOLUME_ROOT=off)
+// disables the feature: "" is returned.
 func (a *Activities) legacyDir(job store.Job) string {
+	if a.Cfg.LegacyVolumeRoot == "" {
+		return ""
+	}
 	root := filepath.Clean(a.Cfg.LegacyVolumeRoot)
 	def := filepath.Join(a.Cfg.LegacyVolumeRoot, job.ServiceID)
 	if job.VolumePath != nil {

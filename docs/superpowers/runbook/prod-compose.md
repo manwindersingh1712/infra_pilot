@@ -87,7 +87,7 @@ Restore `control_plane` with `pg_restore -U "$POSTGRES_USER" -d control_plane --
 
 ## Node-era managed-DB data (cutover only)
 
-The worker reads `LEGACY_VOLUME_ROOT` itself but the HOST daemon bind-mounts the directory it names, so the path must be the same inside and outside the worker. The overlay sets it to empty (feature off). For a cutover from a Node host, add to the worker in a local override `LEGACY_VOLUME_ROOT: /tmp/cp-volumes` and the volume `- /tmp/cp-volumes:/tmp/cp-volumes`, and drop it again once every managed service has redeployed.
+The worker reads `LEGACY_VOLUME_ROOT` itself but the HOST daemon bind-mounts the directory it names, so the path must be the same inside and outside the worker. The overlay sets `LEGACY_VOLUME_ROOT: "off"`, which disables the legacy copy and purge (an empty value is not "off": it means the default `/tmp/cp-volumes`). For a cutover from a Node host, add to the worker in a local override `LEGACY_VOLUME_ROOT: /tmp/cp-volumes` and the volume `- /tmp/cp-volumes:/tmp/cp-volumes`, and drop it again once every managed service has redeployed.
 
 ## Rules
 

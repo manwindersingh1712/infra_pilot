@@ -99,17 +99,18 @@ Also back up, off the host:
 
 ### Restore
 
-Restore all three databases from the **same** backup run: `control_plane` alone would leave Temporal with workflows for deployments the restored rows no longer match. With everything that uses them stopped:
+Restore all three databases from the **same** backup run: `control_plane` alone would leave Temporal with workflows for deployments the restored rows no longer match. Stop everything that uses them first; each database is then dropped and recreated empty before `pg_restore`:
 
 ```bash
 dcp stop caddy api worker temporal temporal-ui
 for db in control_plane temporal temporal_visibility; do
-  dcp exec -T postgres sh -c "pg_restore -U \"\$POSTGRES_USER\" -d $db --clean --if-exists --no-owner" < $db-<ts>.dump
+  dcp exec -T postgres sh -c "dropdb -U \"\$POSTGRES_USER\" --if-exists $db && createdb -U \"\$POSTGRES_USER\" $db"
+  dcp exec -T postgres sh -c "pg_restore -U \"\$POSTGRES_USER\" -d $db --no-owner" < $db-<ts>.dump
 done
 dcp up -d
 ```
 
-`pg_restore` reads the dump from stdin (`< file`); `--clean --if-exists` drops the existing objects first. If a database itself is gone, create it first (`dcp exec postgres createdb -U "$POSTGRES_USER" <db>`).
+`pg_restore` reads the dump from stdin (`< file`). Recreating the database matters: `pg_restore --clean` drops only the objects that are in the dump, so restoring a backup taken before a goose migration would keep the newer tables and types while `goose_db_version` goes back, and the next `migrate up` fails with "already exists". `dropdb` fails while something is still connected: check that the services above are stopped. `dcp up -d` then runs `migrate up`, which reapplies any migration newer than the backup.
 
 ## From an existing host (dev compose or a Node-era database)
 

@@ -59,9 +59,22 @@
 	header Content-Security-Policy "frame-ancestors 'none'"
 	root * /srv
 	encode zstd gzip
-	# Client-side routes (/projects/...) fall back to the SPA entry point.
-	try_files {path} /index.html
-	file_server
+	# Vite's hashed bundles: cache forever, and never fall back to index.html
+	# (a chunk missing after an upgrade is a 404, not HTML served as JS).
+	@assets path /assets/*
+	handle @assets {
+		header Cache-Control "public, max-age=31536000, immutable" {
+			match status 2xx
+		}
+		file_server
+	}
+	# Client-side routes (/projects/...) fall back to the SPA entry point;
+	# index.html is revalidated on every load so an upgrade is seen at once.
+	handle {
+		header Cache-Control "no-cache"
+		try_files {path} /index.html
+		file_server
+	}
 }
 
 # Tenant apps: http://<serviceId>.<SERVICE_BASE_DOMAIN>/. The Host header is

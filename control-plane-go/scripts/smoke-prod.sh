@@ -19,7 +19,7 @@
 # Then: up --build (migrate runs as a one-shot service), and everything public
 # goes through Caddy with its local CA (CADDY_TLS_ISSUER=internal; curl trusts
 # that CA's root only): /readyz on the API host, the built UI on the APP host,
-# CORS, HTTP->HTTPS redirect, "worker up", Temporal namespace `default`,
+# CORS, HTTP->HTTPS redirect, HSTS/frame-ancestors/cache headers, "worker up", Temporal namespace `default`,
 # hardening flags, a real nodejs deploy, a stream ticket plus the SSE `history`
 # event, the tenant app through Caddy's plain-HTTP catch-all -> nginx, and
 # rate-limit keying on the client rather than on Caddy. On exit (trap) the
@@ -268,6 +268,17 @@ if grep -q "https://$API_HOST" "$TMP/bundle.js"; then echo "UI bundle calls http
 spa="$(curl -s --max-time 10 "${CURL_TLS[@]}" -w ' %{http_code}' "$APP/projects/some-id")"
 [[ "$spa" == *'<div id="root">'*' 200' ]] || die "SPA fallback for /projects/some-id failed"
 echo "SPA fallback /projects/some-id -> index.html 200: ok"
+# Edge headers (R2-SEC-3) and UI caching (STAFF-R2-4).
+hdr() { curl -s --max-time 10 "${CURL_TLS[@]}" -D - -o /dev/null "$1" | tr -d '\r'; }
+grep -qix 'strict-transport-security: max-age=31536000' <<<"$(hdr "$API/healthz")" || die "no HSTS (max-age=31536000, no includeSubDomains) on $API_HOST"
+idx="$(hdr "$APP/")"
+grep -qix 'cache-control: no-cache' <<<"$idx" || die "index.html is not served with Cache-Control: no-cache"
+grep -qix "content-security-policy: frame-ancestors 'none'" <<<"$idx" || die "UI lacks frame-ancestors 'none'"
+grep -qix 'strict-transport-security: max-age=31536000' <<<"$idx" || die "no HSTS on $APP_HOST"
+grep -qix 'cache-control: public, max-age=31536000, immutable' <<<"$(hdr "$APP$js")" || die "$js is not served immutable"
+miss="$(curl -s --max-time 10 "${CURL_TLS[@]}" -o /dev/null -w '%{http_code}' "$APP/assets/nope.js")"
+[[ "$miss" == 404 ]] || die "a missing /assets/nope.js must be 404 (no SPA fallback), got $miss"
+echo "edge headers: HSTS on both hosts, frame-ancestors 'none', index no-cache, $js immutable, /assets/nope.js 404: ok"
 
 for _ in $(seq 1 90); do "${DC[@]}" logs --no-log-prefix worker 2>/dev/null | grep -q '"msg":"worker up"' && break; sleep 2; done
 up_line="$("${DC[@]}" logs --no-log-prefix worker | grep -m1 '"msg":"worker up"' || true)"

@@ -1,2 +1,3 @@
 bin/
 .env
+infra/nginx/conf.d/routes/*.conf

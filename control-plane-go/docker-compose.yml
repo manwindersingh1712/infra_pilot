@@ -1,3 +1,4 @@
+name: control-plane
 services:
   postgres:
     image: postgres:16
@@ -10,16 +11,6 @@ services:
       - "5432:5432"
     volumes:
       - cp_pgdata:/var/lib/postgresql/data
-
-  rabbitmq:
-    image: rabbitmq:3-management
-    container_name: cp_rabbitmq
-    ports:
-      - "5672:5672"    # AMQP
-      - "15672:15672"  # UI
-    environment:
-      RABBITMQ_DEFAULT_USER: cp
-      RABBITMQ_DEFAULT_PASS: cp
 
   registry:
     image: registry:2
@@ -48,19 +39,6 @@ services:
     volumes:
       - redis_data:/data
     command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
-
-  minio:
-    image: minio/minio:latest
-    container_name: cp_minio
-    ports:
-      - "9000:9000"
-      - "9001:9001"
-    environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
-    volumes:
-      - minio_data:/data
-    command: server /data --console-address ":9001"
 
   clickhouse:
     image: clickhouse/clickhouse-server:latest
@@ -102,6 +80,5 @@ networks:
 volumes:
   cp_pgdata:
   redis_data:
-  minio_data:
   clickhouse_data:
   temporal_data:

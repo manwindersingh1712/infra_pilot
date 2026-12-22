@@ -1,3 +1,5 @@
 bin/
 .env
+.env.*
+!.env.production.example
 infra/nginx/conf.d/routes/*.conf

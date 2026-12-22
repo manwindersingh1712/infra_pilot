@@ -19,6 +19,8 @@ services:
       - "127.0.0.1:5001:5000"
     environment:
       REGISTRY_STORAGE_DELETE_ENABLED: "true"
+    volumes:
+      - registry_data:/var/lib/registry
   
   nginx:
     image: nginx:alpine
@@ -82,3 +84,4 @@ volumes:
   redis_data:
   clickhouse_data:
   temporal_data:
+  registry_data:

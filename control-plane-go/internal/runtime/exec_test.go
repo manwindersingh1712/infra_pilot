@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -110,5 +111,61 @@ func TestFirstArgAndTail(t *testing.T) {
 	}
 	if tail("abcdef", 3) != "def" || tail("ab", 3) != "ab" {
 		t.Fatal("tail")
+	}
+}
+
+// PROD-F2: git gets an allow-listed environment. An IDE terminal's
+// GIT_ASKPASS made the dev worker ask the IDE for the operator's GitHub
+// credentials while cloning a tenant URL.
+func TestGitEnvIsAllowListed(t *testing.T) {
+	parent := []string{
+		"PATH=/usr/bin:/bin", "HOME=/Users/dev", "TMPDIR=/tmp/x", "HTTPS_PROXY=http://proxy:3128", "no_proxy=localhost",
+		"GIT_ASKPASS=/Applications/Cursor.app/askpass.sh", "SSH_ASKPASS=/usr/bin/ssh-askpass", "GIT_SSH=/bin/ssh",
+		"GIT_SSH_COMMAND=ssh -i key", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=credential.helper", "GIT_CONFIG_VALUE_0=store",
+		"GIT_DIR=/elsewhere/.git", "GIT_WORK_TREE=/elsewhere", "XDG_CONFIG_HOME=/Users/dev/.config", "VSCODE_GIT_IPC_HANDLE=/tmp/s",
+		"DATABASE_URL=postgres://secret", "GIT_TERMINAL_PROMPT=1",
+	}
+	got := gitEnv(parent, "/tmp/cp-git-home")
+	want := []string{
+		"PATH=/usr/bin:/bin", "TMPDIR=/tmp/x", "HTTPS_PROXY=http://proxy:3128", "no_proxy=localhost",
+		"HOME=/tmp/cp-git-home", "XDG_CONFIG_HOME=/tmp/cp-git-home",
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("gitEnv:\n%s", strings.Join(got, "\n"))
+	}
+}
+
+// End to end: the git process ExecRunner starts does not see the askpass
+// variables or the operator's HOME, even when this process has them.
+func TestExecRunnerGitDoesNotInheritAskPass(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	t.Setenv("GIT_ASKPASS", "/evil/askpass")
+	t.Setenv("SSH_ASKPASS", "/evil/ssh-askpass")
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("HOME", "/operator/home")
+	// An alias starting with ! prints the environment git runs with.
+	out, err := ExecRunner{}.Run(context.Background(), "", "git", "-c", "alias.showenv=!env", "showenv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"GIT_ASKPASS=", "SSH_ASKPASS=", "GIT_CONFIG_COUNT=", "HOME=/operator/home"} {
+		if strings.Contains(out, bad) {
+			t.Fatalf("git saw %s:\n%s", bad, out)
+		}
+	}
+	if !strings.Contains(out, "GIT_TERMINAL_PROMPT=0") || !strings.Contains(out, "GIT_CONFIG_GLOBAL=/dev/null") {
+		t.Fatalf("git env missing the safe settings:\n%s", out)
+	}
+}
+
+// Other commands (docker needs DOCKER_HOST, DOCKER_CONFIG) still inherit.
+func TestExecRunnerNonGitInheritsEnv(t *testing.T) {
+	t.Setenv("CP_EXEC_TEST_MARKER", "kept")
+	out, err := ExecRunner{}.Run(context.Background(), "", "env")
+	if err != nil || !strings.Contains(out, "CP_EXEC_TEST_MARKER=kept") {
+		t.Fatalf("out=%q err=%v", out, err)
 	}
 }

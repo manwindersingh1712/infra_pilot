@@ -73,7 +73,7 @@ func TestBuildAndPushCreatesBuilderAndGeneratesDockerfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := filepath.Join(wd, "repo")
-	safe := "-c protocol.allow=never -c protocol.https.allow=always -c credential.helper= -c core.hooksPath=/dev/null -c submodule.recurse=false"
+	safe := "-c protocol.allow=never -c protocol.https.allow=always -c credential.helper= -c core.askPass= -c core.hooksPath=/dev/null -c submodule.recurse=false"
 	want := []string{
 		"git " + safe + " clone --depth 1 --single-branch --no-tags --branch main -- https://example.com/r.git " + repo,
 		"git " + safe + " fetch --depth 50 --no-tags --end-of-options origin abc1234",

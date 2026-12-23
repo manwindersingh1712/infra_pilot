@@ -133,9 +133,10 @@ func (b Builder) stepTimeout() time.Duration {
 	return defaultGitStepTimeout
 }
 
-// gitSafe restricts git to https and disables credential helpers.
+// gitSafe restricts git to https and disables credential helpers and askpass
+// programs (PROD-F2; runtime.ExecRunner also gives git a clean environment).
 var gitSafe = []string{"-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "credential.helper=",
-	"-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false"}
+	"-c", "core.askPass=", "-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false"}
 
 func gitArgs(a ...string) []string { return append(slices.Clone(gitSafe), a...) }
 

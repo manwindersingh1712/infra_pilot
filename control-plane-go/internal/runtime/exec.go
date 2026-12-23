@@ -5,8 +5,10 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -19,12 +21,55 @@ type Runner interface {
 	Run(ctx context.Context, dir, name string, args ...string) (string, error)
 }
 
-// ExecRunner runs commands without a shell, inheriting the process environment.
+// ExecRunner runs commands without a shell. git gets an allow-listed
+// environment (gitEnv); every other command inherits the process environment.
 type ExecRunner struct{}
+
+// gitPassEnv are the parent variables git may see: what it needs to find
+// programs, temp space, a proxy and CA certificates. Everything else, notably
+// GIT_ASKPASS, SSH_ASKPASS, GIT_SSH*, GIT_CONFIG_*, GIT_DIR, GIT_WORK_TREE,
+// HOME and the IDE's VSCODE_* hooks, is dropped (PROD-F2).
+var gitPassEnv = []string{
+	"PATH", "TMPDIR", "LANG", "LC_ALL",
+	"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy",
+	"SSL_CERT_FILE", "SSL_CERT_DIR",
+}
+
+// gitEnv builds git's environment from the parent's. HOME and XDG_CONFIG_HOME
+// point at home, an empty private directory, so neither the operator's git
+// config nor ~/.netrc (read by git's libcurl) can supply credentials. System
+// and global config are off and git never prompts.
+func gitEnv(parent []string, home string) []string {
+	var env []string
+	for _, kv := range parent {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		for _, allowed := range gitPassEnv {
+			if k == allowed {
+				env = append(env, kv)
+				break
+			}
+		}
+	}
+	return append(env, "HOME="+home, "XDG_CONFIG_HOME="+home,
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_TERMINAL_PROMPT=0")
+}
+
+// gitHome is created once per process: an empty 0700 directory.
+var gitHome = sync.OnceValues(func() (string, error) { return os.MkdirTemp("", "cp-git-home-") })
 
 func (ExecRunner) Run(ctx context.Context, dir, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
+	if name == "git" {
+		home, err := gitHome()
+		if err != nil {
+			return "", fmt.Errorf("git: create empty HOME: %w", err)
+		}
+		cmd.Env = gitEnv(os.Environ(), home)
+	}
 	cmd.WaitDelay = waitDelay
 	// SEC-1: bounded buffers, so a flood of output (a tenant build) cannot OOM the worker.
 	stdout := &headBuffer{max: maxStdout}

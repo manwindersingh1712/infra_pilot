@@ -1,0 +1,8 @@
+# Plan 3 Task 5: final gate
+
+- Migration-wide reviews on `master..go-migration`: Security `final-security.md` (CONDITIONAL GO: FS-1 react-router audit, FS-2 clone size cap), Staff `final-staff.md` (NO-GO pending STAFF-1 CI audit, STAFF-2 hung-build bound, STAFF-3 ClaimDeploy window; §1 criteria table), Product `final-product.md` (GO; PROD-F2 git inherited the IDE's GIT_ASKPASS on dev hosts).
+- Fix round (no attribution): `a928a9f` react-router 7.18.8; `41e631d` BUILD_TIMEOUT (20m, non-retryable) + build ScheduleToClose 45m; `282b10e` ClaimDeploy window 4h pinned by a worst-case-sum test; `9c8f23a` MAX_REPO_BYTES checkout cap; `c2b36d4` git allow-listed env, empty HOME, core.askPass=; `9c9651a` position docs; `5c6bc79` release notes (+ `release-note-plan3.md`). Two Engineers stalled on the watchdog; work was resumed/split, every finding committed.
+- Orchestrator verification: build/vet ok, golangci-lint 0 issues, gosec exit 0, govulncheck clean, npm audit (high) 0; `go test -race -count=1` 19/19 packages ok (combined run for 11, the rest one by one). `internal/runtime` tests finish in 63 s but `go test` lingers ~16 min (leaked child process; OBS-1, next maintenance batch, pre-merge fix if CI stalls).
+- CTO: decisions.md "2026-12-23 Plan 3 final gate (CTO)": **GO for hand-off**; §1 criteria met (tag push pending); owner assignments in backlog "Final gate owner assignments (2026-12-23)" (a "before first VM deploy" list gates roadmap Phase 1.2).
+
+**Result: Plan 3 DONE pending the user conditions** (attribution decision on 18 unpushed commits, push + CI green, push `node-final`, roadmap file, dev-stack cleanup, PR to master).

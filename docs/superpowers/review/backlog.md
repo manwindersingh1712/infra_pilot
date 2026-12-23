@@ -405,3 +405,69 @@ Source: `review/plan2/task-11-product.md`. The backend is fine for users; the ri
 - Temporal's `default` namespace retention is auto-setup's 24h default; decide a production value (low).
 - Enable IPv6 on the edge network so IPv6 clients are keyed individually (STAFF-R2-1/R2-SEC-2, medium before publishing AAAA records): `enable_ipv6: true` with a ULA /64 on `edge` (and `cp_net` for tenant traffic), `gw_priority` on Caddy's `edge` attachment so the published ports map to it, and Docker's native ip6tables NAT instead of docker-proxy. Verify on a Linux host with `curl -6` that the API sees the client's v6 address in `X-Forwarded-For` (it keys v6 by /64); then the runbook and `.env.production.example` can allow AAAA records.
 - Task 3 round 3: a smoke build hung 940 s inside `docker buildx build` (network/pull stall) with the deployment stuck in `building`; check that the build activity has a bounded StartToClose/heartbeat so a stalled build fails in minutes, and consider `--progress plain` output into the deployment log for diagnosis. STAFF-R2-7 (Task 4): CLAUDE.md env list must mention `LEGACY_VOLUME_ROOT=off` and the moved `NGINX_ROUTES_DIR` path.
+
+## Final gate owner assignments (2026-12-23)
+CTO, Plan 3 Task 5 (decisions.md "2026-12-23 Plan 3 final gate (CTO)"). Owners: a SAAS_ROADMAP phase, "before first VM deploy" (entry gate for roadmap Phase 1.2; not needed on the dev Mac), "before multi-host" (entry gate for Phase 6.1), or "next maintenance batch" (first post-merge batch, before new feature work). Every owner "Plan 3 (hardening)" / "Plan 3" / "roadmap Phase 2 hardening" still open in this file and not listed below defaults to **next maintenance batch** (low) unless it is already marked done.
+
+### Closed by the final-gate fix round (verified from the diffs)
+- FS-1 / STAFF-1, P2 T15 SEC-6, P2 T16 SEC-9 (npm audit high, react-router): FIXED `a928a9f` (7.18.8).
+- STAFF-2 and backlog "Task 3 round 3" build-stall item: FIXED `41e631d` (BUILD_TIMEOUT 20 m non-retryable, ScheduleToClose 45 m).
+- STAFF-3 (ClaimDeploy stale window vs deploy-phase worst case): FIXED `282b10e` (4 h, pinned by `TestDeployingStaleWindowExceedsDeployPhase`).
+- FS-2 / P1 T22 SEC-2b / P1 gate SEC-4 (clone size cap): code half FIXED `9c8f23a` (MAX_REPO_BYTES 500 MiB). Disk quota half re-homed below.
+- PROD-F2 and P1 T8 "worker git inherits HOME / system gitconfig": FIXED `c2b36d4` (allow-listed env, empty HOME, GIT_CONFIG_NOSYSTEM, core.askPass=).
+- PROD-F9, PROD-F10: FIXED `9c9651a`, `5c6bc79`.
+
+### Stale items that are already fixed (mark closed)
+- P1 gate PROD-1 (high, Redis panel password): done in Plan 2 Task 17; re-verified in final-product §6.
+- P1 gate SEC-4 network half (infra on 0.0.0.0): done (loopback base compose, `ports: !reset []` in prod).
+- P2 Task 2 STAFF-1 (medium, GetServiceAnyState for teardown): done in Plan 2 Task 12.
+- P2 Task 5 SEC-1 (medium, shared rate-limit bucket): done (TRUSTED_PROXIES; Caddy's /32 in prod).
+- P2 Task 7 PROD-1 (medium, project dialog): done in Plan 2 Task 15; re-verified final-product §2.
+- P2 Task 11 PROD-1 (high), PROD-5, PROD-6 (medium): done in Task 16 / decided 2026-10-12 / settled by TRUSTED_PROXIES.
+- P2 Task 14 SEC-3 (nginx `$proxy_add_x_forwarded_for` toward the API): obsolete, Caddy fronts the API and overwrites XFF.
+- P2 Task 15 PROD-7 (hard-coded user@example.com) is NOT fixed: tracked as PROD-F8 below.
+- STAFF-R2-7 (CLAUDE.md `LEGACY_VOLUME_ROOT=off`, moved `NGINX_ROUTES_DIR`): done.
+- P3 Task 1 STAFF-3 (buildx config volume), STAFF-4 (LEGACY_VOLUME_ROOT in container), read_only/cap_drop/no-new-privileges hardening: done in the prod compose.
+- P3 Task 3 "API publishes plain HTTP on 0.0.0.0:8080": resolved (already struck through).
+- 2026-10-07 P1 T1 items marked "promoted"/"done", and every item tagged DONE/CLOSED above: archive.
+
+### Open medium (and above), with owner
+- FWD-A2 repo URL tokens stored in plain text (medium): roadmap Phase 3 (GitHub integration). Unchanged.
+- FS-2 residual: disk quota / size-limited filesystem for `build_work` (bytes written during the clone itself are bounded only by `--depth 1`; the volume shares the host disk with Postgres) (medium): **before first VM deploy** (provisioning step: separate partition, loop-mounted volume or xfs project quota; plus periodic `docker buildx prune --keep-storage`).
+- PROD-F1 = P1 gate PROD-4 (failure reason invisible; missing/private repo retried ~6 min) (medium): **before first VM deploy**. Scope: scrubbed failure message as a final `system` log line or a `lastError` field under the badge; "repository not found / authentication failed" non-retryable; Logs empty-state for a failed deployment. Ship together with STAFF-4 (build output) and AFTER or WITH the SSRF range check (FS-6), because showing clone errors to users turns the SSRF-lite into a readable probe.
+- Tenant HTTPS via Caddy on-demand TLS with an `ask` endpoint (medium): roadmap **Phase 1 (1.3)**; required to tick Phase 1.5 "accessible at https://service-id...".
+- IPv6 on the edge network (medium): roadmap **Phase 1 (1.1 DNS)**; hard rule: no AAAA records until done.
+- Postgres credential rotation runbook (medium): roadmap Phase 1. Unchanged.
+- Temporal `auto-setup` 1.29 end of line -> `temporalio/server` + admin-tools schema job, then one minor at a time (medium): **next maintenance batch**; must land before 1.29 leaves upstream support (check the date at the Phase 1 gate; if it is near, it moves to "before first VM deploy").
+- P3 Task 2 SEC-2 registry image swap (run by digest or registry auth) (medium): **before multi-host** (Phase 6.1).
+- P1 T16 tooling / P1 gate SEC-3 / FS-5 gosec blind to type-aware rules in CI (medium as tooling): **next maintenance batch** (pin a gosec built with go1.27-capable x/tools, add a G115 canary step that must fire).
+
+### Lows the final reviews flagged as unowned
+- FS-3 full CSP on the dashboard host (tokens in localStorage): **before first VM deploy** (cheap; verify in a browser).
+- FS-4 control-plane Redis without a password, Temporal gRPC without auth on the compose network: Redis `requirepass` + Temporal on its own network with only API/worker: **next maintenance batch**; Temporal mTLS: **before multi-host**.
+- FS-5: see the medium list (gosec).
+- FS-6 items:
+  - SSRF-lite (repo hosts resolving to loopback/private/link-local, incl. 169.254.169.254) plus host egress firewall for builder and tenants (P1 T22 SEC-5): **before first VM deploy**.
+  - worker git HOME/system gitconfig: FIXED `c2b36d4`.
+  - cap on resumed/active log streams (P1 T20 SEC-1): **next maintenance batch**.
+  - outbox events `dead` after a Temporal outage with nothing requeuing them (P1 T25 SEC-3/4): **next maintenance batch** (reconciler, below).
+  - write quotas on authenticated endpoints (P2 T8 SEC-3, P2 T10 SEC-3, SEC-P2): roadmap **Phase 5.3** (enforcement), together with the per-user service limit moved out of Phase 2.
+  - pinning images by digest (builder, probe, base images, `temporalio/*`, clickhouse, testcontainers postgres): **next maintenance batch**, with Renovate/Dependabot.
+- STAFF-4 build output (clone/buildx/push, `--progress plain`) into the deployment log: **before first VM deploy**, with PROD-F1.
+- STAFF-5 Temporal SDK metrics (`client.Options.MetricsHandler`; spec §8 said Plan 3): **next maintenance batch** (explicit deferral of the spec §8 line).
+- STAFF-6 periodic nginx network reconcile (STAFF-R2-2, "before real prod use"): **before first VM deploy** (cheap; runbook line is the stopgap).
+- STAFF-7 silent log loss past ~10,000 lines per flush interval: gap metric/log line **next maintenance batch**; the structural fix stays roadmap **Phase 6** (P1 T14 CTO).
+- STAFF-8: roadmap file untracked and `node-final` not on origin: USER conditions 3-4 in decisions.md. "Roadmap Phase 2 hardening" deferrals re-homed:
+  - 2026-10-10 SEC-4 (tenant reach to host ports; clone cap): network part done, cap done, quota -> FS-2 residual above.
+  - 2026-10-11 per-email login limiter / lockout, email verification, case-insensitive email: roadmap **Phase 5** (abuse prevention; needs the email sending of 5.3).
+  - absolute session lifetime (family cap, P2 T6): **next maintenance batch**.
+- OBS-1 + runtime test child-process leak (`internal/runtime` ok in 63 s, `go test` exits after ~16 min; likely a `docker logs -f`/`sleep` grandchild keeping the output pipe open; see P1 T16r1 STAFF-9): **next maintenance batch**, run with `-v`, kill the process group in the test helper. Escalates to a pre-merge fix if CI's go job stalls on the push.
+- PROD-F3 "Get Started" opens Sign in: **next maintenance batch**.
+- PROD-F4 canvas node "Online" not derived from the latest deployment (= PROD-P2, VFY-8): **next maintenance batch**.
+- PROD-F5 empty states shown next to the network error: **next maintenance batch**.
+- PROD-F6 Logs empty-state wording; build output not shown: wording **next maintenance batch**; build output with STAFF-4 (before first VM deploy).
+- PROD-F7 env var delete without confirmation: **next maintenance batch**.
+- PROD-F8 hard-coded `user@example.com` / "Free Plan" / inert Settings / dead "Forgot password?": **next maintenance batch** (hide or wire; password reset itself goes with email in roadmap Phase 5).
+
+### Reconciler bundle (next maintenance batch)
+One worker loop covering: orphan `cp-*` containers whose deployment is neither live nor routed (P1 T8 STAFF-4, P1 T24 STAFF-6); `deploying` rows whose workflow is closed (now block a service up to 4 h after `282b10e`); stuck `queued` rows and `dead` outbox rows after a Temporal outage (P1 T25); Node-era rows still `deployed` with networks gone (P3 T2 STAFF-R2-3); containers/routes of soft-deleted services, orphan `cp-vol-*` with kept password rows, registry and `cp-builder` cache GC (P2 Task 12 Plan 3 reconciler).

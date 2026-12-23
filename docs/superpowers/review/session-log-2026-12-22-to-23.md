@@ -18,3 +18,6 @@
 ## Environment notes
 - Subagents stall on the 10-minute watchdog often; resume with SendMessage, tell them to background long commands and write reports incrementally. zsh does not split `$VAR` into words: use bash for array args. Mac sleep kills agents: `caffeinate -i -t 14400` started.
 - The combined `go test -race -p 2 ./...` stalled once while the live dev stack ran; per-package runs pass.
+
+## Final gate result (2026-12-23)
+Fix round committed (`a928a9f`..`5c6bc79`), verified by the orchestrator, CTO GO for hand-off (`review/plan3/task-5.md`). Exact next step: the USER decides the attribution rewrite, then approves pushing `go-migration` (watch CI: go job may linger on internal/runtime, OBS-1), pushing `node-final`, cleanup steps, and the PR to master.

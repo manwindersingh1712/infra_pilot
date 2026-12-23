@@ -57,3 +57,9 @@ The server behind the Infra Pilot web app has been rewritten in Go. Projects, se
 9. **Sessions in the database.** Refresh tokens are stored hashed with a 30-day expiry per use. Replaying a refresh token that was already replaced (outside a 10 second window for two tabs) signs that whole session out.
 10. **Not yet verified without a worker:** deploy and redeploy, container checks (`docker exec ... printenv`), the Redis `ping` from the project network, the teardown of real containers and the nginx route. These are cutover checks (checklist step 11).
 11. **Env reveal contract.** `GET /services/:id/env?reveal=true&keys=A,B` decrypts only the listed keys (max 50, unknown keys ignored); all other keys stay listed with `********`; `reveal=true` without `keys` still reveals all; the audit log line carries ids only.
+
+## Update 2026-12-23
+
+This section corrects an item above that is out of date; the text above is kept as it was released.
+
+- **Rate-limit message.** After too many quick sign-in or sign-up attempts the message now says how long to wait: "Too many requests. Wait about N seconds and try again." (from the server's `Retry-After`). The generic "Too many requests. Wait a moment and try again." appears only when the server does not say how long.

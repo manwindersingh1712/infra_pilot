@@ -43,3 +43,11 @@ The part of Infra Pilot that builds and runs your services has been rewritten in
 12. Record the cutover date and "rollback window open until <date + 14 days>" in `decisions.md`.
 
 - **Container capabilities (all app services):** app containers run as root inside the container with every Linux capability dropped except `CHOWN`, `SETUID` and `SETGID` (so stock nginx, `su-exec` and `gosu` entrypoints work). Images that need other capabilities (for example binding raw sockets or mounting) fail to start; the reason is in the worker log. A per-service setting arrives with Plan 2.
+
+## Update 2026-12-23
+
+This section corrects items above that are out of date; the text above is kept as it was released.
+
+- **Item 2 (Redis connection panel) is resolved.** Since Plan 2 the service's Connection tab shows a working connection URL for the generated credentials (verified in the final Plan 3 walkthrough), and the Env tab masks values instead of showing `enc:v1:...` ciphertext. The `docker exec ... printenv REDIS_PASSWORD` workaround is no longer needed.
+- **Item 3 (failure reasons) is still open.** Plan 2 did not add failure reasons to the UI: a failed deployment still shows only `failed`. The reason is in the Temporal UI (http://localhost:8233, workflow `deploy-<deploymentId>`) and in the worker log. Showing it in the app is tracked in the backlog (PROD-4). A deploy of a repository that does not exist or is private keeps retrying for about 6 minutes before it shows `failed`.
+- **Item 6 (waiting behaviour):** a stuck `deploying` row now blocks its service for at most 4 hours, not 1 hour (the window must exceed the longest legitimate deploy with all retries; Plan 3 final gate, STAFF-3). The same applies to the "deploying older than 1 hour" check in operator step 11.

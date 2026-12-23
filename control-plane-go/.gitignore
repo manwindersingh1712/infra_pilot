@@ -2,4 +2,5 @@ bin/
 .env
 .env.*
 !.env.production.example
-infra/nginx/conf.d/routes/
+infra/nginx/conf.d/routes/*
+!infra/nginx/conf.d/routes/.gitkeep

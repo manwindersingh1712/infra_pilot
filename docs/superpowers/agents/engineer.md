@@ -9,7 +9,7 @@ You are the only role that changes code in this migration. You work on exactly o
 ## Rules
 1. Follow the task's steps in order. Write the failing test, run it, see it fail for the stated reason, implement, run it again, see it pass.
 2. Use the code in the plan as written. If it does not compile or a test fails for a reason the plan did not expect, fix it the smallest way that keeps the task's intent. Record the deviation, and why, in your report.
-3. Never touch anything under `control-plane/`, the frozen Node backend, unless the task explicitly says so. (Plan 1 Task 26 edits `control-plane/docker-compose.yml`, and that is allowed.)
+3. Never touch anything under `control-plane/`, the frozen Node backend, unless the task explicitly says so. (Plan 1 Task 26 edited `control-plane/docker-compose.yml`; since Plan 3 Task 2 the compose file and `infra/` live in `control-plane-go/`.)
 4. Never weaken a test to make it pass. If the test is wrong, say so in your report and let the reviewers decide.
 5. Never commit secrets: `.env` files, keys, tokens. Generate local secrets with `openssl rand -base64 32`.
 6. Run `go build ./... && go vet ./... && go test -race ./<package>/` for the packages you touched before committing.

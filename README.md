@@ -20,14 +20,17 @@ This project explores these problems by implementing a simplified yet functional
 
 The system follows an event-driven architecture with clear separation of concerns:
 
-* **Control Plane API** - Fastify-based HTTP API for user interactions
-* **Worker Pool** - Background job processors for builds and deployments
-* **Message Queue (RabbitMQ)** - Async job distribution and retries
-* **Database (PostgreSQL)** - State persistence with Prisma ORM
-* **Container Runtime (Docker)** - Image builds and container execution
+* **Control Plane API** - Go (net/http) API for user interactions (`control-plane-go/cmd/api`)
+* **Worker** - Go Temporal worker that runs build, deploy and teardown workflows (`control-plane-go/cmd/worker`)
+* **Workflow engine (Temporal)** - Durable deploy/teardown workflows with retries
+* **Database (PostgreSQL)** - State persistence (pgx, goose migrations)
+* **Container Runtime (Docker)** - Image builds (`docker buildx`) and container execution
 * **Reverse Proxy (Nginx)** - Subdomain-based service routing
-* **Object Storage (MinIO/S3)** - Deployment log archival
-* **Analytics (ClickHouse)** - Structured log aggregation
+* **Hot logs (Redis)** - Live log streams, pub/sub and one-time stream tickets
+* **Analytics (ClickHouse)** - Structured log history
+* **Edge (Caddy, production)** - HTTPS for the API and the UI, plain HTTP to nginx for tenant apps
+
+The original Node.js backend is kept, frozen, in `control-plane/` (see `control-plane/FROZEN.md`).
 
 ## Architecture diagram
 
@@ -49,14 +52,14 @@ The system follows an event-driven architecture with clear separation of concern
 
 * Ensures at-least-once message delivery
 * Events written to DB in same transaction as state changes
-* Publisher polls and publishes to RabbitMQ, then marks as published
-* Survives crashes between DB write and message publish
+* The worker's outbox starter polls the table and starts a Temporal workflow per event, then marks it as published
+* Survives crashes between DB write and workflow start
 
 ### Idempotent workers
 
-* Atomic DB updates with status checks (`updateMany` with filter)
+* Temporal workflow IDs + conditional status updates (`deploy-<deploymentId>`, `UPDATE ... WHERE status = ...`)
 * Safe retries without duplicate container deployments
-* Only one worker wins the race to claim a job
+* Only one workflow run wins the race to claim a deployment
 
 ### State-driven system
 
@@ -75,7 +78,8 @@ The system follows an event-driven architecture with clear separation of concern
 
 ### Prerequisites
 
-* Node.js 20+
+* Go 1.27+ (`control-plane-go/go.mod`)
+* Node.js 20.19+ or 22.12+ (UI only; Vite 7)
 * Docker & Docker Compose
 * Git
 
@@ -84,90 +88,106 @@ The system follows an event-driven architecture with clear separation of concern
 ```bash
 git clone <repo>
 cd infra-pilot
-
-# Install dependencies
-cd control-plane && npm install
-cd ../cp-ui && npm install
+cd cp-ui && npm install
 ```
 
 ### Start infrastructure dependencies
 
 ```bash
-cd control-plane
+cd control-plane-go
 docker compose up -d
 
-# Services started:
+# Services started (every port bound to 127.0.0.1):
 # - PostgreSQL on 5432
-# - RabbitMQ on 5672 (AMQP) and 15672 (Management UI)
 # - Docker Registry on 5001
 # - Nginx on 80
-# - Redis on 6379
-# - MinIO on 9000/9001
+# - Redis on 6380
 # - ClickHouse on 8123/9009
+# - Temporal on 7233 (Web UI on 8233)
 ```
 
 ### Run database migrations
 
 ```bash
-cd control-plane
-npm run prisma:migrate
+cd control-plane-go
+go run ./cmd/migrate up
 ```
 
 ### Start services
 
 Terminal 1 - API Server:
 ```bash
-cd control-plane
-npm run dev:api
+cd control-plane-go
+go run ./cmd/api
 # API available at http://localhost:8080
 ```
 
 Terminal 2 - Worker:
 ```bash
-cd control-plane
-npm run dev:worker
+cd control-plane-go
+go run ./cmd/worker
+# Temporal UI at http://localhost:8233
 ```
 
 Terminal 3 - UI:
 ```bash
 cd cp-ui
 npm run dev
-# UI available at http://localhost:5173
+# UI available at http://localhost:5173 (open it as localhost, not 127.0.0.1)
 ```
+
+Tests: `cd control-plane-go && go test -short ./...` (unit) or `go test ./...` (needs Docker).
 
 ### Environment Variables
 
-**control-plane/.env:**
+**control-plane-go/.env** (read by the API, worker and migrate; full list in `.claude/CLAUDE.md` and `control-plane-go/internal/config/config.go`):
 ```
+APP_ENV=development
 API_PORT=8080
 DATABASE_URL="postgresql://cp:cp@localhost:5432/control_plane?schema=public"
-AMQP_URL="amqp://cp:cp@localhost:5672"
-JWT_SECRET="dev-secret-change-me"
-NODE_ENV="development"
+JWT_SECRET=<openssl rand -base64 32>
+ENV_ENCRYPTION_KEY=<openssl rand -base64 32>
+REDIS_URL=redis://localhost:6380
+TEMPORAL_HOST_PORT=localhost:7233
 REGISTRY_HOST=localhost:5001
 BUILD_WORKDIR=/tmp/cp-builds
 ```
+
+Back up `ENV_ENCRYPTION_KEY`: it decrypts stored env vars and generated managed-database passwords.
 
 **cp-ui/.env:**
 ```
 VITE_API_BASE=http://localhost:8080
 ```
 
+## Running in Production (single VM)
+
+```bash
+cd control-plane-go
+cp .env.production.example .env.production   # fill in every value; never commit it
+docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.production up -d --build
+```
+
+* **Caddy** is the only public listener (80/443, Let's Encrypt): `https://API_HOST` → the API, `https://APP_HOST` → the built UI, any other host over plain HTTP → nginx (tenant apps at `http://<serviceId>.<SERVICE_BASE_DOMAIN>/`).
+* Temporal runs on the shared Postgres; a one-shot `migrate` service applies migrations before the API and worker start.
+* `control-plane-go/scripts/smoke-prod.sh` tests the production overlay on a dev machine in an isolated compose project.
+* Runbook (DNS, requirements, first bring-up, upgrades): `docs/superpowers/runbook/prod-compose.md`.
+
 ## API
+
+All routes except `/healthz`, `/readyz`, `/auth/*` and `/dev/login` need `Authorization: Bearer <access token>`. The full list is in `.claude/CLAUDE.md`.
 
 ### Authentication
 
 ```bash
-POST /dev/login
+POST /auth/register   # {email, password} -> {token, refreshToken, user}
+POST /auth/login      # {email, password} -> {token, refreshToken, user}
+POST /auth/refresh    # {refreshToken} -> new pair (rotating)
+POST /auth/logout     # revoke the refresh token family
+POST /dev/login       # development only (APP_ENV=development)
 ```
 
-Response:
-```json
-{
-  "token": "eyJhbGciOiJIUzI1NiIs...",
-  "userId": "cl..."
-}
-```
+Access tokens last 15 minutes; refresh tokens 30 days.
 
 ### Create Project
 
@@ -191,7 +211,7 @@ POST /services
 }
 ```
 
-Service types: `docker`, `nodejs`, `react`, `mongodb`, `redis`
+Service types: `docker`, `nodejs`, `nextjs`, `react`, `mongodb`, `redis`
 
 ### Trigger Deployment
 
@@ -213,26 +233,38 @@ Response:
 ### List Resources
 
 ```bash
-GET /projects              # List all projects
-GET /services?projectId=   # List services (optionally filtered)
-GET /deployments           # List deployments
+GET    /projects                  # List your projects
+GET    /projects/:id              # Get one project
+GET    /services?projectId=       # List services
+GET    /deployments?serviceId=    # List deployments (newest 50)
+DELETE /services/:id?purgeData=true|false   # Delete a service (queues a teardown)
 ```
 
 ### Environment Variables
 
 ```bash
-GET    /services/:id/env          # List env vars
-POST   /services/:id/env          # Set env var {key, value}
+GET    /services/:id/env          # List env vars (masked; ?reveal=true for plain values)
+POST   /services/:id/env          # Set env var {key, value} (stored encrypted)
 DELETE /services/:id/env/:key     # Delete env var
 ```
 
 ### Canvas Operations
 
 ```bash
-GET    /canvas/:projectId         # Get services and connections
-POST   /canvas/:projectId/position/:serviceId  # Update position {x, y}
-POST   /canvas/connections        # Create connection {sourceId, targetId}
-DELETE /canvas/connections/:id    # Delete connection
+GET    /projects/:id/canvas              # Get services and connections
+PUT    /projects/:id/canvas              # Save node positions
+POST   /projects/:id/canvas/auto-layout  # Compute and save a layout
+POST   /services/:id/position            # Update position {x, y}
+POST   /services/connections             # Create connection {sourceId, targetId}
+DELETE /services/connections/:id         # Delete connection
+```
+
+### Logs
+
+```bash
+GET  /logs/deployments/:id                  # Logs (Redis for recent lines, ClickHouse for older)
+POST /logs/deployments/:id/stream-ticket    # Single-use ticket (60 s)
+GET  /logs/deployments/:id/stream?ticket=   # Server-Sent Events stream
 ```
 
 
@@ -249,5 +281,5 @@ DELETE /canvas/connections/:id    # Delete connection
 
 * This project is intentionally simplified for learning purposes
 * Focus is on system design and reliability concepts, not production scale
-* Docker-in-Docker builds run on the host for simplicity (production would use separate build nodes)
-* Nginx routes services via `<serviceId>.localhost` (requires `/etc/hosts` entry or local DNS)
+* Nginx routes services via `<serviceId>.localhost` in development (requires `/etc/hosts` entry or local DNS) and `<serviceId>.<SERVICE_BASE_DOMAIN>` behind Caddy in production
+* Builds run in a resource-limited BuildKit builder on the host's Docker daemon (production at scale would use separate build nodes)

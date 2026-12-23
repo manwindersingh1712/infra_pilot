@@ -262,9 +262,9 @@ DELETE /services/:id/env/:key     # Delete env var
 
 ```bash
 GET    /projects/:id/canvas              # Get services and connections
-PUT    /projects/:id/canvas              # Save node positions
+PUT    /projects/:id/canvas              # Save node positions {services: [{id, positionX, positionY}]}
 POST   /projects/:id/canvas/auto-layout  # Compute and save a layout
-POST   /services/:id/position            # Update position {x, y}
+POST   /services/:id/position            # Update position {positionX, positionY}
 POST   /services/connections             # Create connection {sourceId, targetId}
 DELETE /services/connections/:id         # Delete connection
 ```

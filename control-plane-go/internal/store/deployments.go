@@ -72,9 +72,14 @@ const (
 	ClaimBusy                    // another deployment of the service is deploying: retry later
 )
 
-// deployingStaleAfter bounds how long a deploying row can block its service
-// (a run killed without cleanup). It exceeds the longest legitimate deploy.
-const deployingStaleAfter = "1 hour"
+// DeployingStaleAfter bounds how long a deploying row can block its service
+// (a run killed without cleanup). Nothing refreshes updatedAt while a row is
+// deploying, so it must exceed the longest legitimate deploy phase: every
+// activity between a won ClaimDeploy and MarkDeployed/MarkFailed, with all
+// retries, backoff and the failure cleanup (about 3h29m from the activity
+// options; TestDeployingStaleWindowExceedsDeployPhase in internal/workflows
+// pins it, STAFF-3).
+const DeployingStaleAfter = 4 * time.Hour
 
 // ClaimDeploy is the service-scoped queued -> deploying claim. One transaction
 // locks the service row with FOR NO KEY UPDATE, which serialises the claims of
@@ -82,8 +87,8 @@ const deployingStaleAfter = "1 hour"
 // block the FOR KEY SHARE that Deployment inserts take on the Service foreign
 // key. A row already deploying is this deployment's own
 // retry or resumed run and wins again. Otherwise a queued row wins unless
-// another deployment of the service is deploying and was updated within the
-// last hour.
+// another deployment of the service is deploying and was updated within
+// DeployingStaleAfter.
 func (s *Store) ClaimDeploy(ctx context.Context, id string) (ClaimResult, error) {
 	res := ClaimLost
 	err := s.InTx(ctx, func(tx *Store) error {
@@ -117,8 +122,8 @@ func (s *Store) ClaimDeploy(ctx context.Context, id string) (ClaimResult, error)
 		var busy bool
 		if err := tx.db.QueryRow(ctx,
 			`SELECT EXISTS (SELECT 1 FROM "Deployment" WHERE "serviceId" = $1 AND "id" <> $2
-			   AND "status" = 'deploying' AND "updatedAt" > now() - $3::interval)`,
-			serviceID, id, deployingStaleAfter).Scan(&busy); err != nil {
+			   AND "status" = 'deploying' AND "updatedAt" > now() - $3::bigint * interval '1 second')`,
+			serviceID, id, int64(DeployingStaleAfter/time.Second)).Scan(&busy); err != nil {
 			return err
 		}
 		if busy {

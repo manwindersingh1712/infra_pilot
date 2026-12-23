@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"infrapilot/internal/store"
 	"infrapilot/internal/testutil"
@@ -348,11 +349,19 @@ func TestClaimDeployStaleDeployingRowDoesNotBlock(t *testing.T) {
 	if r, _ := st.ClaimDeploy(ctx, next.ID); r != store.ClaimBusy {
 		t.Fatalf("fresh deploying row must block, got %v", r)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE "Deployment" SET "updatedAt" = now() - interval '61 minutes' WHERE "id" = $1`, stale.ID); err != nil {
+	if _, err := pool.Exec(ctx, `UPDATE "Deployment" SET "updatedAt" = now() - $2::bigint * interval '1 second' WHERE "id" = $1`,
+		stale.ID, int64((store.DeployingStaleAfter-time.Minute)/time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := st.ClaimDeploy(ctx, next.ID); r != store.ClaimBusy {
+		t.Fatalf("a row just inside the window must still block, got %v", r)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE "Deployment" SET "updatedAt" = now() - $2::bigint * interval '1 second' WHERE "id" = $1`,
+		stale.ID, int64((store.DeployingStaleAfter+time.Minute)/time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if r, err := st.ClaimDeploy(ctx, next.ID); err != nil || r != store.ClaimWon {
-		t.Fatalf("a row older than 1 h must not block: %v, %v", r, err)
+		t.Fatalf("a row older than %s must not block: %v, %v", store.DeployingStaleAfter, r, err)
 	}
 }
 

@@ -976,7 +976,7 @@ func TestNotifyContextCancelsOnSIGTERM(t *testing.T) {
 // fragments. The command prints a fixed message, the error class and the
 // safe target only.
 func TestRunEncryptEnvConnectErrorsAreRedacted(t *testing.T) {
-	cc := pool.Config().ConnConfig
+	cc := testutil.NeedDB(t, pool).Config().ConnConfig
 	host, port, dbname, realUser, realPw := cc.Host, cc.Port, cc.Database, cc.User, cc.Password
 	const user, pw, mark = "zzdbuser", "ZZPWMARKER", "zzdbmarker"
 	cases := map[string]struct{ url, class, target string }{
@@ -1250,7 +1250,7 @@ func TestEncryptEnvOversizePrefixedIsUnverifiedAndNeutral(t *testing.T) {
 // and in pass 2) prints a fixed text and a class, never the driver text, which
 // can name the DB user, the database and the host:port.
 func TestEncryptEnvReadErrorsAreRedacted(t *testing.T) {
-	cc := pool.Config().ConnConfig
+	cc := testutil.NeedDB(t, pool).Config().ConnConfig
 	const user, pw = "zzreaduser", "ZZREADPW"
 	// A role of its own, so the user name is a marker we can grep for.
 	ctx := context.Background()

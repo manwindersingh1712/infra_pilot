@@ -698,6 +698,7 @@ func TestDeployServiceIsAtomicWithItsOutboxEvent(t *testing.T) {
 // meets a service that has just disappeared (the race the handlers answer 404).
 func deleteAfterOwnershipCheck(t *testing.T, serviceID *string) func(*Deps) {
 	t.Helper()
+	testutil.NeedDB(t, pool) // skips under -short before pool is touched
 	cfg := pool.Config().Copy()
 	cfg.ConnConfig.Tracer = &afterOwnerLookup{fn: func() {
 		_, err := pool.Exec(context.Background(), `UPDATE "Service" SET "deletedAt" = now() WHERE "id" = $1`, *serviceID)

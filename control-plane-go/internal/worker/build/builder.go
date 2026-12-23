@@ -41,6 +41,10 @@ type Builder struct {
 	// is alive, so without this a hung build ran until StartToClose (STAFF-2).
 	BuildTimeout time.Duration
 
+	// MaxRepoBytes caps the size of the checkout, .git included
+	// (MAX_REPO_BYTES); zero means DefaultMaxRepoBytes (FS-2).
+	MaxRepoBytes int64
+
 	gitStepTimeout time.Duration // per git step; zero means defaultGitStepTimeout
 }
 
@@ -50,7 +54,66 @@ const (
 	// DefaultBuildTimeout leaves room for the git steps inside the 30 minute
 	// BuildImage StartToClose.
 	DefaultBuildTimeout = 20 * time.Minute
+	// DefaultMaxRepoBytes is the checkout size cap when MaxRepoBytes is zero.
+	DefaultMaxRepoBytes int64 = 500 << 20
 )
+
+// RepoTooLargeError means the checkout exceeded MaxRepoBytes. Retrying the
+// same source gives the same result, so the activity treats it as non-retryable.
+type RepoTooLargeError struct{ Limit int64 }
+
+func (e *RepoTooLargeError) Error() string {
+	if e.Limit%(1<<20) == 0 {
+		return fmt.Sprintf("repository checkout is larger than %d MiB", e.Limit>>20)
+	}
+	return fmt.Sprintf("repository checkout is larger than %d bytes", e.Limit)
+}
+
+func (b Builder) maxRepoBytes() int64 {
+	if b.MaxRepoBytes > 0 {
+		return b.MaxRepoBytes
+	}
+	return DefaultMaxRepoBytes
+}
+
+// checkRepoSize sums the sizes of the regular files under repo and fails once
+// the total passes limit. The clone is attacker-controlled, so the walk runs
+// on an os.Root: fs.WalkDir never follows symlinks, and the entry info is an
+// lstat, so a link to a large file or directory outside the repo counts as
+// nothing. It stops at the first byte over the limit.
+func checkRepoSize(repo string, limit int64) error {
+	root, err := os.OpenRoot(repo)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // no checkout, no bytes; the build step fails on its own
+	}
+	if err != nil {
+		return fmt.Errorf("measure repository: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	var total int64
+	err = fs.WalkDir(root.FS(), ".", func(_ string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		total += info.Size()
+		if total > limit {
+			return &RepoTooLargeError{Limit: limit}
+		}
+		return nil
+	})
+	var tooLarge *RepoTooLargeError
+	if err != nil && !errors.As(err, &tooLarge) {
+		return fmt.Errorf("measure repository: %w", err)
+	}
+	return err
+}
 
 // ErrBuildTimeout means the build step ran past BuildTimeout. Retrying a hung
 // build rarely helps, so the activity treats it as non-retryable.
@@ -210,6 +273,11 @@ func (b Builder) BuildAndPush(ctx context.Context, s Spec) error {
 		return err
 	}
 	if err := b.checkoutRef(ctx, repo, s); err != nil {
+		return err
+	}
+	// FS-2: bound the bytes a tenant repo can put on the build volume. The
+	// work dir is removed on return.
+	if err := checkRepoSize(repo, b.maxRepoBytes()); err != nil {
 		return err
 	}
 

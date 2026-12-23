@@ -58,6 +58,7 @@ func TestLoadAppliesDefaults(t *testing.T) {
 		{"ProbeImage", c.ProbeImage, "busybox:1.36"},
 		{"HealthTimeout", c.HealthTimeout, 60 * time.Second},
 		{"BuildTimeout", c.BuildTimeout, 20 * time.Minute},
+		{"MaxRepoBytes", c.MaxRepoBytes, int64(500 << 20)},
 		{"NginxPort", c.NginxPort, "80"},
 		{"NginxRoutesDir", c.NginxRoutesDir, "infra/nginx/conf.d/routes"},
 		{"NginxContainer", c.NginxContainer, "cp_nginx"},
@@ -85,7 +86,7 @@ func TestLoadReadsOverrides(t *testing.T) {
 		"REGISTRY_HOST": "localhost:5001", "CORS_ORIGINS": "https://a.test, https://b.test",
 		"HEALTH_TIMEOUT_SECONDS": " 90 ", "ENV_ENCRYPTION_KEY": validKey + "\n",
 		"JWT_SECRET": "  s  ", "CLICKHOUSE_PASSWORD": " pw ", "CONTAINER_PIDS": "100",
-		"BUILD_TIMEOUT": " 15m ",
+		"BUILD_TIMEOUT": " 15m ", "MAX_REPO_BYTES": " 2147483648 ",
 	})
 	checks := []struct {
 		name      string
@@ -103,6 +104,7 @@ func TestLoadReadsOverrides(t *testing.T) {
 		{"ClickHousePassword (not trimmed)", c.ClickHousePassword, " pw "},
 		{"ContainerPids", c.ContainerPids, 100},
 		{"BuildTimeout", c.BuildTimeout, 15 * time.Minute},
+		{"MaxRepoBytes", c.MaxRepoBytes, int64(2 << 30)},
 	}
 	for _, ck := range checks {
 		if ck.got != ck.want {
@@ -168,6 +170,10 @@ func TestLoadErrors(t *testing.T) {
 		{"build timeout bare number", map[string]string{"BUILD_TIMEOUT": "20"}, "BUILD_TIMEOUT must be a duration from 1m0s to 25m0s"},
 		{"build timeout too short", map[string]string{"BUILD_TIMEOUT": "30s"}, "BUILD_TIMEOUT must be a duration from 1m0s to 25m0s"},
 		{"build timeout past StartToClose", map[string]string{"BUILD_TIMEOUT": "26m"}, "BUILD_TIMEOUT must be a duration from 1m0s to 25m0s"},
+		{"max repo bytes text", map[string]string{"MAX_REPO_BYTES": "500m"}, "MAX_REPO_BYTES must be a number of bytes from 1048576 to 1099511627776"},
+		{"max repo bytes too small", map[string]string{"MAX_REPO_BYTES": "1048575"}, "MAX_REPO_BYTES must be a number of bytes from 1048576 to 1099511627776"},
+		{"max repo bytes too large", map[string]string{"MAX_REPO_BYTES": "1099511627777"}, "MAX_REPO_BYTES must be a number of bytes from 1048576 to 1099511627776"},
+		{"max repo bytes negative", map[string]string{"MAX_REPO_BYTES": "-1"}, "MAX_REPO_BYTES must be a number of bytes from 1048576 to 1099511627776"},
 		{"pids 0 (unlimited)", map[string]string{"CONTAINER_PIDS": "0"}, "CONTAINER_PIDS must be an integer"},
 		{"pids -1 (unlimited)", map[string]string{"CONTAINER_PIDS": "-1"}, "CONTAINER_PIDS must be an integer"},
 		{"builder cpus 0", map[string]string{"BUILDER_CPUS": "0"}, "BUILDER_CPUS must be an integer"},

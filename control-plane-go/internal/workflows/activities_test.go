@@ -348,6 +348,21 @@ func TestBuildImageTimeoutIsNonRetryable(t *testing.T) {
 	}
 }
 
+// FS-2: an oversized checkout fails the deployment at once; the same source
+// would be just as large on every retry.
+func TestBuildImageRepoTooLargeIsNonRetryable(t *testing.T) {
+	e := newEnv(t)
+	j := e.job(t, store.TypeNodejs)
+	e.builder.err = &build.RepoTooLargeError{Limit: 500 << 20}
+
+	_, err := e.run(t, e.acts.BuildImage, BuildInput{DeploymentID: j.DeploymentID})
+	var appErr *temporal.ApplicationError
+	if !errors.As(err, &appErr) || !appErr.NonRetryable() || appErr.Type() != "RepoTooLarge" ||
+		!strings.Contains(appErr.Error(), "repository checkout is larger than 500 MiB") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 func TestBuildImagePassesOtherBuilderErrorsThrough(t *testing.T) {
 	e := newEnv(t)
 	j := e.job(t, store.TypeNodejs)

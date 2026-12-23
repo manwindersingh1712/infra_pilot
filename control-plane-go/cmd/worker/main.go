@@ -155,7 +155,7 @@ func run(cfg config.Config, logger *slog.Logger) error {
 		Docker:  docker,
 		Router: runtime.Nginx{R: runner, RoutesDir: routesDir, Container: cfg.NginxContainer,
 			BaseDomain: cfg.ServiceBaseDomain, Port: cfg.NginxPort},
-		Builder:  build.Builder{R: runner, Name: cfg.BuilderName, Memory: cfg.BuilderMemory, CPUs: cfg.BuilderCPUs, BuildTimeout: cfg.BuildTimeout, Log: logger},
+		Builder:  build.Builder{R: runner, Name: cfg.BuilderName, Memory: cfg.BuilderMemory, CPUs: cfg.BuilderCPUs, BuildTimeout: cfg.BuildTimeout, MaxRepoBytes: cfg.MaxRepoBytes, Log: logger},
 		Logs:     streamer,
 		Temporal: tc,
 		Metrics:  m,

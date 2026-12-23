@@ -214,6 +214,10 @@ func (a *Activities) BuildImage(ctx context.Context, in BuildInput) (string, err
 		// The message names only the step and the limit.
 		return "", temporal.NewNonRetryableApplicationError(err.Error(), "BuildTimeout", nil)
 	}
+	if tooLarge := (*build.RepoTooLargeError)(nil); errors.As(err, &tooLarge) {
+		// FS-2: the same source is as large on every retry.
+		return "", temporal.NewNonRetryableApplicationError(tooLarge.Error(), "RepoTooLarge", nil)
+	}
 	if err != nil {
 		return "", err // already scrubbed by the builder
 	}

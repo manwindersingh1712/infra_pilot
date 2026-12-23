@@ -47,6 +47,7 @@ type Config struct {
 	BuilderMemory string
 	BuilderCPUs   int
 	BuildTimeout  time.Duration // BUILD_TIMEOUT: deadline of the docker buildx build step
+	MaxRepoBytes  int64         // MAX_REPO_BYTES: largest repository checkout a build accepts
 
 	ContainerMemory      string
 	ContainerCPUs        string
@@ -75,6 +76,13 @@ const maxHealthTimeoutSeconds = 600 // below the 11 minute WaitHealthy activity 
 const (
 	minBuildTimeout = time.Minute
 	maxBuildTimeout = 25 * time.Minute
+)
+
+// MAX_REPO_BYTES bounds (FS-2): at least 1 MiB, at most 1 TiB.
+const (
+	defaultMaxRepoBytes int64 = 500 << 20
+	minMaxRepoBytes     int64 = 1 << 20
+	maxMaxRepoBytes     int64 = 1 << 40
 )
 
 // Docker size: a positive integer with an optional b/k/m/g unit, e.g. 512m.
@@ -155,6 +163,17 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 		return d
 	}
+	bytesIn := func(key string, def, lo, hi int64) int64 {
+		v := strings.TrimSpace(getenv(key))
+		if v == "" {
+			return def
+		}
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < lo || n > hi {
+			invalid = append(invalid, fmt.Sprintf("%s must be a number of bytes from %d to %d, got %q", key, lo, hi, v))
+		}
+		return n
+	}
 	cpus := func(key, def string) string {
 		v := str(key, def)
 		if f, err := strconv.ParseFloat(v, 64); err != nil || !(f > 0) || f > 1024 {
@@ -203,6 +222,7 @@ func Load(getenv func(string) string) (Config, error) {
 		BuilderMemory: size("BUILDER_MEMORY", "2g"),
 		BuilderCPUs:   num("BUILDER_CPUS", 2, 1, 1024),
 		BuildTimeout:  duration("BUILD_TIMEOUT", 20*time.Minute, minBuildTimeout, maxBuildTimeout),
+		MaxRepoBytes:  bytesIn("MAX_REPO_BYTES", defaultMaxRepoBytes, minMaxRepoBytes, maxMaxRepoBytes),
 
 		ContainerMemory:      size("CONTAINER_MEMORY", "512m"),
 		ContainerCPUs:        cpus("CONTAINER_CPUS", "0.5"),

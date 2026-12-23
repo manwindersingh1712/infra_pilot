@@ -108,6 +108,28 @@ docker compose up -d
 # - Temporal on 7233 (Web UI on 8233)
 ```
 
+### Environment Variables
+
+**control-plane-go/.env** (read by the API, worker and migrate; full list in `.claude/CLAUDE.md` and `control-plane-go/internal/config/config.go`):
+```
+APP_ENV=development
+API_PORT=8080
+DATABASE_URL="postgresql://cp:cp@localhost:5432/control_plane?schema=public"
+JWT_SECRET=<openssl rand -base64 32>
+ENV_ENCRYPTION_KEY=<openssl rand -base64 32>
+REDIS_URL=redis://localhost:6380
+TEMPORAL_HOST_PORT=localhost:7233
+REGISTRY_HOST=localhost:5001
+BUILD_WORKDIR=/tmp/cp-builds
+```
+
+Back up `ENV_ENCRYPTION_KEY`: it decrypts stored env vars and generated managed-database passwords.
+
+**cp-ui/.env:**
+```
+VITE_API_BASE=http://localhost:8080
+```
+
 ### Run database migrations
 
 ```bash
@@ -147,28 +169,6 @@ npm run dev
 5. When the deployment is `deployed`, its row in the Deployments tab links to the app at `http://<serviceId>.localhost/`. Browsers resolve `*.localhost` to 127.0.0.1 without an `/etc/hosts` entry; other clients may need one.
 
 Tests: `cd control-plane-go && go test -short ./...` (unit) or `go test ./...` (needs Docker).
-
-### Environment Variables
-
-**control-plane-go/.env** (read by the API, worker and migrate; full list in `.claude/CLAUDE.md` and `control-plane-go/internal/config/config.go`):
-```
-APP_ENV=development
-API_PORT=8080
-DATABASE_URL="postgresql://cp:cp@localhost:5432/control_plane?schema=public"
-JWT_SECRET=<openssl rand -base64 32>
-ENV_ENCRYPTION_KEY=<openssl rand -base64 32>
-REDIS_URL=redis://localhost:6380
-TEMPORAL_HOST_PORT=localhost:7233
-REGISTRY_HOST=localhost:5001
-BUILD_WORKDIR=/tmp/cp-builds
-```
-
-Back up `ENV_ENCRYPTION_KEY`: it decrypts stored env vars and generated managed-database passwords.
-
-**cp-ui/.env:**
-```
-VITE_API_BASE=http://localhost:8080
-```
 
 ## Running in Production (single VM)
 

@@ -136,7 +136,7 @@ Plans live in `docs/superpowers/plans/`; the team orchestration (Engineer, Secur
 
 Dev `.env` lives in `control-plane-go/.env`; production uses `control-plane-go/.env.production` (see `.env.production.example`; the prod compose sets the in-network URLs, `CORS_ORIGINS` and `TRUSTED_PROXIES` itself).
 
-- Required: `DATABASE_URL`, `ENV_ENCRYPTION_KEY` (base64, 32 bytes: `openssl rand -base64 32`; back it up, it decrypts env values and generated managed-DB passwords). The API also needs `JWT_SECRET` (a known placeholder is refused; outside development it must be at least 32 bytes).
+- Required: `DATABASE_URL`, `ENV_ENCRYPTION_KEY` (base64, 32 bytes: `openssl rand -base64 32`; back it up, it decrypts env values and generated managed-DB passwords). The API also needs `JWT_SECRET` (outside development a known placeholder is refused and it must be at least 32 bytes).
 - App/log: `APP_ENV` or `NODE_ENV` [production], `LOG_FORMAT` [text], `WORKER_METRICS_ADDR` [127.0.0.1:9091]. The API and worker log a WARN when the mode comes from the `NODE_ENV` fallback.
 - API: `API_PORT` [8080], `API_METRICS_ADDR` [127.0.0.1:9090]. `CORS_ORIGINS` [http://localhost:5173 in development; singular `CORS_ORIGIN` is the fallback; `*` is refused; open the UI as `localhost`, not `127.0.0.1`] is required when `APP_ENV=production` (`Config.RequireAPI` refuses to start the API without it; the worker and `migrate` do not need it). The API also needs Redis (stream tickets, readiness) and ClickHouse (log queries; `Init` runs at startup) reachable, and logs `envKeyFingerprint` at startup.
 - API behind a proxy, `TRUSTED_PROXIES` [empty; leave it empty when nothing proxies the API]: comma-separated IPs or CIDRs of the reverse proxies whose `X-Forwarded-For` the API honours (right-most untrusted entry is the client). Empty means every client is keyed by its TCP peer, so behind a proxy all clients would share one login/refresh/stream rate-limit bucket. List ONLY the proxy's own address (a `/32`), not a Docker subnet: any other container on a listed subnet could forge the header. The prod compose sets it to Caddy's fixed edge address. With `APP_ENV=development` the API binds `127.0.0.1` only (dev login is on); otherwise it binds all interfaces.
@@ -219,7 +219,7 @@ Routes:
 - `/projects` → Project list (protected)
 - `/projects/:projectId` → Canvas view with service topology (protected)
 
-Auth: the access token (15 min) is in `localStorage` `cp_token`, the refresh token in `cp_refresh`. `src/lib/api.ts` refreshes once on a 401 (`src/lib/refresh.ts`, cross-tab lock `cp_refresh_lock`) and expires the session if that fails.
+Auth: the access token (15 min) is in `localStorage` `cp_token`, the refresh token in `cp_refresh`. `src/lib/api.ts` refreshes once on a 401 (`src/lib/refresh.ts`; cross-tab Web Lock `cp-refresh`, with the localStorage lock `cp_refresh_lock` as the fallback). Only a rejected refresh ends the session; a 429, 5xx or network error keeps it and the request fails with 503 `refresh_unavailable`.
 
 ## Nginx Routing
 

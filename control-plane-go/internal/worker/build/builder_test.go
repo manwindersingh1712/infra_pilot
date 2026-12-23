@@ -527,3 +527,49 @@ func TestBuildAndPushLegacyDefaultRef(t *testing.T) {
 		})
 	}
 }
+
+// STAFF-2: a hung buildx must not run until the activity's StartToClose.
+// The build step has its own deadline and reports ErrBuildTimeout.
+type hangingBuildRunner struct{ testutil.FakeRunner }
+
+func (r *hangingBuildRunner) Run(ctx context.Context, dir, name string, args ...string) (string, error) {
+	if name == "docker" && len(args) > 1 && args[0] == "buildx" && args[1] == "build" {
+		<-ctx.Done()
+		return "", errors.New("docker buildx: signal: killed")
+	}
+	if name == "git" && gitSub(args) == "rev-parse" {
+		return fakeSha, nil
+	}
+	return r.FakeRunner.Run(ctx, dir, name, args...)
+}
+
+func TestBuildAndPushBuildTimesOut(t *testing.T) {
+	r := &hangingBuildRunner{}
+	b := newBuilder(&r.FakeRunner)
+	b.R = r
+	b.BuildTimeout = 50 * time.Millisecond
+	s := gitSpec("main")
+	s.WorkDir = t.TempDir() + "/w"
+	done := make(chan error, 1)
+	go func() { done <- b.BuildAndPush(context.Background(), s) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrBuildTimeout) || !strings.Contains(err.Error(), "docker buildx build: timed out after 50ms") {
+			t.Fatalf("err = %v", err)
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal("a build timeout must not look like the caller's context ending")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("build did not time out")
+	}
+	if slices.ContainsFunc(r.Commands(), func(c string) bool { return strings.HasPrefix(c, "docker push") }) {
+		t.Fatal("push ran after a build timeout")
+	}
+}
+
+func TestBuildTimeoutDefault(t *testing.T) {
+	if (Builder{}).buildTimeout() != 20*time.Minute || DefaultBuildTimeout != 20*time.Minute {
+		t.Fatal("default build timeout is 20 min")
+	}
+}

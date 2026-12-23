@@ -209,6 +209,11 @@ func (a *Activities) BuildImage(ctx context.Context, in BuildInput) (string, err
 		// No cause: the wrapped message must not carry anything from the source.
 		return "", temporal.NewNonRetryableApplicationError("invalid_build_source", "InvalidSource", nil)
 	}
+	if errors.Is(err, build.ErrBuildTimeout) {
+		// STAFF-2: a hung build would hang again; fail the deployment now.
+		// The message names only the step and the limit.
+		return "", temporal.NewNonRetryableApplicationError(err.Error(), "BuildTimeout", nil)
+	}
 	if err != nil {
 		return "", err // already scrubbed by the builder
 	}

@@ -36,13 +36,32 @@ type Builder struct {
 	CPUs   int    // BuildKit container CPU limit
 	Log    *slog.Logger
 
+	// BuildTimeout bounds the docker buildx build step (BUILD_TIMEOUT); zero
+	// means DefaultBuildTimeout. The activity heartbeat only proves the worker
+	// is alive, so without this a hung build ran until StartToClose (STAFF-2).
+	BuildTimeout time.Duration
+
 	gitStepTimeout time.Duration // per git step; zero means defaultGitStepTimeout
 }
 
 const (
 	defaultGitStepTimeout = 5 * time.Minute
 	pushTimeout           = 10 * time.Minute
+	// DefaultBuildTimeout leaves room for the git steps inside the 30 minute
+	// BuildImage StartToClose.
+	DefaultBuildTimeout = 20 * time.Minute
 )
+
+// ErrBuildTimeout means the build step ran past BuildTimeout. Retrying a hung
+// build rarely helps, so the activity treats it as non-retryable.
+var ErrBuildTimeout = errors.New("timed out")
+
+func (b Builder) buildTimeout() time.Duration {
+	if b.BuildTimeout > 0 {
+		return b.BuildTimeout
+	}
+	return DefaultBuildTimeout
+}
 
 func (b Builder) stepTimeout() time.Duration {
 	if b.gitStepTimeout > 0 {
@@ -204,7 +223,12 @@ func (b Builder) BuildAndPush(ctx context.Context, s Spec) error {
 		return b.fail(ctx, "docker buildx create", err, s.RepoURL)
 	}
 	b.Log.Info("building image", "image", s.ImageTag)
-	if _, err := b.R.Run(ctx, repo, "docker", "buildx", "build", "--builder", b.Name, "--load", "-t", s.ImageTag, "."); err != nil {
+	bctx, bcancel := context.WithTimeout(ctx, b.buildTimeout())
+	defer bcancel()
+	if _, err := b.R.Run(bctx, repo, "docker", "buildx", "build", "--builder", b.Name, "--load", "-t", s.ImageTag, "."); err != nil {
+		if ctx.Err() == nil && bctx.Err() != nil {
+			return fmt.Errorf("docker buildx build: %w after %s", ErrBuildTimeout, b.buildTimeout())
+		}
 		return b.fail(ctx, "docker buildx build", err, s.RepoURL)
 	}
 	b.Log.Info("pushing image", "image", s.ImageTag)

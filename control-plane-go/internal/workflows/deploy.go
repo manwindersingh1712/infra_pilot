@@ -22,8 +22,11 @@ func shortOptions() workflow.ActivityOptions {
 	return workflow.ActivityOptions{StartToCloseTimeout: 2 * time.Minute, RetryPolicy: retry}
 }
 
+// buildOptions: the buildx step has its own BUILD_TIMEOUT (at most 25 min,
+// non-retryable), so StartToClose only catches other stalls. ScheduleToClose
+// caps a build that keeps failing or stalling at 45 min in total (STAFF-2).
 func buildOptions() workflow.ActivityOptions {
-	return workflow.ActivityOptions{StartToCloseTimeout: 30 * time.Minute, ScheduleToCloseTimeout: 90 * time.Minute,
+	return workflow.ActivityOptions{StartToCloseTimeout: 30 * time.Minute, ScheduleToCloseTimeout: 45 * time.Minute,
 		HeartbeatTimeout: time.Minute, RetryPolicy: retry}
 }
 

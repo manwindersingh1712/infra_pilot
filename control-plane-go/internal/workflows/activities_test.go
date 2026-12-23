@@ -333,6 +333,21 @@ func TestBuildImageInvalidSourceIsNonRetryableWithoutCause(t *testing.T) {
 	}
 }
 
+// STAFF-2: a build that ran past BUILD_TIMEOUT fails the deployment at once
+// with a clear message instead of being retried until ScheduleToClose.
+func TestBuildImageTimeoutIsNonRetryable(t *testing.T) {
+	e := newEnv(t)
+	j := e.job(t, store.TypeNodejs)
+	e.builder.err = fmt.Errorf("docker buildx build: %w after 20m0s", build.ErrBuildTimeout)
+
+	_, err := e.run(t, e.acts.BuildImage, BuildInput{DeploymentID: j.DeploymentID})
+	var appErr *temporal.ApplicationError
+	if !errors.As(err, &appErr) || !appErr.NonRetryable() || appErr.Type() != "BuildTimeout" ||
+		!strings.Contains(appErr.Error(), "docker buildx build: timed out after 20m0s") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 func TestBuildImagePassesOtherBuilderErrorsThrough(t *testing.T) {
 	e := newEnv(t)
 	j := e.job(t, store.TypeNodejs)

@@ -57,6 +57,7 @@ func TestLoadAppliesDefaults(t *testing.T) {
 		{"LegacyVolumeRoot", c.LegacyVolumeRoot, "/tmp/cp-volumes"},
 		{"ProbeImage", c.ProbeImage, "busybox:1.36"},
 		{"HealthTimeout", c.HealthTimeout, 60 * time.Second},
+		{"BuildTimeout", c.BuildTimeout, 20 * time.Minute},
 		{"NginxPort", c.NginxPort, "80"},
 		{"NginxRoutesDir", c.NginxRoutesDir, "infra/nginx/conf.d/routes"},
 		{"NginxContainer", c.NginxContainer, "cp_nginx"},
@@ -84,6 +85,7 @@ func TestLoadReadsOverrides(t *testing.T) {
 		"REGISTRY_HOST": "localhost:5001", "CORS_ORIGINS": "https://a.test, https://b.test",
 		"HEALTH_TIMEOUT_SECONDS": " 90 ", "ENV_ENCRYPTION_KEY": validKey + "\n",
 		"JWT_SECRET": "  s  ", "CLICKHOUSE_PASSWORD": " pw ", "CONTAINER_PIDS": "100",
+		"BUILD_TIMEOUT": " 15m ",
 	})
 	checks := []struct {
 		name      string
@@ -100,6 +102,7 @@ func TestLoadReadsOverrides(t *testing.T) {
 		{"JWTSecret (trimmed)", c.JWTSecret, "s"},
 		{"ClickHousePassword (not trimmed)", c.ClickHousePassword, " pw "},
 		{"ContainerPids", c.ContainerPids, 100},
+		{"BuildTimeout", c.BuildTimeout, 15 * time.Minute},
 	}
 	for _, ck := range checks {
 		if ck.got != ck.want {
@@ -161,6 +164,10 @@ func TestLoadErrors(t *testing.T) {
 		{"health timeout -5", map[string]string{"HEALTH_TIMEOUT_SECONDS": "-5"}, "HEALTH_TIMEOUT_SECONDS must be an integer from 1 to 600"},
 		{"health timeout too big", map[string]string{"HEALTH_TIMEOUT_SECONDS": "99999999999999"}, "HEALTH_TIMEOUT_SECONDS must be an integer from 1 to 600"},
 		{"health timeout 601", map[string]string{"HEALTH_TIMEOUT_SECONDS": "601"}, "HEALTH_TIMEOUT_SECONDS must be an integer from 1 to 600"},
+		{"build timeout text", map[string]string{"BUILD_TIMEOUT": "soon"}, "BUILD_TIMEOUT must be a duration from 1m0s to 25m0s"},
+		{"build timeout bare number", map[string]string{"BUILD_TIMEOUT": "20"}, "BUILD_TIMEOUT must be a duration from 1m0s to 25m0s"},
+		{"build timeout too short", map[string]string{"BUILD_TIMEOUT": "30s"}, "BUILD_TIMEOUT must be a duration from 1m0s to 25m0s"},
+		{"build timeout past StartToClose", map[string]string{"BUILD_TIMEOUT": "26m"}, "BUILD_TIMEOUT must be a duration from 1m0s to 25m0s"},
 		{"pids 0 (unlimited)", map[string]string{"CONTAINER_PIDS": "0"}, "CONTAINER_PIDS must be an integer"},
 		{"pids -1 (unlimited)", map[string]string{"CONTAINER_PIDS": "-1"}, "CONTAINER_PIDS must be an integer"},
 		{"builder cpus 0", map[string]string{"BUILDER_CPUS": "0"}, "BUILDER_CPUS must be an integer"},

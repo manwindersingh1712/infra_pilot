@@ -46,6 +46,7 @@ type Config struct {
 	BuilderName   string
 	BuilderMemory string
 	BuilderCPUs   int
+	BuildTimeout  time.Duration // BUILD_TIMEOUT: deadline of the docker buildx build step
 
 	ContainerMemory      string
 	ContainerCPUs        string
@@ -67,6 +68,14 @@ type Config struct {
 }
 
 const maxHealthTimeoutSeconds = 600 // below the 11 minute WaitHealthy activity timeout in internal/workflows
+
+// BUILD_TIMEOUT bounds. The maximum stays below the 30 minute BuildImage
+// StartToClose in internal/workflows, so the build step's own deadline (a
+// clear, non-retryable error) fires before Temporal's generic timeout.
+const (
+	minBuildTimeout = time.Minute
+	maxBuildTimeout = 25 * time.Minute
+)
 
 // Docker size: a positive integer with an optional b/k/m/g unit, e.g. 512m.
 var dockerSize = regexp.MustCompile(`^[1-9][0-9]*[bkmgBKMG]?$`)
@@ -135,6 +144,17 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 		return v
 	}
+	duration := func(key string, def, lo, hi time.Duration) time.Duration {
+		v := strings.TrimSpace(getenv(key))
+		if v == "" {
+			return def
+		}
+		d, err := time.ParseDuration(v)
+		if err != nil || d < lo || d > hi {
+			invalid = append(invalid, fmt.Sprintf("%s must be a duration from %s to %s (e.g. 20m), got %q", key, lo, hi, v))
+		}
+		return d
+	}
 	cpus := func(key, def string) string {
 		v := str(key, def)
 		if f, err := strconv.ParseFloat(v, 64); err != nil || !(f > 0) || f > 1024 {
@@ -182,6 +202,7 @@ func Load(getenv func(string) string) (Config, error) {
 		BuilderName:   str("BUILDER_NAME", "cp-builder"),
 		BuilderMemory: size("BUILDER_MEMORY", "2g"),
 		BuilderCPUs:   num("BUILDER_CPUS", 2, 1, 1024),
+		BuildTimeout:  duration("BUILD_TIMEOUT", 20*time.Minute, minBuildTimeout, maxBuildTimeout),
 
 		ContainerMemory:      size("CONTAINER_MEMORY", "512m"),
 		ContainerCPUs:        cpus("CONTAINER_CPUS", "0.5"),

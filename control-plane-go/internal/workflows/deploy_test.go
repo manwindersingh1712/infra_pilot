@@ -801,7 +801,7 @@ func TestActivityOptions(t *testing.T) {
 		c.RetryPolicy.InitialInterval != 5*time.Second || c.RetryPolicy.BackoffCoefficient != 1 || c.RetryPolicy.MaximumAttempts != 0 {
 		t.Fatalf("claimDeploy = %+v", c)
 	}
-	if b := buildOptions(); b.ScheduleToCloseTimeout != 90*time.Minute {
+	if b := buildOptions(); b.ScheduleToCloseTimeout != 45*time.Minute {
 		t.Fatalf("build ScheduleToClose = %s", b.ScheduleToCloseTimeout)
 	}
 	if healthStartToClose != 11*time.Minute {

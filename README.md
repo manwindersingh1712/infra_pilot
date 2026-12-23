@@ -21,7 +21,7 @@ This project explores these problems by implementing a simplified yet functional
 The system follows an event-driven architecture with clear separation of concerns:
 
 * **Control Plane API** - Go (net/http) API for user interactions (`control-plane-go/cmd/api`)
-* **Worker** - Go Temporal worker that runs build, deploy and teardown workflows (`control-plane-go/cmd/worker`)
+* **Worker** - Go Temporal worker that runs the deploy (build + run) and teardown workflows (`control-plane-go/cmd/worker`)
 * **Workflow engine (Temporal)** - Durable deploy/teardown workflows with retries
 * **Database (PostgreSQL)** - State persistence (pgx, goose migrations)
 * **Container Runtime (Docker)** - Image builds (`docker buildx`) and container execution
@@ -76,9 +76,11 @@ The original Node.js backend is kept, frozen, in `control-plane/` (see `control-
 
 ## Running Locally
 
+After cloning, each command block below starts from the repository root.
+
 ### Prerequisites
 
-* Go 1.27+ (`control-plane-go/go.mod`)
+* Go 1.27.5+ (`control-plane-go/go.mod`; an older Go 1.21+ with the default `GOTOOLCHAIN=auto` downloads 1.27.5)
 * Node.js 20.19+ or 22.12+ (UI only; Vite 7)
 * Docker & Docker Compose
 * Git
@@ -136,6 +138,14 @@ npm run dev
 # UI available at http://localhost:5173 (open it as localhost, not 127.0.0.1)
 ```
 
+### First run
+
+1. Open http://localhost:5173 and sign up (the UI has no dev-login button; `POST /dev/login` exists only for curl when `APP_ENV=development`).
+2. Create a project ("New Project") and open it.
+3. Add a service: the add-service dialog opens by itself on an empty canvas (later, use the button at the top right). Give it a repo URL and branch, or pick MongoDB/Redis.
+4. Click the service on the canvas and press "Deploy Latest"; the Logs tab streams the build and deploy logs.
+5. When the deployment is `deployed`, its row in the Deployments tab links to the app at `http://<serviceId>.localhost/`. Browsers resolve `*.localhost` to 127.0.0.1 without an `/etc/hosts` entry; other clients may need one.
+
 Tests: `cd control-plane-go && go test -short ./...` (unit) or `go test ./...` (needs Docker).
 
 ### Environment Variables
@@ -180,14 +190,14 @@ All routes except `/healthz`, `/readyz`, `/auth/*` and `/dev/login` need `Author
 ### Authentication
 
 ```bash
-POST /auth/register   # {email, password} -> {token, refreshToken, user}
+POST /auth/register   # {email, password, name?} -> {token, refreshToken, user}
 POST /auth/login      # {email, password} -> {token, refreshToken, user}
 POST /auth/refresh    # {refreshToken} -> new pair (rotating)
-POST /auth/logout     # revoke the refresh token family
+POST /auth/logout     # {refreshToken} -> revoke the refresh token family
 POST /dev/login       # development only (APP_ENV=development)
 ```
 
-Access tokens last 15 minutes; refresh tokens 30 days.
+Access tokens last 15 minutes; refresh tokens 30 days. Auth, refresh/logout and log-stream routes are rate limited per client IP (429 with `Retry-After`).
 
 ### Create Project
 
@@ -237,13 +247,13 @@ GET    /projects                  # List your projects
 GET    /projects/:id              # Get one project
 GET    /services?projectId=       # List services
 GET    /deployments?serviceId=    # List deployments (newest 50)
-DELETE /services/:id?purgeData=true|false   # Delete a service (queues a teardown)
+DELETE /services/:id?purgeData=true|false   # Delete a service (queues a teardown; purgeData is required for mongodb/redis)
 ```
 
 ### Environment Variables
 
 ```bash
-GET    /services/:id/env          # List env vars (masked; ?reveal=true for plain values)
+GET    /services/:id/env          # List env vars (masked; ?reveal=true for plain values, &keys=A,B for only those keys)
 POST   /services/:id/env          # Set env var {key, value} (stored encrypted)
 DELETE /services/:id/env/:key     # Delete env var
 ```
@@ -281,5 +291,5 @@ GET  /logs/deployments/:id/stream?ticket=   # Server-Sent Events stream
 
 * This project is intentionally simplified for learning purposes
 * Focus is on system design and reliability concepts, not production scale
-* Nginx routes services via `<serviceId>.localhost` in development (requires `/etc/hosts` entry or local DNS) and `<serviceId>.<SERVICE_BASE_DOMAIN>` behind Caddy in production
+* Nginx routes services via `<serviceId>.localhost` in development (browsers resolve `*.localhost`; other clients may need an `/etc/hosts` entry) and `<serviceId>.<SERVICE_BASE_DOMAIN>` behind Caddy in production
 * Builds run in a resource-limited BuildKit builder on the host's Docker daemon (production at scale would use separate build nodes)

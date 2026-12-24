@@ -1,0 +1,17 @@
+# Build context for control-plane-go/infra/caddy/Dockerfile: sources only.
+# Allowlist, so local files (node_modules, dist, .env, editor and tool state)
+# never enter the image or the context.
+*
+!package.json
+!package-lock.json
+!index.html
+!public/
+!src/
+!scripts/
+!tsconfig.json
+!tsconfig.app.json
+!tsconfig.node.json
+!vite.config.ts
+**/.env
+**/.env.*
+**/.DS_Store

@@ -1,0 +1,87 @@
+name: control-plane
+services:
+  postgres:
+    image: postgres:16
+    container_name: cp_postgres
+    environment:
+      POSTGRES_USER: cp
+      POSTGRES_PASSWORD: cp
+      POSTGRES_DB: control_plane
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - cp_pgdata:/var/lib/postgresql/data
+
+  registry:
+    image: registry:2
+    container_name: cp_registry
+    ports:
+      - "127.0.0.1:5001:5000"
+    environment:
+      REGISTRY_STORAGE_DELETE_ENABLED: "true"
+    volumes:
+      - registry_data:/var/lib/registry
+  
+  nginx:
+    image: nginx:alpine
+    container_name: cp_nginx
+    ports:
+      - "127.0.0.1:80:80"
+    volumes:
+      - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./infra/nginx/conf.d:/etc/nginx/conf.d:ro
+    networks:
+      - cp_net
+
+  redis:
+    image: redis:7-alpine
+    container_name: cp_redis
+    ports:
+      - "127.0.0.1:6380:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:latest
+    container_name: cp_clickhouse
+    ports:
+      - "127.0.0.1:8123:8123"   # HTTP interface
+      - "127.0.0.1:9009:9000"   # Native protocol (host 9009 keeps port 9000 free)
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: ""
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+
+  # Temporal dev server (SQLite). Production uses Temporal on Postgres (Plan 3).
+  # The frontend has no authentication: publish it on loopback only, never on
+  # a public interface (spec section 5). mTLS and a dedicated namespace come
+  # with the production setup.
+  temporal:
+    image: temporalio/temporal:latest
+    container_name: cp_temporal
+    user: "0:0" # the named volume is root-owned; the dev server writes SQLite there
+    command: ["server", "start-dev", "--ip", "0.0.0.0", "--db-filename", "/data/temporal.db"]
+    ports:
+      - "127.0.0.1:7233:7233" # gRPC
+      - "127.0.0.1:8233:8233" # Web UI
+    volumes:
+      - temporal_data:/data
+
+networks:
+# cp_net is a Docker bridge network whose sole purpose is to create a
+# private, isolated communication channel between Nginx and the user's
+# deployed app containers.
+  cp_net:
+    name: cp_net
+    driver: bridge
+
+volumes:
+  cp_pgdata:
+  redis_data:
+  clickhouse_data:
+  temporal_data:
+  registry_data:

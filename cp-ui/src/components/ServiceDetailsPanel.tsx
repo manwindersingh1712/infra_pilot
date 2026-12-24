@@ -1,8 +1,12 @@
-import { useEffect, useState, ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LogViewer } from "./LogViewer";
+import { DeleteServiceDialog } from "./DeleteServiceDialog";
 import { DeploymentStageTracker } from "./DeploymentStageTracker";
-
-const API = import.meta.env.VITE_API_BASE ?? "http://localhost:8080";
+import { apiFetch, humanizeApiError } from "../lib/api";
+import {
+  buildConnectionRows, connectionPanelState, copyButtonLabel, deploymentBadge, deploymentsOf, isManagedDb, passwordEnvKey, revealKeysPath, shouldClosePanel,
+  type CopyResult, type PasswordState,
+} from "../lib/serviceActions";
 
 interface Deployment {
   id: string;
@@ -14,6 +18,7 @@ interface Deployment {
   hostPort: number | null;
   containerPort: number | null;
   createdAt: string;
+  stoppedAt: string | null;
 }
 
 interface Service {
@@ -32,26 +37,12 @@ interface ServiceDetailsPanelProps {
   service: Service | null;
   isOpen: boolean;
   onClose: () => void;
-}
-
-function getToken() {
-  return localStorage.getItem("cp_token") ?? "";
-}
-
-async function apiFetch<T>(path: string, opts: RequestInit = {}): Promise<T> {
-  const headers = new Headers(opts.headers);
-  const token = getToken();
-  if (token) headers.set("Authorization", `Bearer ${token}`);
-  if (opts.body && !headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/json");
-  }
-
-  const res = await fetch(`${API}${path}`, { ...opts, headers });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`${res.status}: ${text}`);
-  }
-  return res.json();
+  // Called after the API accepted the delete of service `id`; the page refreshes the canvas.
+  onDeleted?: (id: string) => void;
+  // A delete failed after its dialog was gone; the page shows the message.
+  onDeleteFailed?: (name: string, message: string) => void;
+  // Names of the services joined to this one on the canvas.
+  connectedNames?: string[];
 }
 
 function EnvVarSection({ serviceId }: { serviceId: string }) {
@@ -61,18 +52,27 @@ function EnvVarSection({ serviceId }: { serviceId: string }) {
   const [newValue, setNewValue] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [visibleValues, setVisibleValues] = useState<Set<string>>(new Set());
+  // Plain values, fetched only when the user first asks to see one. The list
+  // endpoint returns masked values.
+  const [revealed, setRevealed] = useState<Record<string, string> | null>(null);
 
+  // Responses for a service the panel no longer shows must be dropped.
+  const currentService = useRef(serviceId);
   useEffect(() => {
+    currentService.current = serviceId;
     loadEnvVars();
   }, [serviceId]);
 
   async function loadEnvVars() {
     setLoading(true);
+    setRevealed(null);
+    setVisibleValues(new Set());
     try {
       const data = await apiFetch<EnvVar[]>(`/services/${serviceId}/env`);
+      if (currentService.current !== serviceId) return;
       setEnvVars(data);
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      setError(humanizeApiError(err));
     } finally {
       setLoading(false);
     }
@@ -80,39 +80,55 @@ function EnvVarSection({ serviceId }: { serviceId: string }) {
 
   async function addEnvVar(e: React.FormEvent) {
     e.preventDefault();
-    if (!newKey.trim()) return;
+    const key = newKey.trim();
+    if (!key) return;
+    setError(null);
     try {
       await apiFetch(`/services/${serviceId}/env`, {
         method: "POST",
-        body: JSON.stringify({ key: newKey, value: newValue })
+        body: JSON.stringify({ key, value: newValue })
       });
       setNewKey("");
       setNewValue("");
       await loadEnvVars();
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      setError(humanizeApiError(err));
     }
   }
 
   async function deleteEnvVar(key: string) {
     try {
-      await apiFetch(`/services/${serviceId}/env/${key}`, { method: "DELETE" });
+      setError(null);
+      await apiFetch(`/services/${serviceId}/env/${encodeURIComponent(key)}`, { method: "DELETE" });
       await loadEnvVars();
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      setError(humanizeApiError(err));
     }
   }
 
-  function toggleValueVisibility(key: string) {
-    setVisibleValues((prev) => {
-      const newSet = new Set(prev);
-      if (newSet.has(key)) {
-        newSet.delete(key);
-      } else {
-        newSet.add(key);
+  async function toggleValueVisibility(key: string) {
+    if (!visibleValues.has(key) && revealed === null) {
+      try {
+        setError(null);
+        const data = await apiFetch<EnvVar[]>(`/services/${serviceId}/env?reveal=true`);
+        if (currentService.current !== serviceId) return;
+        setRevealed(Object.fromEntries(data.map((v) => [v.key, v.value])));
+      } catch (err) {
+        setError(humanizeApiError(err));
+        return;
       }
-      return newSet;
-    });
+    }
+    const next = new Set(visibleValues);
+    if (next.has(key)) {
+      next.delete(key);
+    } else {
+      next.add(key);
+    }
+    setVisibleValues(next);
+    // Once nothing is shown, drop every decrypted value from memory; the next
+    // eye click fetches them again. (Leaving the tab or closing the panel
+    // unmounts this component, which discards the state too.)
+    if (next.size === 0) setRevealed(null);
   }
 
   const inputStyle = {
@@ -142,6 +158,12 @@ function EnvVarSection({ serviceId }: { serviceId: string }) {
           {error}
         </div>
       )}
+
+      <div style={{ fontSize: "12px", color: "#9ca3af", lineHeight: 1.6, marginBottom: "12px" }}>
+        <div>Names: letters, digits, <code>_</code> <code>.</code> <code>-</code>.</div>
+        <div>Values: a single line, up to 32 KiB. Use base64 for multi-line values such as PEM keys.</div>
+        <div>Changes apply to the next deployment: redeploy to apply them.</div>
+      </div>
 
       <form onSubmit={addEnvVar} style={{ marginBottom: "20px" }}>
         <div style={{ display: "flex", gap: "8px", marginBottom: "12px" }}>
@@ -228,7 +250,7 @@ function EnvVarSection({ serviceId }: { serviceId: string }) {
                 textOverflow: "ellipsis",
                 userSelect: visibleValues.has(env.key) ? "text" : "none"
               }}>
-                {visibleValues.has(env.key) ? env.value : "••••••••••"}
+                {visibleValues.has(env.key) ? (revealed?.[env.key] ?? "…") : "••••••••••"}
               </span>
               <button
                 onClick={() => toggleValueVisibility(env.key)}
@@ -281,31 +303,70 @@ function EnvVarSection({ serviceId }: { serviceId: string }) {
   );
 }
 
-function isManagedDbService(serviceType: string): boolean {
-  return serviceType === "redis" || serviceType === "mongodb";
-}
+function ConnectionSection({
+  service,
+  deployments,
+  loading,
+}: {
+  service: Service;
+  // Only this service's own rows (see deploymentsOf).
+  deployments: Deployment[];
+  loading: boolean;
+}) {
+  const [copied, setCopied] = useState<CopyResult>(null);
+  const [password, setPassword] = useState<PasswordState>({ kind: "loading" });
+  const [revealed, setRevealed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-function ConnectionSection({ service, deployment }: { service: Service; deployment: Deployment | null }) {
-  const [copiedField, setCopiedField] = useState<string | null>(null);
+  const passwordKey = passwordEnvKey(service.serviceType);
+  const state = connectionPanelState(deployments);
+  const live = state.kind === "live" ? state.deployment : null;
+  const deploymentId = live?.id ?? null;
+
+  // The generated password comes from the reveal endpoint, only while a live
+  // deployment of THIS service is shown. A response that arrives after the
+  // service or the deployment changed is dropped, and the value is cleared when
+  // this tab unmounts. It is never logged and never put in a URL of this page.
+  useEffect(() => {
+    if (deploymentId === null) return;
+    let cancelled = false;
+    apiFetch<EnvVar[]>(revealKeysPath(service.id, [passwordKey]))
+      .then((vars) => {
+        if (!cancelled) setPassword({ kind: "ready", password: vars.find((v) => v.key === passwordKey)?.value ?? "" });
+      })
+      .catch((err) => {
+        if (!cancelled) setPassword({ kind: "failed", message: humanizeApiError(err) });
+      });
+    return () => {
+      cancelled = true;
+      setPassword({ kind: "loading" });
+      setRevealed(false);
+    };
+  }, [service.id, passwordKey, deploymentId, attempt]);
+
+  useEffect(
+    () => () => {
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+    },
+    []
+  );
 
   function copyToClipboard(text: string, field: string) {
-    navigator.clipboard.writeText(text);
-    setCopiedField(field);
-    setTimeout(() => setCopiedField(null), 2000);
-  }
-
-  function getRedisConnectionInfo(dep: Deployment | null) {
-    const host = "localhost";
-    const port = dep?.hostPort ?? 6379;
-    return {
-      host,
-      port: String(port),
-      url: `redis://${host}:${port}`,
-      cli: `redis-cli -h ${host} -p ${port}`,
+    const done = (ok: boolean) => {
+      setCopied({ field, ok });
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+      copyTimer.current = setTimeout(() => setCopied(null), 2000);
     };
+    if (!navigator.clipboard?.writeText) {
+      done(false);
+      return;
+    }
+    navigator.clipboard.writeText(text).then(
+      () => done(true),
+      () => done(false)
+    );
   }
-
-  const info = getRedisConnectionInfo(deployment);
 
   const rowStyle: React.CSSProperties = {
     display: "flex",
@@ -346,10 +407,17 @@ function ConnectionSection({ service, deployment }: { service: Service; deployme
     whiteSpace: "nowrap",
   };
 
-  if (!deployment || deployment.status !== "deployed") {
+  if (!live) {
+    const notice =
+      loading && deployments.length === 0
+        ? { title: "Loading…", detail: "" }
+        : state.kind === "deploying"
+          ? { title: "Deploying…", detail: "Connection details appear when the deployment finishes." }
+          : { title: "Not running.", detail: "Deploy the service to see connection details." };
     return (
       <div style={{ padding: "20px" }}>
         <div
+          data-testid="connection-empty"
           style={{
             textAlign: "center",
             padding: "40px",
@@ -359,19 +427,15 @@ function ConnectionSection({ service, deployment }: { service: Service; deployme
             border: "1px solid rgba(255,255,255,0.1)",
           }}
         >
-          <p>Not deployed yet.</p>
-          <p style={{ fontSize: "14px" }}>Deploy the service to see connection details.</p>
+          <p>{notice.title}</p>
+          {notice.detail && <p style={{ fontSize: "14px" }}>{notice.detail}</p>}
         </div>
       </div>
     );
   }
 
-  const connectionRows = [
-    { label: "Host", value: info.host, field: "host" },
-    { label: "Port", value: info.port, field: "port" },
-    { label: "URL", value: info.url, field: "url" },
-    { label: "CLI", value: info.cli, field: "cli" },
-  ];
+  const connectionRows = buildConnectionRows(service.serviceType, service.id, live.hostPort, password, revealed);
+  const hasSecrets = connectionRows.some((r) => r.secret);
 
   return (
     <div style={{ padding: "20px", display: "flex", flexDirection: "column", gap: "10px" }}>
@@ -385,33 +449,62 @@ function ConnectionSection({ service, deployment }: { service: Service; deployme
         }}
       >
         <p style={{ margin: 0, fontSize: "13px", color: "#c4b5fd", lineHeight: 1.5 }}>
-          Connect to this Redis instance using the details below. The port is dynamically allocated on deploy.
+          Services in this project reach this database at the host below. It is not exposed to the internet
+          {live.hostPort ? "; in development it is also available on localhost." : "."}
         </p>
       </div>
+      {password.kind === "failed" && (
+        <div
+          role="alert"
+          data-testid="reveal-error"
+          style={{ display: "flex", alignItems: "center", gap: "12px", fontSize: "13px", color: "#f87171" }}
+        >
+          <span style={{ flex: 1 }}>Could not load the password. {password.message}</span>
+          <button
+            data-testid="reveal-retry"
+            onClick={() => {
+              setPassword({ kind: "loading" });
+              setAttempt((n) => n + 1);
+            }}
+            style={copyButtonStyle}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+      {hasSecrets && (
+        <div style={{ display: "flex", justifyContent: "flex-end" }}>
+          <button data-testid="reveal-toggle" onClick={() => setRevealed((v) => !v)} style={copyButtonStyle}>
+            {revealed ? "Hide secrets" : "Reveal secrets"}
+          </button>
+        </div>
+      )}
 
       {connectionRows.map((row) => (
-        <div key={row.field} style={rowStyle}>
+        <div key={row.field} style={rowStyle} data-field={row.field}>
           <span style={labelStyle}>{row.label}</span>
           <span style={valueStyle}>{row.value}</span>
-          <button
-            onClick={() => copyToClipboard(row.value, row.field)}
-            style={copyButtonStyle}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.background = "rgba(255,255,255,0.1)";
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.background = "rgba(255,255,255,0.05)";
-            }}
-          >
-            {copiedField === row.field ? "Copied!" : "Copy"}
-          </button>
+          {row.copyValue !== null && (
+            <button
+              onClick={() => copyToClipboard(row.copyValue ?? "", row.field)}
+              style={copyButtonStyle}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.background = "rgba(255,255,255,0.1)";
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.background = "rgba(255,255,255,0.05)";
+              }}
+            >
+              {copyButtonLabel(copied, row.field)}
+            </button>
+          )}
         </div>
       ))}
     </div>
   );
 }
 
-export function ServiceDetailsPanel({ service, isOpen, onClose }: ServiceDetailsPanelProps) {
+export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDeleteFailed, connectedNames = [] }: ServiceDetailsPanelProps) {
   const [activeTab, setActiveTab] = useState<"deployments" | "logs" | "env" | "connection">("deployments");
   const [deployments, setDeployments] = useState<Deployment[]>([]);
   const [loading, setLoading] = useState(false);
@@ -419,6 +512,10 @@ export function ServiceDetailsPanel({ service, isOpen, onClose }: ServiceDetails
   const [latestDeploymentId, setLatestDeploymentId] = useState<string | null>(null);
   const [expandedDeploymentIds, setExpandedDeploymentIds] = useState<Set<string>>(new Set());
   const [isHistoryExpanded, setIsHistoryExpanded] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  // Responses for a service the panel no longer shows are dropped.
+  const shownServiceId = useRef<string | undefined>(undefined);
+  shownServiceId.current = isOpen ? service?.id : undefined;
 
   // Reset deploymentId when service changes
   useEffect(() => {
@@ -426,8 +523,15 @@ export function ServiceDetailsPanel({ service, isOpen, onClose }: ServiceDetails
       setLatestDeploymentId(null);
       setDeployments([]);
       setActiveTab("deployments");
+      setDeleteOpen(false);
     }
   }, [service?.id]);
+
+  // Reopening starts on the Deployments tab, so no Connection tab (and no
+  // reveal request) is mounted from the old tab state.
+  useEffect(() => {
+    if (!isOpen) setActiveTab("deployments");
+  }, [isOpen]);
 
   // Load deployments whenever service changes or panel opens
   useEffect(() => {
@@ -461,13 +565,15 @@ export function ServiceDetailsPanel({ service, isOpen, onClose }: ServiceDetails
 
   async function loadDeployments(showLoading = true) {
     if (!service) return;
+    const requestedFor = service.id;
     if (showLoading) setLoading(true);
     setError(null);
     try {
-      const data = await apiFetch<Deployment[]>(`/deployments?serviceId=${service.id}`);
+      const data = await apiFetch<Deployment[]>(`/deployments?serviceId=${requestedFor}`);
+      if (shownServiceId.current !== requestedFor) return;
       setDeployments(data.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()));
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      if (shownServiceId.current === requestedFor) setError(humanizeApiError(err));
     } finally {
       if (showLoading) setLoading(false);
     }
@@ -482,13 +588,9 @@ export function ServiceDetailsPanel({ service, isOpen, onClose }: ServiceDetails
         body: JSON.stringify({ commitSha: "HEAD" })
       });
       await loadDeployments();
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      setError(humanizeApiError(err));
     }
-  }
-
-  function isDeploymentPending(status: string): boolean {
-    return status === "queued" || status === "building" || status === "deploying";
   }
 
   if (!isOpen || !service) return null;
@@ -516,7 +618,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose }: ServiceDetails
     ),
     nextjs: (
       <svg width="24" height="24" viewBox="0 0 15 15" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <path fill-rule="evenodd" clip-rule="evenodd" d="M0 7.5C0 3.35786 3.35786 0 7.5 0C11.6421 0 15 3.35786 15 7.5C15 10.087 13.6902 12.3681 11.6975 13.7163L4.90687 4.20942C4.78053 4.03255 4.5544 3.95756 4.34741 4.02389C4.14042 4.09022 4 4.28268 4 4.50004V12H5V6.06027L10.8299 14.2221C9.82661 14.7201 8.696 15 7.5 15C3.35786 15 0 11.6421 0 7.5ZM10 10V4H11V10H10Z" fill="#ffffff"/>
+        <path fillRule="evenodd" clipRule="evenodd" d="M0 7.5C0 3.35786 3.35786 0 7.5 0C11.6421 0 15 3.35786 15 7.5C15 10.087 13.6902 12.3681 11.6975 13.7163L4.90687 4.20942C4.78053 4.03255 4.5544 3.95756 4.34741 4.02389C4.14042 4.09022 4 4.28268 4 4.50004V12H5V6.06027L10.8299 14.2221C9.82661 14.7201 8.696 15 7.5 15C3.35786 15 0 11.6421 0 7.5ZM10 10V4H11V10H10Z" fill="#ffffff"/>
       </svg>
     ),
     react: "⚛️",
@@ -605,8 +707,25 @@ export function ServiceDetailsPanel({ service, isOpen, onClose }: ServiceDetails
               </p>
             </div>
           </div>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+          <button
+            data-testid="delete-service"
+            onClick={() => setDeleteOpen(true)}
+            style={{
+              padding: "6px 12px",
+              background: "rgba(239,68,68,0.1)",
+              color: "#f87171",
+              border: "1px solid rgba(239,68,68,0.3)",
+              borderRadius: "8px",
+              cursor: "pointer",
+              fontSize: "13px",
+            }}
+          >
+            Delete service
+          </button>
           <button
             onClick={onClose}
+            aria-label="Close panel"
             style={{
               background: "none",
               border: "none",
@@ -628,6 +747,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose }: ServiceDetails
           >
             ×
           </button>
+          </div>
         </div>
 
         {/* Tabs */}
@@ -659,7 +779,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose }: ServiceDetails
           >
             Deployments
           </button>
-          {!isManagedDbService(service.serviceType) && (
+          {!isManagedDb(service.serviceType) && (
             <button
               onClick={() => setActiveTab("env")}
               style={{
@@ -688,7 +808,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose }: ServiceDetails
               Env Vars
             </button>
           )}
-          {isManagedDbService(service.serviceType) ? (
+          {isManagedDb(service.serviceType) ? (
             <button
               onClick={() => setActiveTab("connection")}
               style={{
@@ -830,7 +950,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose }: ServiceDetails
                     }}
                     onViewLogs={(id) => {
                       setLatestDeploymentId(id);
-                      if (service && !isManagedDbService(service.serviceType)) {
+                      if (service && !isManagedDb(service.serviceType)) {
                         setActiveTab("logs");
                       }
                     }}
@@ -856,7 +976,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose }: ServiceDetails
                       }}
                       onViewLogs={(id) => {
                         setLatestDeploymentId(id);
-                        if (service && !isManagedDbService(service.serviceType)) {
+                        if (service && !isManagedDb(service.serviceType)) {
                           setActiveTab("logs");
                         }
                       }}
@@ -924,7 +1044,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose }: ServiceDetails
                                       textTransform: "uppercase",
                                     }}
                                   >
-                                    REMOVED
+                                    {deployment.status === "deployed" && deployment.stoppedAt ? deploymentBadge(deployment.status, deployment.stoppedAt).label : "REMOVED"}
                                   </span>
                                   <div>
                                     <div style={{ fontSize: "14px", color: "#e5e7eb", fontWeight: 500 }}>
@@ -945,11 +1065,13 @@ export function ServiceDetailsPanel({ service, isOpen, onClose }: ServiceDetails
               )}
             </div>
           ) : activeTab === "env" ? (
-            <EnvVarSection serviceId={service.id} />
+            <EnvVarSection key={service.id} serviceId={service.id} />
           ) : activeTab === "connection" ? (
             <ConnectionSection
+              key={service.id}
               service={service}
-              deployment={deployments.find((d) => d.status === "deployed") ?? null}
+              deployments={deploymentsOf(service.id, deployments)}
+              loading={loading}
             />
           ) : (
             <div style={{ padding: "20px", height: "100%", boxSizing: "border-box" }}>
@@ -976,6 +1098,25 @@ export function ServiceDetailsPanel({ service, isOpen, onClose }: ServiceDetails
           )}
         </div>
       </div>
+      {deleteOpen && (
+        <DeleteServiceDialog
+          key={service.id}
+          service={service}
+          connectedNames={connectedNames}
+          onCancel={() => setDeleteOpen(false)}
+          // The confirmed delete always updates the canvas, even if this dialog
+          // is gone; the panel closes only if it still shows the deleted service.
+          onDeleted={() => {
+            const id = service.id;
+            onDeleted?.(id);
+            if (shouldClosePanel(shownServiceId.current, id)) {
+              setDeleteOpen(false);
+              onClose();
+            }
+          }}
+          onFailed={(message) => onDeleteFailed?.(service.name, message)}
+        />
+      )}
     </>
   );
 }

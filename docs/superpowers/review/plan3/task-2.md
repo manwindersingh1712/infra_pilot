@@ -1,0 +1,23 @@
+# Plan 3 Task 2: move the infrastructure, drop RabbitMQ and MinIO, freeze Node
+
+- User approval: 2026-12-23 (stop/restart the dev stack; tag `node-final` local only; volumes kept).
+- Engineer commits: `bc4894e` move compose + `infra/` to `control-plane-go/`, `name: control-plane`, drop rabbitmq/minio, `.gitignore`, `control-plane/FROZEN.md`; `12d5347` compose loopback test reads the moved file (it would have silently skipped); `6636fab` START-HERE reboot commands and `runbook/teardown-stuck.md` paths. Tag `node-final` (annotated, local) → `733124e`.
+- Live result (Engineer): 72 route files moved and served by `cp_nginx` from `control-plane-go/infra`; containers `cp_postgres cp_redis cp_registry cp_temporal cp_nginx cp_clickhouse` up; `cp_rabbitmq`/`cp_minio` removed; every volume kept (orphaned `control-plane_minio_data` stays); 20 Service / 44 Deployment rows, goose 4; Go worker and API restarted from `control-plane-go`; Step 6 by curl (redis + nodejs deployed in ~10 s, `Hello World` at `<id>.localhost`, env var masked, logs, teardown).
+- Reviews (round 1): Security `task-2-security.md` APPROVE (3 medium carried from before this range, 3 low, 2 info); Staff `task-2-staff.md` APPROVE (1 high for Task 3, 1 medium, 7 low); Verifier `task-2-verifier.md` PASS (suite 19/19 uncached, Step 3 checks, independent Step 6 incl. SSE ticket reuse 401, regressions).
+- "Existing apps still answer" (Step 6.2) could not be shown: no app containers were running before the task (all 72 old routes 502 before and after; unknown hosts 404).
+
+## Triage (orchestrator)
+Fix round 1 (fresh Engineer): SEC-3 `.env.*` ignore (medium, needed before Task 3); SEC-1 loopback binds for postgres/clickhouse/registry + test asserting every base-compose port is loopback (medium); STAFF-1 worker startup reconcile reattaching nginx to live project networks (medium); STAFF-7 test Fatalf; STAFF-4 `registry_data` volume; SEC-5 nginx `conf.d:ro`; SEC-6 ignore the whole routes dir; STAFF-6 MinIO comment; STAFF-3/SEC-4 routes-dir WARN only when the resolved dir is missing.
+Orchestrator: STAFF-5 START-HERE stale lines fixed directly (docs record).
+Deferred (backlog): SEC-2 images run by tag from an unauthenticated registry (medium; deferred because SEC-1 makes the registry loopback-only and Task 3 publishes no registry port; run by digest or add registry auth before any multi-host setup). Carried to Task 3: STAFF-2 (see decisions.md 2026-12-23). Carried to Task 4: STAFF-8 (extend the stale-reference grep to `control-plane/docker-compose`, `control-plane/infra`, `cd control-plane &&`; root `.gitignore:8` dead line). User: STAFF-9 push `node-final`; SEC-7 orphaned `control-plane_minio_data` (one archived tenant log batch) and 61 dangling anonymous volumes; 72 stale route files whose containers are gone.
+
+## Fix round 1 (fresh Engineer)
+Commits: `244771f` SEC-3, `25ca57f` SEC-6, `bc14f09` SEC-1 + STAFF-7 (test `TestComposePublishedPortsAreLoopbackOnly`), `0b82a52` STAFF-6, `13ba7de` STAFF-4, `8c6e0a2` SEC-5, `edb0101` STAFF-3/SEC-4, `450c2e8` + `f0c39d3` STAFF-1 (`store.ListRunningProjectIDs`, `runtime.Docker.AttachNginx` connect-only, `reconcileNginxNetworks` at worker startup, missing networks skipped as INFO). Deviation: nginx is also loopback-only (`127.0.0.1:80`) in the base compose; Task 3's prod overlay must publish it. The first 7 commits carry a Co-Authored-By line (made before the user's 2026-12-23 instruction); later commits carry none.
+Live: the dev stack was recreated with the new config (counts before/after identical: Service 25, Deployment 48, User 10, Project 16, EnvVar 4), Go worker and API restarted.
+
+## Round 2 re-checks
+- Security (orchestrator, config only): gitleaks `6636fab..f0c39d3` no leaks; every `cp_*` port on 127.0.0.1; `.env.production` ignored (`.gitignore:3`), `.env.production.example` not ignored; conf.d `:ro`.
+- Staff `task-2-round2-staff.md` APPROVE: STAFF-R2-1 (medium, Task 3) prod overlay must publish nginx with `ports: !override ["80:80"]` (a plain list merges with the loopback entry; `!reset` alone publishes nothing); STAFF-R2-2 (medium, Task 3 + backlog) reconcile runs only at startup: prod worker needs `depends_on: nginx` and a runbook line, periodic reconcile to the backlog; STAFF-R2-3, R2-4 lows to the backlog.
+- Verifier `task-2-round2-verifier.md` PASS: suite `-count=1` all ok incl. the 6 new tests; live ports/volume/ro/gitignore; nodejs + redis deployed, `Hello World`, image in the loopback registry; nginx recreate → 502 → worker restart → `attached=3 skipped=4 failed=0` → `Hello World`; teardown; regressions ok.
+
+**Result: Task 2 DONE.** No open critical/high/medium in this task; STAFF-R2-1/R2-2 are binding for Task 3.

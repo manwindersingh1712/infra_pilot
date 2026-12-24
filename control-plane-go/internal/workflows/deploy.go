@@ -1,0 +1,266 @@
+package workflows
+
+import (
+	"fmt"
+	"time"
+
+	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/workflow"
+
+	"infrapilot/internal/store"
+)
+
+// retry matches the Node worker: 1 attempt + 5 retries with backoff.
+var retry = &temporal.RetryPolicy{
+	InitialInterval:    10 * time.Second,
+	BackoffCoefficient: 2,
+	MaximumInterval:    5 * time.Minute,
+	MaximumAttempts:    6,
+}
+
+func shortOptions() workflow.ActivityOptions {
+	return workflow.ActivityOptions{StartToCloseTimeout: 2 * time.Minute, RetryPolicy: retry}
+}
+
+// buildOptions: the buildx step has its own BUILD_TIMEOUT (at most 25 min,
+// non-retryable), so StartToClose only catches other stalls. ScheduleToClose
+// caps a build that keeps failing or stalling at 45 min in total (STAFF-2).
+func buildOptions() workflow.ActivityOptions {
+	return workflow.ActivityOptions{StartToCloseTimeout: 30 * time.Minute, ScheduleToCloseTimeout: 45 * time.Minute,
+		HeartbeatTimeout: time.Minute, RetryPolicy: retry}
+}
+
+// claimDeployOptions: a busy service is a retryable ServiceBusy error, retried
+// every 5 s (retries add no history events) for up to 30 minutes. If that
+// expires the run fails and the row becomes failed, which is accurate: it never ran.
+func claimDeployOptions() workflow.ActivityOptions {
+	return workflow.ActivityOptions{
+		StartToCloseTimeout: 30 * time.Second, ScheduleToCloseTimeout: 30 * time.Minute,
+		RetryPolicy: &temporal.RetryPolicy{InitialInterval: 5 * time.Second, BackoffCoefficient: 1},
+	}
+}
+
+// runOptions: RunContainer pulls an image and starts a container, and
+// heartbeats through keepAlive, so it gets its own timeouts and 3 attempts.
+func runOptions() workflow.ActivityOptions {
+	return workflow.ActivityOptions{
+		StartToCloseTimeout: 10 * time.Minute, HeartbeatTimeout: time.Minute,
+		// A cancel must not return before docker run ended, or cleanup could
+		// run first and miss the container the run is about to create.
+		WaitForCancellation: true,
+		RetryPolicy: &temporal.RetryPolicy{
+			InitialInterval: 10 * time.Second, BackoffCoefficient: 2, MaximumInterval: 5 * time.Minute, MaximumAttempts: 3,
+		},
+	}
+}
+
+// routeOptions: SwitchRoute is one call with no heartbeat. Waiting for a
+// cancel makes the workflow see its real outcome before any cleanup runs.
+func routeOptions() workflow.ActivityOptions {
+	o := shortOptions()
+	o.WaitForCancellation = true
+	return o
+}
+
+// commitOptions: MarkDeployed is the commit point. Once the route switched (or
+// the managed container is healthy) it is retried for up to 30 minutes, in a
+// context that a cancel does not reach, so a Postgres blip does not orphan the
+// container.
+func commitOptions() workflow.ActivityOptions {
+	return workflow.ActivityOptions{
+		StartToCloseTimeout: time.Minute, ScheduleToCloseTimeout: 30 * time.Minute,
+		RetryPolicy: &temporal.RetryPolicy{InitialInterval: 5 * time.Second, BackoffCoefficient: 2, MaximumInterval: time.Minute},
+	}
+}
+
+// healthStartToClose is fixed. The probe deadline (HEALTH_TIMEOUT_SECONDS) is
+// capped at 600 s in internal/config, so this always exceeds it, with room for
+// a first image pull. A constant keeps workflow code free of mutable state.
+const healthStartToClose = 11 * time.Minute
+
+// healthOptions allows one attempt: an unhealthy container fails the deploy
+// and the previous deployment keeps serving.
+func healthOptions() workflow.ActivityOptions {
+	return workflow.ActivityOptions{
+		StartToCloseTimeout: healthStartToClose, HeartbeatTimeout: 30 * time.Second,
+		RetryPolicy: &temporal.RetryPolicy{MaximumAttempts: 1},
+	}
+}
+
+// stage records how far a deploy got, so cleanup never undoes live traffic.
+//
+// routeAttempted is set BEFORE SwitchRoute: an error or cancel there does not
+// prove nginx was untouched (file written, reload failed; or a timeout after
+// the reload). routeSwitched is set only after SwitchRoute succeeded.
+type stage struct{ routeAttempted, routeSwitched, committing, deployed bool }
+
+// DeployWorkflow builds (if needed) and runs one deployment. Its ID is
+// DeployWorkflowID(deploymentID), so starting it twice is harmless.
+func DeployWorkflow(ctx workflow.Context, deploymentID string) error {
+	var a *Activities
+	short := workflow.WithActivityOptions(ctx, shortOptions())
+
+	var job store.Job
+	if err := workflow.ExecuteActivity(short, a.LoadJob, deploymentID).Get(ctx, &job); err != nil {
+		return err
+	}
+	if job.Status != store.StatusQueued {
+		return nil // already handled by an earlier run or by the Node worker
+	}
+	job.RepoURL = nil // may embed a token; never pass it to another activity
+
+	st, err := deploy(ctx, job)
+	if err == nil {
+		return nil
+	}
+	// Every warning names the deployment and service, and carries the error.
+	warn := func(msg string, err error) {
+		workflow.GetLogger(ctx).Warn(msg, "deploymentId", deploymentID, "serviceId", job.ServiceID, "err", err)
+	}
+	if st.deployed {
+		// The deployment is live. Keep it, fail the run so it shows in the UI.
+		warn("post-deploy step failed; deployment kept", err)
+		return err
+	}
+	cleanup, _ := workflow.NewDisconnectedContext(ctx)
+	cleanup = workflow.WithActivityOptions(cleanup, shortOptions())
+	// markFailed records the failure even if the workflow is being cancelled.
+	// It never overwrites a deployed row.
+	markFailed := func() {
+		if cerr := workflow.ExecuteActivity(cleanup, a.MarkFailed, deploymentID).Get(cleanup, nil); cerr != nil {
+			warn("MarkFailed failed", cerr)
+		}
+	}
+	switch {
+	case st.routeSwitched || st.committing:
+		// The new container is serving, or MarkDeployed may have recorded it
+		// (failure path 3): keep it. The Plan 3 reconciler cleans up.
+		markFailed()
+	case st.routeAttempted:
+		// Route state unknown. The row stays deploying (it holds the
+		// ClaimDeploy lock) until the route is settled, so a queued deployment
+		// of the service cannot switch it and have our revert clobber it.
+		// Remove the container only once the revert succeeded; if it failed,
+		// keep it (it may be serving) for the Plan 3 reconciler. MarkFailed
+		// runs last whatever happened above.
+		rev := RevertInput{ServiceID: job.ServiceID, DeploymentID: deploymentID}
+		if cerr := workflow.ExecuteActivity(cleanup, a.RevertRoute, rev).Get(cleanup, nil); cerr != nil {
+			warn("RevertRoute failed; container kept", cerr)
+		} else if cerr := workflow.ExecuteActivity(cleanup, a.RemoveContainer, ContainerName(deploymentID)).Get(cleanup, nil); cerr != nil {
+			warn("RemoveContainer failed", cerr)
+		}
+		markFailed()
+	default:
+		markFailed()
+		if cerr := workflow.ExecuteActivity(cleanup, a.RemoveContainer, ContainerName(deploymentID)).Get(cleanup, nil); cerr != nil {
+			warn("RemoveContainer failed", cerr)
+		}
+	}
+	return err
+}
+
+func deploy(ctx workflow.Context, job store.Job) (stage, error) {
+	var a *Activities
+	var st stage
+	short := workflow.WithActivityOptions(ctx, shortOptions())
+	managed := store.IsManaged(job.ServiceType)
+
+	claim := func(from, to string) (bool, error) {
+		var won bool
+		err := workflow.ExecuteActivity(short, a.Claim, ClaimInput{DeploymentID: job.DeploymentID, From: from, To: to}).Get(ctx, &won)
+		return won, err
+	}
+
+	if !managed && job.Image == nil {
+		if won, err := claim(store.StatusQueued, store.StatusBuilding); err != nil || !won {
+			return st, err
+		}
+		var image string
+		build := BuildInput{DeploymentID: job.DeploymentID}
+		if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, buildOptions()), a.BuildImage, build).Get(ctx, &image); err != nil {
+			return st, err
+		}
+		if err := workflow.ExecuteActivity(short, a.MarkBuilt, MarkBuiltInput{DeploymentID: job.DeploymentID, Image: image}).Get(ctx, nil); err != nil {
+			return st, err
+		}
+		job.Image = &image
+	}
+	var deployWon bool
+	claimCtx := workflow.WithActivityOptions(ctx, claimDeployOptions())
+	if err := workflow.ExecuteActivity(claimCtx, a.ClaimDeploy, job.DeploymentID).Get(ctx, &deployWon); err != nil || !deployWon {
+		return st, err
+	}
+
+	var network string
+	if err := workflow.ExecuteActivity(short, a.EnsureNetwork, job.ProjectID).Get(ctx, &network); err != nil {
+		return st, err
+	}
+	var volume string
+	if managed {
+		if err := workflow.ExecuteActivity(short, a.EnsureCredentials, job).Get(ctx, nil); err != nil {
+			return st, err
+		}
+		if err := workflow.ExecuteActivity(short, a.EnsureVolume, job).Get(ctx, &volume); err != nil {
+			return st, err
+		}
+		// Two database processes must never share a data directory.
+		retire := RetireInput{ServiceID: job.ServiceID, KeepDeploymentID: job.DeploymentID}
+		if err := workflow.ExecuteActivity(short, a.RetirePrevious, retire).Get(ctx, nil); err != nil {
+			return st, err
+		}
+	}
+
+	var run RunResult
+	runCtx := workflow.WithActivityOptions(ctx, runOptions())
+	if err := workflow.ExecuteActivity(runCtx, a.RunContainer, RunInput{Job: job, Network: network, Volume: volume}).Get(ctx, &run); err != nil {
+		return st, err
+	}
+	wait := WaitInput{Network: network, Host: run.ContainerName, Port: run.ContainerPort}
+	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, healthOptions()), a.WaitHealthy, wait).Get(ctx, nil); err != nil {
+		return st, err
+	}
+
+	var runtimeURL *string
+	if !managed {
+		var url string
+		route := RouteInput{ServiceID: job.ServiceID, ContainerName: run.ContainerName, Port: run.ContainerPort}
+		st.routeAttempted = true
+		if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, routeOptions()), a.SwitchRoute, route).Get(ctx, &url); err != nil {
+			return st, err
+		}
+		st.routeSwitched = true
+		runtimeURL = &url
+	}
+	var volumePath *string
+	if volume != "" {
+		volumePath = &volume
+	}
+	deployed := DeployedInput{
+		DeploymentID: job.DeploymentID, ContainerID: run.ContainerID, HostPort: run.HostPort,
+		ContainerPort: run.ContainerPort, RuntimeURL: runtimeURL, VolumePath: volumePath,
+	}
+	st.committing = true
+	commit, _ := workflow.NewDisconnectedContext(ctx)
+	commit = workflow.WithActivityOptions(commit, commitOptions())
+	if err := workflow.ExecuteActivity(commit, a.MarkDeployed, deployed).Get(commit, nil); err != nil {
+		return st, err
+	}
+	st.deployed = true
+
+	// The row is deployed and the route is live: a cancel must not orphan the
+	// previous container or skip the log stream. Same disconnected context as
+	// the commit; both steps are idempotent.
+	post, _ := workflow.NewDisconnectedContext(ctx)
+	post = workflow.WithActivityOptions(post, shortOptions())
+	if !managed {
+		retire := RetireInput{ServiceID: job.ServiceID, KeepDeploymentID: job.DeploymentID}
+		if err := workflow.ExecuteActivity(post, a.RetirePrevious, retire).Get(post, nil); err != nil {
+			return st, fmt.Errorf("post-deploy %s: %w", "retire", err)
+		}
+	}
+	stream := StreamInput{DeploymentID: job.DeploymentID, ContainerID: run.ContainerID}
+	if err := workflow.ExecuteActivity(post, a.StartLogStream, stream).Get(post, nil); err != nil {
+		return st, fmt.Errorf("post-deploy %s: %w", "logs", err)
+	}
+	return st, nil
+}

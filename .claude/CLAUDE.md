@@ -2,239 +2,215 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+> **Go + Temporal migration:** complete, pending the Plan 3 final gate (Task 5). Status, plans, role briefs and review logs: `docs/superpowers/START-HERE.md`. Never delete code in `control-plane/` (the Node backend is kept as a frozen reference).
+
 ## Project Overview
 
-Infra Pilot is a minimal control-plane + UI for managing projects, services, and deployments. It uses:
-- **Postgres** for state persistence
-- **RabbitMQ** for async job queues
-- **Docker** for building images and running containers
-- **Nginx** for subdomain-based service routing
-- **Redis** for Socket.io adapter, pub/sub, and hot log storage
-- **MinIO/S3** for log archival
-- **ClickHouse** for structured log aggregation
+Infra Pilot is a minimal control plane + UI for managing projects, services and deployments.
+
+- **Go backend** in `control-plane-go/` (module `infrapilot`): `cmd/api` (HTTP API), `cmd/worker` (Temporal worker, outbox starter, log flush), `cmd/migrate` (goose schema migrations and `encrypt-env`).
+- **Temporal** runs deployments and teardowns as workflows.
+- **Postgres** for state; the schema is owned by goose (`control-plane-go/migrations`).
+- **Redis** for hot logs (10 minutes), log pub/sub and one-time stream tickets.
+- **ClickHouse** for log history (30 days).
+- **Docker** builds images (`docker buildx`, builder `cp-builder`) and runs containers; a local registry stores images.
+- **nginx** routes `<serviceId>.<SERVICE_BASE_DOMAIN>` to tenant containers. In production **Caddy** is the public edge in front of the API, the UI and nginx.
+- **UI**: `cp-ui/`, React 19 + Vite.
+- `control-plane/` is the **frozen Node reference** (`control-plane/FROZEN.md`, git tag `node-final`): never edit or run it. It still contains Prisma; do not run `npm run prisma:migrate`, `prisma migrate dev`, `prisma db push` or `prisma db pull` against the dev DB (Prisma sees `goose_db_version` as drift and `migrate dev` offers to wipe the database).
 
 ## Repository Structure
 
 ```
-control-plane/          # Node.js backend (npm workspaces, no actual workspace config)
-├── apps/
-│   ├── api/            # Fastify API (port 8080)
-│   └── worker/         # Background job processor
-├── packages/
-│   └── shared/         # Prisma, AMQP, event topology, MQ constants
-├── prisma/
-│   └── schema.prisma   # Database schema
-├── infra/nginx/        # Nginx config for reverse proxy
-└── docker-compose.yml  # Infrastructure services
+control-plane-go/           # Go backend (module infrapilot)
+├── cmd/api|worker|migrate  # binaries (each has a Dockerfile next to it where needed)
+├── internal/               # api, auth, config, db, gitsrc, logging, logs, metrics,
+│                           # runtime, secrets, store, testutil, tickets, worker, workflows
+├── migrations/             # goose SQL migrations
+├── infra/nginx/            # nginx.conf, conf.d (routes/ is written by the worker; only .gitkeep is tracked)
+├── infra/caddy/            # Caddyfile + Dockerfile (Caddy with the built UI; prod only)
+├── scripts/                # smoke-worker.sh, smoke-prod.sh, e2e-temporal.sh, compare-api.sh
+├── docker-compose.yml      # dev infrastructure (every port on 127.0.0.1)
+└── docker-compose.prod.yml # production overlay (Caddy edge, Temporal on Postgres, migrate)
 
-cp-ui/                  # React 19 + Vite frontend (port 5173)
+cp-ui/                      # React 19 + Vite frontend (port 5173)
+control-plane/              # FROZEN Node backend (reference only)
 ```
 
 ## Development Commands
 
-### Initial Setup
+All backend commands run from `control-plane-go/`.
 
 ```bash
-# Start infrastructure dependencies
-cd control-plane && docker compose up -d
-
-# Install dependencies
-cd control-plane && npm install
-cd ../cp-ui && npm install
-
-# Run database migrations
-cd control-plane && npm run prisma:migrate
+cd control-plane-go
+docker compose up -d          # postgres, redis, clickhouse, registry, nginx, temporal (dev server)
+go run ./cmd/migrate status   # read-only
+go run ./cmd/migrate up       # apply migrations
+go run ./cmd/api              # API on :8080
+go run ./cmd/worker           # worker; Temporal UI at http://localhost:8233
 ```
 
-### Running the Application
+`cmd/api`, `cmd/worker` and `cmd/migrate` read `control-plane-go/.env` (godotenv). `go run ./cmd/migrate baseline` is only for a Node-era database (needs `_prisma_migrations`).
+
+Tests and lint:
 
 ```bash
-# Terminal 1: API server
-cd control-plane && npm run dev:api
-
-# Terminal 2: Worker
-cd control-plane && npm run dev:worker
-
-# Terminal 3: UI
-cd cp-ui && npm run dev
+go test ./...                              # full suite; integration tests need Docker (testcontainers)
+go test -short ./...                       # unit tests only
+go test ./internal/store/ -run TestName    # one test
+golangci-lint run
+scripts/smoke-worker.sh                    # throwaway compose project smoke test of the worker
+scripts/e2e-temporal.sh                    # real-Temporal e2e (kill-worker, cancel, queued pair, reject-duplicate)
 ```
 
-### Prisma Commands
+UI:
 
 ```bash
-cd control-plane
-npm run prisma:migrate    # Run migrations in dev mode
-npm run prisma:studio     # Open Prisma Studio GUI
+cd cp-ui
+npm run dev       # http://localhost:5173 (open it as localhost, not 127.0.0.1: CORS)
+npm run lint      # eslint
+npm run build     # tsc -b && vite build (this is also the typecheck)
 ```
 
-## TypeScript Configuration
+### Production (single VM, Caddy edge)
 
-The control-plane uses `NodeNext` module resolution with `@/*` path aliases mapped to the repo root:
-
-```typescript
-import { prisma } from "@/packages/shared/src/db.js";
-import { MQ } from "@/packages/shared/src/mq.js";
+```bash
+cd control-plane-go
+cp .env.production.example .env.production   # fill in every value; never commit it
+docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.production up -d --build
 ```
 
-**Important:** File extensions (`.js`) are required in imports even for `.ts` files due to `NodeNext` resolution.
+- **Caddy** owns the only public ports, 80 and 443 (Let's Encrypt): `https://API_HOST` → `api:8080`, `https://APP_HOST` → the built UI (baked into the Caddy image with `VITE_API_BASE=https://API_HOST`), every other host over plain HTTP → `nginx:80` (tenant apps). The API, nginx, Postgres, Redis, ClickHouse and Temporal publish no host port; the registry and the Temporal UI stay on `127.0.0.1` (Temporal UI through an SSH tunnel).
+- Temporal runs on the shared Postgres (`temporalio/auto-setup`), not the SQLite dev server.
+- A one-shot **`migrate`** service runs `migrate up` before the API and the worker start (a Node-era DB must be baselined first).
+- `scripts/smoke-prod.sh` tests the overlay on a dev machine in an isolated compose project (own names, volumes, loopback ports, Caddy's local CA); it never touches the dev stack.
+- Runbook (requirements, DNS, first bring-up, migrations, upgrades, backups): `docs/superpowers/runbook/prod-compose.md`.
 
 ## Architecture
 
-### Data Flow (Deployment)
+### Deploy flow
 
-1. API receives `POST /services/:id/deploy` → creates `Deployment` row + `OutboxEvent` in the same transaction
-2. Outbox publisher (runs in **worker**, not API) polls `OutboxEvent` table → claims via `FOR UPDATE SKIP LOCKED` → publishes to RabbitMQ exchange → marks as `published`
-3. Build consumer receives message → clones repo → auto-generates Dockerfile (if needed) → builds Docker image → pushes to registry → creates deploy outbox event
-4. Deploy consumer receives message → runs container → configures nginx route → starts log streaming
+1. The API receives `POST /services/:id/deploy` and writes a `Deployment` row and an `OutboxEvent` in one transaction.
+2. The worker's **outbox starter** claims pending events (`FOR UPDATE SKIP LOCKED`) and starts a Temporal workflow per event (failed starts retry with backoff; after 10 attempts the event is `dead`).
+3. `DeployWorkflow` (workflow ID `deploy-<deploymentId>`, task queue `deployments`) runs activities: load the job, claim it (conditional status update), build the image (`docker buildx build --builder cp-builder --load`, then `docker push`; managed `mongodb`/`redis` skip the build), claim the deploy, ensure the project network, run the container, wait until healthy, switch the nginx route, mark deployed, retire the previous containers, start the log stream. Managed DBs ensure credentials and the volume and retire the previous container *before* the new one runs (two DB processes must never share a data directory); they have no route.
+4. On failure (`internal/workflows/deploy.go`):
+   - before the route switch: the deployment is marked `failed` and the new container removed;
+   - switch attempted but its outcome unknown: the route is reverted first, the container is removed only if the revert succeeded, then the deployment is marked `failed`;
+   - route already switched (or `MarkDeployed` may have committed): the container is kept and the route is not reverted; the deployment is marked `failed` (never overwriting a `deployed` row); no container reconciler exists yet (backlog), so a leftover container needs manual cleanup;
+   - after `MarkDeployed` (retire, log stream): the deployment stays `deployed`; only the workflow run fails.
 
-### Outbox Pattern
+Deployment states: `queued → building → deploying → deployed`, or `failed`; retired deployments get `stoppedAt`.
 
-The outbox pattern ensures at-least-once message delivery:
+### Delete flow
 
-- All state changes and events are written in the same database transaction
-- The `OutboxEvent` table stores pending events with `status: pending`
-- The outbox publisher polls every second, claims events via `FOR UPDATE SKIP LOCKED`, publishes to RabbitMQ, then marks as `published`
-- Failed publishes retry with exponential backoff; after 10 attempts events become `dead`
+`DELETE /services/:id?purgeData=true|false` (`purgeData` is required for managed `mongodb`/`redis`: 400 `purge_choice_required` without it) soft-deletes the service and writes a `teardown.requested` outbox event; the starter runs `TeardownWorkflow` (ID `teardown-<serviceId>`), which cancels in-flight `deploy-<id>` workflows, removes containers and the route, and with `purgeData=true` erases the managed volume. Runbook for stuck teardowns: `docs/superpowers/runbook/teardown-stuck.md`.
 
-### Service Types
+### Containers and networks
 
-- **docker** - Custom Dockerfile builds (repoUrl required)
-- **nodejs** - Node.js apps with auto-generated Dockerfile (detects package.json scripts, node version, package manager)
-- **nextjs** - Next.js apps with auto-generated Dockerfile
-- **react** - React SPA apps with auto-generated Dockerfile (detects Vite vs CRA)
-- **mongodb** - Managed MongoDB container (skips build entirely, uses volume persistence)
-- **redis** - Managed Redis container (skips build entirely, uses volume persistence)
+- Per-project network `cp-proj-<projectId>`; each service has the alias `svc-<serviceId>` on it; nginx joins every project network (the worker reattaches it at startup).
+- Container `cp-<deploymentId>`; managed data volume `cp-vol-<serviceId>`.
+- Every container gets limits (`CONTAINER_MEMORY`, `CONTAINER_CPUS`, `CONTAINER_PIDS`), `--cap-drop ALL` plus an allow-listed add-back, and `no-new-privileges`. App containers publish no ports; managed DB ports are published on 127.0.0.1 only in development (`EXPOSE_MANAGED_PORTS`).
+- A health check runs before the route switch. App containers are retired after `MarkDeployed`; a managed DB's old container is retired before the new one starts.
+- Managed DBs (`mongodb`, `redis`) get a generated password, stored encrypted as a service env var on first deploy.
 
-Managed services (`mongodb`, `redis`) bypass the build phase entirely. When deployed, the API creates a `DEPLOY_REQUESTED` outbox event directly instead of `BUILD_REQUESTED`.
+### Logs
 
-### Idempotency and Retry Logic
+The worker streams `docker logs -f` into Redis Streams (10-minute TTL) and Redis pub/sub. A flush loop in the worker (every 5 minutes) copies Redis logs into ClickHouse with a per-deployment cursor. The API serves `GET /logs/deployments/:id` (Redis for recent lines, ClickHouse for older) and the SSE stream (events `history`, `log`, `end`). Log streams are reattached when the worker restarts. There is no S3/MinIO tier any more.
 
-Workers use atomic database updates to ensure exactly-once processing:
+### Service types
 
-```typescript
-// Only one worker wins this race
-const claimed = await prisma.deployment.updateMany({
-  where: { id: dep.id, status: "queued" },
-  data: { status: "building" }
-});
-if (claimed.count !== 1) return; // Another worker got it
-```
+`docker` (own Dockerfile), `nodejs`, `nextjs`, `react` (Dockerfile auto-generated when the repo has none: Node version from `engines.node`, start script detection, `nodemon` → `node`, React served by `nginx:alpine` from `dist` (Vite) or `build` (CRA)), and the managed `mongodb` and `redis` (no build).
 
-Failed messages are republished with incremented `x-retry-count` header; after 5 retries they go to DLQ (`cp.dlq.q`). On failure, the deployment status is reset to `queued` so the next retry can claim it.
+## Conventions
 
-### Deployment State Machine
+- Only `internal/store` queries the application tables (`internal/db` owns goose migrations and the baseline checks; `internal/logs` owns the ClickHouse SQL). Table and column names are the quoted Prisma names (`"Deployment"`, `"serviceId"`); `"updatedAt"` is set by hand.
+- Only `internal/runtime` shells out; other packages (e.g. `internal/worker/build`) go through its `Runner`. The one exception is the worker's startup `git --version` check (`cmd/worker/main.go`). Never via `sh`/`bash`. Files in a cloned repo are opened only through `os.OpenRoot`.
+- Workflow code is deterministic (no I/O, time or randomness outside activities); replay tests guard it.
+- Env var values are encrypted with AES-256-GCM (`enc:v1:` prefix, `ENV_ENCRYPTION_KEY`) and masked in API responses (`?reveal=true` for the owner, `&keys=A,B` to reveal only those keys).
+- Every route checks ownership; another user's resource answers 404.
 
-```
-queued → building → deploying → deployed
-                          └→ failed
-```
+## Execution process
 
-- `queued`: Initial state, waiting for build/deploy
-- `building`: Build consumer claimed it, cloning/building/pushing
-- `deploying`: Deploy consumer claimed it, starting container
-- `deployed`: Container is running, nginx route configured
-- `failed`: Build failed after max retries
+Plans live in `docs/superpowers/plans/`; the team orchestration (Engineer, Security, Staff, Product, Verifier, CTO) is in spec §13 (`docs/superpowers/specs/2026-10-07-go-temporal-design.md`); role briefs are in `docs/superpowers/agents/`; decisions and deferred findings are in `docs/superpowers/review/decisions.md` and `backlog.md`.
 
-### Log Aggregation Pipeline (3-Tier Storage)
+## Environment variables (`internal/config/config.go`; defaults in brackets)
 
-1. **Hot (Redis)**: Build/deploy logs stream from Docker containers via `docker logs -f`. The worker publishes to Redis Streams (10-minute TTL) and Redis Pub/Sub for real-time broadcast.
-2. **Warm (ClickHouse)**: A background job (`flush-logs-job.ts`, runs every 5 minutes) flushes Redis logs to ClickHouse for fast historical queries.
-3. **Cold (S3/MinIO)**: Large log batches (>1000 entries) are also uploaded to S3 for archival.
+Dev `.env` lives in `control-plane-go/.env`; production uses `control-plane-go/.env.production` (see `.env.production.example`; the prod compose sets the in-network URLs, `CORS_ORIGINS` and `TRUSTED_PROXIES` itself).
 
-Real-time logs reach the UI via two paths:
-- **Socket.io** (via Redis adapter for horizontal scaling) → immediate broadcast to connected clients
-- **HTTP API** (`GET /logs/:deploymentId`) → queries the appropriate tier automatically based on time range
+- Required: `DATABASE_URL`, `ENV_ENCRYPTION_KEY` (base64, 32 bytes: `openssl rand -base64 32`; back it up, it decrypts env values and generated managed-DB passwords). The API also needs `JWT_SECRET` (outside development a known placeholder is refused and it must be at least 32 bytes).
+- App/log: `APP_ENV` or `NODE_ENV` [production], `LOG_FORMAT` [text], `WORKER_METRICS_ADDR` [127.0.0.1:9091]. The API and worker log a WARN when the mode comes from the `NODE_ENV` fallback.
+- API: `API_PORT` [8080], `API_METRICS_ADDR` [127.0.0.1:9090]. `CORS_ORIGINS` [http://localhost:5173 in development; singular `CORS_ORIGIN` is the fallback; `*` is refused; open the UI as `localhost`, not `127.0.0.1`] is required when `APP_ENV=production` (`Config.RequireAPI` refuses to start the API without it; the worker and `migrate` do not need it). The API also needs Redis (stream tickets, readiness) and ClickHouse (log queries; `Init` runs at startup) reachable, and logs `envKeyFingerprint` at startup.
+- API behind a proxy, `TRUSTED_PROXIES` [empty; leave it empty when nothing proxies the API]: comma-separated IPs or CIDRs of the reverse proxies whose `X-Forwarded-For` the API honours (right-most untrusted entry is the client). Empty means every client is keyed by its TCP peer, so behind a proxy all clients would share one login/refresh/stream rate-limit bucket. List ONLY the proxy's own address (a `/32`), not a Docker subnet: any other container on a listed subnet could forge the header. The prod compose sets it to Caddy's fixed edge address. With `APP_ENV=development` the API binds `127.0.0.1` only (dev login is on); otherwise it binds all interfaces.
+- Temporal: `TEMPORAL_HOST_PORT` [localhost:7233], `TEMPORAL_NAMESPACE` [default].
+- Stores: `REDIS_URL` [redis://localhost:6379; the dev stack uses redis://localhost:6380], `CLICKHOUSE_URL` [http://localhost:8123], `CLICKHOUSE_USER` [default], `CLICKHOUSE_PASSWORD`.
+- Build/registry: `REGISTRY_HOST` [localhost:5001], `BUILD_WORKDIR` [/tmp/cp-builds], `BUILDER_NAME` [cp-builder], `BUILDER_MEMORY` [2g], `BUILDER_CPUS` [2], `BUILD_TIMEOUT` [20m; a Go duration from 1m to 25m: a `docker buildx build` running longer fails the deployment without a retry], `MAX_REPO_BYTES` [524288000 = 500 MiB; bytes, 1 MiB to 1 TiB: a checkout (`.git` included, symlinks not followed) larger than this fails the build without a retry], `PROBE_IMAGE` [busybox:1.36].
+- Containers: `CONTAINER_MEMORY` [512m], `CONTAINER_CPUS` [0.5], `CONTAINER_PIDS` [256], `DEFAULT_CONTAINER_PORT` [3080], `HEALTH_TIMEOUT_SECONDS` [60, max 600], `EXPOSE_MANAGED_PORTS` [true only when APP_ENV=development; refused in production], `DATA_PLANE_PORT_RANGE_START/END` [20000/20100].
+- `LEGACY_VOLUME_ROOT` [/tmp/cp-volumes]: where the Node worker kept managed Redis data, copied once into `cp-vol-<serviceId>` on first deploy. `LEGACY_VOLUME_ROOT=off` disables the legacy copy/purge (the prod compose sets it); an empty value means the default.
+- Nginx: `NGINX_ROUTES_DIR` [infra/nginx/conf.d/routes]: a relative path resolves against the worker's working directory, so the default is right when the worker runs from `control-plane-go/` (the dev nginx mounts `control-plane-go/infra/nginx/conf.d`); the worker logs the resolved path and WARNs only when that directory is missing. Set an absolute path when running from elsewhere. `NGINX_CONTAINER` [cp_nginx], `NGINX_PORT` [80], `SERVICE_BASE_DOMAIN` [localhost].
 
-### Nginx Routing
-
-Services are accessible via `http://<serviceId>.localhost/` (requires `/etc/hosts` entry or local DNS). The worker dynamically creates nginx route configs at `/infra/nginx/conf.d/routes/` and reloads nginx.
-
-The nginx config uses Docker's embedded DNS resolver (`127.0.0.11`) to resolve container names at request time, not just at reload time. This is critical because containers may be recreated with new IPs while the nginx config remains the same.
-
-### Cross-App Imports
-
-The worker occasionally imports from the API app (e.g., `log-aggregator.ts`). This is intentional — both apps share the same `tsconfig.json` base, and the `@/*` alias makes this possible:
-
-```typescript
-// worker importing API services
-import { flushLogsToColdStorage } from "@/apps/api/src/services/log-aggregator.js";
-```
-
-### Auto-Generated Dockerfiles
-
-For `nodejs`, `nextjs`, and `react` service types, if the cloned repo does not contain a `Dockerfile`, one is auto-generated based on `package.json` contents:
-
-- Detects Node version from `engines.node`
-- Detects start script (`npm start`, `npm run start:prod`, `npm run serve`, falls back to `node index.js`)
-- Replaces `nodemon` with `node` in production
-- For React apps, detects Vite (looks for `vite.config.js`) vs CRA to determine build output directory (`dist` vs `build`)
-- React apps use a multi-stage build with `nginx:alpine` serving static files
-
-## Environment Variables
-
-Create `.env` files (not committed):
-
-**control-plane/.env:**
-```
-API_PORT=8080
-DATABASE_URL="postgresql://cp:cp@localhost:5432/control_plane?schema=public"
-AMQP_URL="amqp://cp:cp@localhost:5672"
-JWT_SECRET="dev-secret-change-me"
-NODE_ENV="development"
-REGISTRY_HOST=localhost:5001
-BUILD_WORKDIR=/tmp/cp-builds
-DEFAULT_CONTAINER_PORT=3080
-NGINX_PORT=80
-REDIS_URL=redis://localhost:6379
-```
+Never commit `ruvector.db`, `agentdb.rvf*`, `README_NEW.md`, `SAAS_ROADMAP.md` (intentionally untracked) or any `.env`; stage by explicit path.
 
 **cp-ui/.env:**
 ```
 VITE_API_BASE=http://localhost:8080
 ```
 
+## Other Docs
+
+`docs/` has deeper write-ups (`logging-service.md` and `INFRA-PILOT-NODEJS.md` describe the Node era; diagrams). Runbooks: `docs/superpowers/runbook/` (`prod-compose.md`, `api-cutover.md`, `encrypt-env.md`, `teardown-stuck.md`). `IMPLEMENTATION_PLAN.md` and the untracked `SAAS_ROADMAP.md` describe planned work, not current behavior.
+
 ## API Endpoints
 
+The Go API (`control-plane-go/cmd/api`, default port 8080) replaced the Node API. All routes except `/healthz`, `/readyz`, `/auth/*` and `/dev/login` need `Authorization: Bearer <access token>`. Resources of another user answer 404. Auth, refresh/logout and log-stream (ticket and SSE) routes are rate limited per client IP, each class in its own bucket (429 with `Retry-After`). Environment variables: see "Environment variables" above.
+
 ### Auth
-- `POST /dev/login` - Dev auth (returns JWT, auto-creates user)
-- `POST /auth/register`, `POST /auth/login` - User auth with bcrypt passwords
+- `POST /auth/register`, `POST /auth/login` - `{email, password}` (bcrypt, 8 to 72 bytes; register also takes an optional `name`). Returns `{token, refreshToken, user}`. The access token lasts 15 minutes.
+- `POST /auth/refresh` - `{refreshToken}`: exchange a refresh token for a new access + refresh pair (rotating; 30 day lifetime, a short grace window for concurrent tabs)
+- `POST /auth/logout` - `{refreshToken}`: revoke that refresh token's family
+- `POST /dev/login` - Dev auth (auto-creates user); only registered when `APP_ENV=development`, and then the API binds loopback only
 
 ### Projects
 - `POST /projects` - Create project
 - `GET /projects` - List projects
+- `GET /projects/:id` - Get one project
 
 ### Services
 - `POST /services` - Create service (repoUrl required for docker/nodejs/nextjs/react)
 - `GET /services?projectId=` - List services
-- `POST /services/:id/deploy` - Trigger deployment (optional `commitSha`, defaults to `main` or `latest` for managed)
-- `GET /services/:id/env` - List env vars
-- `POST /services/:id/env` - Set env var
+- `DELETE /services/:id?purgeData=true|false` - Soft delete; returns 202 and queues a teardown (`purgeData=true` also erases a managed service's volume). `purgeData` is required for `mongodb`/`redis` (400 `purge_choice_required` without it); a bad or repeated value is 400 `invalid_purge_data`
+- `POST /services/:id/deploy` - Trigger deployment (optional `commitSha`; without it a build uses the service's configured branch, managed services use `latest`)
+- `GET /services/:id/env` - List env vars (values masked; `?reveal=true` returns plain values; `?reveal=true&keys=A,B` reveals only those keys)
+- `POST /services/:id/env` - Set env var (values stored AES-GCM encrypted; key charset restricted, value capped at 32 KiB)
 - `DELETE /services/:id/env/:key` - Delete env var
 
 ### Deployments
-- `GET /deployments` - List deployments
+- `GET /deployments?serviceId=` - List deployments (newest 50)
 
 ### Canvas
-- `GET /canvas/:projectId` - Get services and connections
-- `POST /canvas/:projectId/position/:serviceId` - Update node position `{x, y}`
-- `POST /canvas/connections` - Create connection `{sourceId, targetId}`
-- `DELETE /canvas/connections/:id` - Delete connection
+- `GET /projects/:id/canvas` - Get services and connections
+- `PUT /projects/:id/canvas` - Save node positions `{services: [{id, positionX, positionY}]}`
+- `POST /projects/:id/canvas/auto-layout` - Compute and save a layout
+- `POST /services/:id/position` - Update node position `{positionX, positionY}`
+- `POST /services/connections` - Create connection `{sourceId, targetId}`
+- `DELETE /services/connections/:id` - Delete connection
 
 ### Logs
-- `GET /logs/:deploymentId` - Get deployment logs (auto-tiers: Redis for <10min, ClickHouse for older)
-- `GET /logs/:deploymentId/stream` - Stream logs (Socket.io, room `logs:${deploymentId}`)
+- `GET /logs/deployments/:id` - Get deployment logs (`limit`, `search`, `after`, `before`; Redis for recent lines, ClickHouse for older)
+- `POST /logs/deployments/:id/stream-ticket` - Issue a single-use stream ticket (60 s)
+- `GET /logs/deployments/:id/stream?ticket=` - Stream logs over SSE (EventSource cannot send headers, so the ticket is the credential; never logged)
+- `GET /logs/health` - The caller's own open log streams
 
 ### Health
 - `GET /healthz` - Always returns `{ok: true}`
-- `GET /readyz` - Checks DB and AMQP connectivity, returns 503 if unhealthy
+- `GET /readyz` - Checks Postgres and Redis, returns 503 if either is unreachable
 
 ## UI Architecture
 
 - **React 19** with **Vite** (no CRA)
 - **React Router v7** for routing
 - **@xyflow/react** (React Flow) for the interactive canvas showing service topology
-- **Socket.io client** for real-time log streaming
-- **Inline styles only** — no Tailwind, no CSS-in-JS library, no CSS files. All styling is done via `style={{...}}` objects.
+- **EventSource (SSE)** for real-time log streaming (`src/hooks/useLogs.ts`, pure helpers in `src/lib/logStream.ts`)
+- **Inline styles only** — no Tailwind, no CSS-in-JS library. Components are styled via `style={{...}}` objects; `src/index.css` and `src/App.css` exist only for global/base rules.
+- Animations use the `motion` library.
 - Mobile users are shown a "Desktop Required" screen
 
 Routes:
@@ -243,19 +219,31 @@ Routes:
 - `/projects` → Project list (protected)
 - `/projects/:projectId` → Canvas view with service topology (protected)
 
-Auth is JWT-based, stored in `localStorage` as `cp_token`.
+Auth: the access token (15 min) is in `localStorage` `cp_token`, the refresh token in `cp_refresh`. `src/lib/api.ts` refreshes once on a 401 (`src/lib/refresh.ts`; cross-tab Web Lock `cp-refresh`, with the localStorage lock `cp_refresh_lock` as the fallback). Only a rejected refresh ends the session; a 429, 5xx or network error keeps it and the request fails with 503 `refresh_unavailable`.
+
+## Nginx Routing
+
+Services are accessible via `http://<serviceId>.localhost/` in development (`http://<serviceId>.<SERVICE_BASE_DOMAIN>/` through Caddy in production; requires an `/etc/hosts` entry, local DNS or wildcard DNS). The worker writes one route file per service, `svc-<serviceId>.conf`, into `NGINX_ROUTES_DIR` (dev: `control-plane-go/infra/nginx/conf.d/routes/`, mounted read-only into `cp_nginx`; prod: the `nginx_routes` volume) and reloads nginx; a failed reload rolls the file back.
+
+The route config uses Docker's embedded DNS resolver (`127.0.0.11`) to resolve container names at request time, not just at reload time. This is critical because containers may be recreated with new IPs while the nginx config remains the same. nginx joins each project network during a deploy, and the worker reattaches it to every project network at startup. In development, whenever `cp_nginx` is recreated (e.g. `docker compose up -d` after a config change), restart the worker (until then apps answer 502). In production compose restarts the worker for you (`depends_on: nginx: restart: true`).
 
 ## Infrastructure Ports
 
+Dev compose (`control-plane-go/docker-compose.yml`), every port bound to `127.0.0.1`:
+
 - `5432` - PostgreSQL
-- `5672` - RabbitMQ (AMQP)
-- `15672` - RabbitMQ Management UI
 - `5001` - Docker Registry
-- `6379` - Redis
-- `9000` - MinIO S3 API
-- `9001` - MinIO Console
+- `6380` - Redis (`cp_redis`; 6379 is left to a host Redis)
 - `8123` - ClickHouse HTTP
 - `9009` - ClickHouse Native (mapped to avoid conflict)
+- `7233` - Temporal gRPC
+- `8233` - Temporal Web UI
 - `80` - Nginx reverse proxy
-- `8080` - API server
-- `5173` - UI dev server
+
+Host processes:
+
+- `8080` - API server (`go run ./cmd/api`; binds `127.0.0.1` with `APP_ENV=development`, all interfaces otherwise)
+- `9090` / `9091` - API / worker metrics (`127.0.0.1` by default: `API_METRICS_ADDR`, `WORKER_METRICS_ADDR`)
+- `5173` - UI dev server (`npm run dev`)
+
+Production: only Caddy's `80`/`443` (+ `443/udp`) are public; registry `127.0.0.1:5001` and Temporal UI `127.0.0.1:8233` are loopback only.

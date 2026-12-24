@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ReactFlow,
   Background,
@@ -13,10 +13,12 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { ServiceNode } from "../components/ServiceNode";
+import { newServiceOverlaps } from "../lib/canvasLayout";
 import { CreateServiceModal } from "../components/CreateServiceModal";
 import { ServiceDetailsPanel } from "../components/ServiceDetailsPanel";
-
-const API = import.meta.env.VITE_API_BASE ?? "http://localhost:8080";
+import { ApiError, apiFetch, humanizeApiError, logout } from "../lib/api";
+import { Toast } from "../components/Toast";
+import { DELETING_NOTICE, connectedServiceNames, deleteFailedNotice } from "../lib/serviceActions";
 
 const nodeTypes = {
   service: ServiceNode
@@ -35,7 +37,7 @@ interface ConnectionData {
   id: string;
   sourceId: string;
   targetId: string;
-  label?: string;
+  label?: string | null;
 }
 
 interface ProjectCanvasPageProps {
@@ -43,25 +45,8 @@ interface ProjectCanvasPageProps {
   onBack: () => void;
 }
 
-function getToken() {
-  return localStorage.getItem("cp_token") ?? "";
-}
-
-async function apiFetch<T>(path: string, opts: RequestInit = {}): Promise<T> {
-  const headers = new Headers(opts.headers);
-  const token = getToken();
-  if (token) headers.set("Authorization", `Bearer ${token}`);
-  if (opts.body && !headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/json");
-  }
-
-  const res = await fetch(`${API}${path}`, { ...opts, headers });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`${res.status}: ${text}`);
-  }
-  return res.json();
-}
+// Server sentences ("Connection already exists") may lack a final period.
+const sentence = (t: string) => (/[.!?]$/.test(t) ? t : `${t}.`);
 
 export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps) {
   const [projectName, setProjectName] = useState("");
@@ -73,43 +58,83 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   const [selectedService, setSelectedService] = useState<Service | null>(null);
   const [isPanelOpen, setIsPanelOpen] = useState(false);
   const [showUserDropdown, setShowUserDropdown] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const dismissToast = useCallback(() => setToast(null), []);
+  // A neutral notice (a delete was accepted); an error toast takes its place.
+  const [notice, setNotice] = useState<string | null>(null);
+  const loadSeq = useRef(0);
+  const dismissNotice = useCallback(() => setNotice(null), []);
 
   // Load project and canvas data
   useEffect(() => {
     loadCanvasData();
   }, [projectId]);
 
-  async function loadCanvasData() {
-    if (!projectId) return;
-    setLoading(true);
-    setError(null);
+  // background=true is a refresh while the page is already showing: it must
+  // not swap the page for the loader or the error screen, because that would
+  // unmount open dialogs (Create Service keeps its state across a refresh).
+  async function loadCanvasData(background = false): Promise<Service[] | null> {
+    if (!projectId) return null;
+    // Only the newest request may write state: an older response that arrives
+    // late must not bring back a node that was just deleted.
+    const seq = ++loadSeq.current;
+    let loaded: Service[] | null = null;
+    if (!background) {
+      setLoading(true);
+      setError(null);
+    }
 
     try {
       // Load project name
       const project = await apiFetch<{ name: string }>(`/projects/${projectId}`);
+      if (seq !== loadSeq.current) return null;
       setProjectName(project.name);
 
       // Load canvas data
       const canvas = await apiFetch<{ services: Service[]; connections: ConnectionData[] }>(
         `/projects/${projectId}/canvas`
       );
+      if (seq !== loadSeq.current) return null;
       setServices(canvas.services);
+      loaded = canvas.services;
       setConnections(canvas.connections);
 
       // Auto-open create modal if no services exist
-      if (canvas.services.length === 0) {
+      if (!background && canvas.services.length === 0) {
         setIsCreateModalOpen(true);
       }
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      if (seq !== loadSeq.current) return null;
+      if (background) {
+        setToast(`Could not refresh the canvas. ${sentence(humanizeApiError(err))}`);
+      } else {
+        setError(humanizeApiError(err));
+      }
     } finally {
-      setLoading(false);
+      if (!background) setLoading(false);
     }
+    return loaded;
+  }
+
+  // New services start at (0, 0). Only when the new one would sit on top of
+  // another is the project laid out by the API; positions are otherwise kept.
+  // Everything here is a background refresh: the page never unmounts.
+  async function handleServiceCreated(serviceId: string) {
+    const loaded = await loadCanvasData(true);
+    if (!loaded || !projectId || !newServiceOverlaps(loaded, serviceId)) return;
+    try {
+      await apiFetch(`/projects/${projectId}/canvas/auto-layout`, { method: "POST" });
+    } catch (err) {
+      setToast(`Could not arrange the new service. ${sentence(humanizeApiError(err))} Drag it to where you want it.`);
+      return;
+    }
+    await loadCanvasData(true);
   }
 
   function handleLogout() {
-    localStorage.removeItem("cp_token");
-    window.location.href = "/";
+    void logout().finally(() => {
+      window.location.href = "/";
+    });
   }
 
   // Convert services to React Flow nodes
@@ -170,6 +195,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
         );
       } catch (err) {
         console.error("Failed to update position:", err);
+        setToast(`Could not save the new position. ${sentence(humanizeApiError(err))} It will reset when you reload.`);
       }
     },
     []
@@ -217,6 +243,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
       } catch (err) {
         setEdges(eds => eds.filter(e => e.id !== newEdge.id));
         console.error("Failed to create connection:", err);
+        setToast(`Could not connect the services. ${sentence(humanizeApiError(err))}`);
       }
     },
     [setEdges]
@@ -230,31 +257,20 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
           await apiFetch(`/services/connections/${edge.id}`, { method: "DELETE" });
           setConnections(prev => prev.filter(c => c.id !== edge.id));
         } catch (err) {
+          if (err instanceof ApiError && err.status === 404) {
+            // Already gone on the server: the removal the user asked for holds.
+            setConnections(prev => prev.filter(c => c.id !== edge.id));
+            continue;
+          }
           console.error("Failed to delete connection:", err);
+          // React Flow already removed the edge locally; put it back.
+          setEdges(eds => (eds.some(e => e.id === edge.id) ? eds : [...eds, edge]));
+          setToast(`Could not delete the connection. ${sentence(humanizeApiError(err))}`);
         }
       }
     },
-    []
+    [setEdges]
   );
-
-  // Auto-layout
-  async function runAutoLayout() {
-    try {
-      const result = await apiFetch<{ services: Array<{ id: string; positionX: number; positionY: number }> }>(
-        `/projects/${projectId}/canvas/auto-layout`,
-        { method: "POST" }
-      );
-      setServices(prev => {
-        const positionMap = new Map(result.services.map(s => [s.id, s]));
-        return prev.map(s => {
-          const newPos = positionMap.get(s.id);
-          return newPos ? { ...s, positionX: newPos.positionX, positionY: newPos.positionY } : s;
-        });
-      });
-    } catch (err) {
-      console.error("Auto-layout failed:", err);
-    }
-  }
 
   if (loading) {
     return (
@@ -284,7 +300,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
       }}>
         <div style={{ color: "#ef4444", marginBottom: "16px" }}>Error: {error}</div>
         <button
-          onClick={loadCanvasData}
+          onClick={() => void loadCanvasData()}
           style={{
             padding: "10px 20px",
             background: "linear-gradient(135deg, #8b5cf6, #7c3aed)",
@@ -644,7 +660,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
         projectId={projectId}
         isOpen={isCreateModalOpen}
         onClose={() => setIsCreateModalOpen(false)}
-        onCreated={loadCanvasData}
+        onCreated={(id) => void handleServiceCreated(id)}
       />
 
       {/* Service Details Panel */}
@@ -655,7 +671,35 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
           setIsPanelOpen(false);
           setSelectedService(null);
         }}
+        connectedNames={selectedService ? connectedServiceNames(selectedService.id, services, connections) : []}
+        onDeleted={(gone) => {
+          // Hide the node and its edges at once; the refresh below confirms.
+          setServices((prev) => prev.filter((s) => s.id !== gone));
+          setConnections((prev) => prev.filter((c) => c.sourceId !== gone && c.targetId !== gone));
+          setNotice(DELETING_NOTICE);
+          void loadCanvasData(true);
+        }}
+        onDeleteFailed={(name, message) => setToast(deleteFailedNotice(name, message))}
       />
+
+      {(toast || notice) && (
+        <div
+          style={{
+            position: "fixed",
+            bottom: "24px",
+            left: "50%",
+            marginLeft: "-180px",
+            width: "360px",
+            zIndex: 200,
+            display: "flex",
+            flexDirection: "column",
+            gap: "8px",
+          }}
+        >
+          {notice && <Toast stacked message={notice} tone="info" durationMs={9000} onDismiss={dismissNotice} />}
+          {toast && <Toast stacked message={toast} onDismiss={dismissToast} />}
+        </div>
+      )}
     </div>
   );
 }

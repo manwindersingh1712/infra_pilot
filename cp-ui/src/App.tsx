@@ -11,8 +11,7 @@ import { ProjectsPage } from "./pages/ProjectsPage";
 import { ProjectCanvasPage } from "./pages/ProjectCanvasPage";
 import { LandingPage } from "./pages/LandingPage";
 import logoSvg from "./assets/logo.svg";
-
-const API = import.meta.env.VITE_API_BASE ?? "http://localhost:8080";
+import { ApiError, apiFetch, getToken, humanizeApiError, clearSessionNotice, logout as endSession, readSessionNotice, setSession } from "./lib/api";
 
 function useIsMobile() {
   const [isMobile, setIsMobile] = useState(false);
@@ -29,53 +28,34 @@ function useIsMobile() {
   return isMobile;
 }
 
-async function apiFetch<T>(
-  path: string,
-  opts: RequestInit = {},
-  token?: string
-): Promise<T> {
-  const headers = new Headers(opts.headers);
-  if (token) headers.set("Authorization", `Bearer ${token}`);
-  if (opts.body != null && !headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/json");
-  }
-
-  const res = await fetch(`${API}${path}`, { ...opts, headers });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`${res.status}: ${text}`);
-  }
-  return res.json();
-}
-
 // Auth context
 function useAuth() {
   const [token, setToken] = useState<string>(
-    () => localStorage.getItem("cp_token") ?? ""
+    () => getToken()
   );
 
   const login = async (email: string, password: string) => {
-    const r = await apiFetch<{ token: string; user: { id: string; email: string; name: string | null } }>(`/auth/login`, {
+    const r = await apiFetch<{ token: string; refreshToken: string; user: { id: string; email: string; name: string | null } }>(`/auth/login`, {
       method: "POST",
       body: JSON.stringify({ email, password }),
     });
-    localStorage.setItem("cp_token", r.token);
+    setSession(r.token, r.refreshToken);
     setToken(r.token);
     return r;
   };
 
   const register = async (email: string, password: string, name?: string) => {
-    const r = await apiFetch<{ token: string; user: { id: string; email: string; name: string | null } }>(`/auth/register`, {
+    const r = await apiFetch<{ token: string; refreshToken: string; user: { id: string; email: string; name: string | null } }>(`/auth/register`, {
       method: "POST",
       body: JSON.stringify({ email, password, name }),
     });
-    localStorage.setItem("cp_token", r.token);
+    setSession(r.token, r.refreshToken);
     setToken(r.token);
     return r;
   };
 
   const logout = () => {
-    localStorage.removeItem("cp_token");
+    void endSession();
     setToken("");
   };
 
@@ -129,6 +109,12 @@ function LoginPage() {
   const { login } = useAuth();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(() => readSessionNotice());
+  // Show the notice once: forget it after the first render (idempotent, so
+  // StrictMode running the effect twice is harmless).
+  useEffect(() => {
+    clearSessionNotice();
+  }, []);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
 
@@ -139,11 +125,12 @@ function LoginPage() {
     }
     setLoading(true);
     setError(null);
+    setNotice(null);
     try {
       await login(email, password);
       navigate("/projects");
-    } catch (err: any) {
-      setError(err.message.includes("401") ? "Invalid email or password" : err.message);
+    } catch (err) {
+      setError(humanizeApiError(err));
     } finally {
       setLoading(false);
     }
@@ -225,6 +212,23 @@ function LoginPage() {
         >
           Enter your email and password to access your account
         </p>
+
+        {notice && !error && (
+          <div
+            role="status"
+            style={{
+              background: "rgba(245,158,11,0.1)",
+              color: "#f59e0b",
+              padding: "12px",
+              borderRadius: "8px",
+              marginBottom: "24px",
+              fontSize: "14px",
+              border: "1px solid rgba(245,158,11,0.25)",
+            }}
+          >
+            {notice}
+          </div>
+        )}
 
         {error && (
           <div
@@ -415,8 +419,13 @@ function SignupPage() {
       setError("Please enter email and password");
       return;
     }
-    if (password.length < 8) {
-      setError("Password must be at least 8 characters");
+    const passwordBytes = new TextEncoder().encode(password).length;
+    if (passwordBytes < 8) {
+      setError(humanizeApiError(new ApiError(400, "password_too_short")));
+      return;
+    }
+    if (passwordBytes > 72) {
+      setError(humanizeApiError(new ApiError(400, "password_too_long")));
       return;
     }
     if (password !== confirmPassword) {
@@ -428,8 +437,8 @@ function SignupPage() {
     try {
       await register(email, password, name || undefined);
       navigate("/projects");
-    } catch (err: any) {
-      setError(err.message.includes("409") ? "Email already registered" : err.message);
+    } catch (err) {
+      setError(humanizeApiError(err));
     } finally {
       setLoading(false);
     }
@@ -544,6 +553,7 @@ function SignupPage() {
           <input
             type="text"
             placeholder="John Doe"
+            maxLength={100}
             value={name}
             onChange={(e) => setName(e.target.value)}
             style={{
@@ -582,6 +592,7 @@ function SignupPage() {
           </label>
           <input
             type="email"
+            maxLength={254}
             placeholder="john@doe.com"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
@@ -621,7 +632,7 @@ function SignupPage() {
           </label>
           <input
             type="password"
-            placeholder="Min 8 characters"
+            placeholder="At least 8 characters"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             style={{
@@ -748,7 +759,7 @@ function SignupPage() {
 
 // Protected route wrapper
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const token = localStorage.getItem("cp_token");
+  const token = getToken();
   if (!token) {
     return <Navigate to="/login" replace />;
   }
@@ -757,7 +768,7 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 
 // Home route - shows landing page if not authenticated, projects if authenticated
 function HomeRoute() {
-  const token = localStorage.getItem("cp_token");
+  const token = getToken();
   if (token) {
     return <Navigate to="/projects" replace />;
   }

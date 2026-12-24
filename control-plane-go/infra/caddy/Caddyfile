@@ -1,0 +1,84 @@
+# Caddy: the public edge of the production stack (decisions.md 2026-12-23,
+# "Caddy fronts the production stack"). Mounted read-only by
+# docker-compose.prod.yml; values in {$...} come from the caddy service's
+# environment.
+#
+# - {$API_HOST}  HTTPS -> api:8080 (the API has no published port)
+# - {$APP_HOST}  HTTPS, the built cp-ui (baked into the image at /srv)
+# - any other host, plain HTTP -> nginx:80 (tenant apps; tenant HTTPS is backlog)
+#
+# Certificates: Let's Encrypt by default (CADDY_TLS_ISSUER=acme, ACME_EMAIL).
+# CADDY_TLS_ISSUER=internal uses Caddy's local CA instead (smoke test only).
+#
+# Logs: no access log (no `log` directive in any site). Caddy still writes an
+# error entry for every failed proxied request (http.log.error, e.g. while the
+# API restarts), and that entry carries the request URI. The global `log`
+# block below rewrites the query value of `ticket` to REDACTED in every entry,
+# so a stream ticket (?ticket= on /logs/deployments/:id/stream, valid for 60 s
+# until used) never reaches `docker logs`.
+{
+	email {$ACME_EMAIL}
+	# The container cannot (and need not) add the local CA to a trust store.
+	skip_install_trust
+	log {
+		format filter {
+			request>uri query {
+				replace ticket REDACTED
+			}
+		}
+	}
+}
+
+# API_HOST and APP_HOST only (not the tenant catch-all). HSTS without
+# includeSubDomains/preload: tenant apps under SERVICE_BASE_DOMAIN are plain
+# HTTP and may share a parent domain. Deferred (applied when the response is
+# written) so they replace, not duplicate, headers the API sets itself.
+(edge_tls) {
+	tls {
+		issuer {$CADDY_TLS_ISSUER:acme}
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		defer
+	}
+}
+
+{$API_HOST} {
+	import edge_tls
+	# Caddy replaces X-Forwarded-For with the client address (it trusts no
+	# upstream proxy), and the API trusts Caddy's fixed edge address only
+	# (TRUSTED_PROXIES), so rate limits key on the real client. Responses of
+	# type text/event-stream (log streams) are flushed immediately.
+	reverse_proxy api:8080
+}
+
+{$APP_HOST} {
+	import edge_tls
+	# The dashboard must not be framed (clickjacking).
+	header Content-Security-Policy "frame-ancestors 'none'"
+	root * /srv
+	encode zstd gzip
+	# Vite's hashed bundles: cache forever, and never fall back to index.html
+	# (a chunk missing after an upgrade is a 404, not HTML served as JS).
+	@assets path /assets/*
+	handle @assets {
+		header Cache-Control "public, max-age=31536000, immutable" {
+			match status 2xx
+		}
+		file_server
+	}
+	# Client-side routes (/projects/...) fall back to the SPA entry point;
+	# index.html is revalidated on every load so an upgrade is seen at once.
+	handle {
+		header Cache-Control "no-cache"
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+# Tenant apps: http://<serviceId>.<SERVICE_BASE_DOMAIN>/. The Host header is
+# passed through unchanged, which is how nginx picks the route.
+http:// {
+	reverse_proxy nginx:80
+}

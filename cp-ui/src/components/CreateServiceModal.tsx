@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
-
-const API = import.meta.env.VITE_API_BASE ?? "http://localhost:8080";
+import { apiFetch, humanizeApiError } from "../lib/api";
+import { REPO_URL_GENERIC_MESSAGE, REPO_URL_HINT, repoUrlProblem } from "../lib/repoUrl";
 
 type ServiceType = "docker" | "nodejs" | "nextjs" | "react" | "mongodb" | "redis";
 type Step = "select-type" | "database-options" | "github-type" | "service-form";
@@ -9,27 +9,7 @@ interface CreateServiceModalProps {
   projectId: string;
   isOpen: boolean;
   onClose: () => void;
-  onCreated: () => void;
-}
-
-function getToken() {
-  return localStorage.getItem("cp_token") ?? "";
-}
-
-async function apiFetch<T>(path: string, opts: RequestInit = {}): Promise<T> {
-  const headers = new Headers(opts.headers);
-  const token = getToken();
-  if (token) headers.set("Authorization", `Bearer ${token}`);
-  if (opts.body && !headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/json");
-  }
-
-  const res = await fetch(`${API}${path}`, { ...opts, headers });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`${res.status}: ${text}`);
-  }
-  return res.json();
+  onCreated: (serviceId: string) => void;
 }
 
 // Service category definitions
@@ -110,7 +90,7 @@ const githubDeploymentTypes = [
     label: "Next.js",
     icon: (
       <svg width="32" height="32" viewBox="0 0 15 15" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <path fill-rule="evenodd" clip-rule="evenodd" d="M0 7.5C0 3.35786 3.35786 0 7.5 0C11.6421 0 15 3.35786 15 7.5C15 10.087 13.6902 12.3681 11.6975 13.7163L4.90687 4.20942C4.78053 4.03255 4.5544 3.95756 4.34741 4.02389C4.14042 4.09022 4 4.28268 4 4.50004V12H5V6.06027L10.8299 14.2221C9.82661 14.7201 8.696 15 7.5 15C3.35786 15 0 11.6421 0 7.5ZM10 10V4H11V10H10Z" fill="#ffffff"/>
+        <path fillRule="evenodd" clipRule="evenodd" d="M0 7.5C0 3.35786 3.35786 0 7.5 0C11.6421 0 15 3.35786 15 7.5C15 10.087 13.6902 12.3681 11.6975 13.7163L4.90687 4.20942C4.78053 4.03255 4.5544 3.95756 4.34741 4.02389C4.14042 4.09022 4 4.28268 4 4.50004V12H5V6.06027L10.8299 14.2221C9.82661 14.7201 8.696 15 7.5 15C3.35786 15 0 11.6421 0 7.5ZM10 10V4H11V10H10Z" fill="#ffffff"/>
       </svg>
     ),
     description: "React framework with SSR"
@@ -164,7 +144,15 @@ export function CreateServiceModal({ projectId, isOpen, onClose, onCreated }: Cr
   const [repoUrl, setRepoUrl] = useState("");
   const [branch, setBranch] = useState("main");
   const [loading, setLoading] = useState(false);
+  // Shown only after the field was left or a submit was tried, so typing is not nagged.
+  const [repoTouched, setRepoTouched] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Set once POST /services succeeded. A retry after a failed deploy must not
+  // create a second service, so submit then only repeats the deploy.
+  const [createdId, setCreatedId] = useState<string | null>(null);
+  // Bumped whenever the form is reset or closed. A request that was started
+  // before that must not write state into the next use of the dialog.
+  const generation = useRef(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
   // Auto-focus input when modal opens or step changes to select-type
@@ -189,7 +177,13 @@ export function CreateServiceModal({ projectId, isOpen, onClose, onCreated }: Cr
 
   const needsRepo = serviceType === "docker" || serviceType === "nodejs" || serviceType === "nextjs" || serviceType === "react";
 
+  // The specific mistakes (ssh, file, http) show at once; the generic "not a
+  // URL" message waits until the field was left, so typing is not nagged.
+  const repoCheck = needsRepo ? repoUrlProblem(repoUrl) : null;
+  const repoProblem = repoCheck !== null && (repoTouched || repoCheck !== REPO_URL_GENERIC_MESSAGE) ? repoCheck : null;
+
   function resetForm() {
+    setRepoTouched(false);
     setStep("select-type");
     setSelectedCategory(null);
     setName("");
@@ -197,6 +191,9 @@ export function CreateServiceModal({ projectId, isOpen, onClose, onCreated }: Cr
     setRepoUrl("");
     setBranch("main");
     setError(null);
+    setCreatedId(null);
+    setLoading(false);
+    generation.current++;
   }
 
   function handleClose() {
@@ -227,6 +224,12 @@ export function CreateServiceModal({ projectId, isOpen, onClose, onCreated }: Cr
   }
 
   function handleBack() {
+    // The service already exists; going back would show a form that no longer
+    // matches it, so leave the dialog (the canvas was refreshed on create).
+    if (createdId !== null) {
+      handleClose();
+      return;
+    }
     if (step === "database-options") {
       setStep("select-type");
       setSelectedCategory(null);
@@ -248,41 +251,72 @@ export function CreateServiceModal({ projectId, isOpen, onClose, onCreated }: Cr
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!name.trim()) return;
+    if (createdId === null && needsRepo && repoUrlProblem(repoUrl) !== null) {
+      setRepoTouched(true);
+      return;
+    }
 
+    const myGeneration = generation.current;
+    const stale = () => generation.current !== myGeneration;
     setLoading(true);
     setError(null);
 
     try {
-      const body: any = {
+      const body: {
+        projectId: string;
+        name: string;
+        serviceType: ServiceType;
+        repoUrl?: string;
+        branch?: string;
+      } = {
         projectId,
         name,
         serviceType
       };
 
       if (needsRepo) {
-        body.repoUrl = repoUrl;
+        body.repoUrl = repoUrl.trim();
         body.branch = branch;
       }
 
-      // Create service
-      const service = await apiFetch<{ id: string }>("/services", {
-        method: "POST",
-        body: JSON.stringify(body)
-      });
+      let id = createdId;
+      if (id === null) {
+        const service = await apiFetch<{ id: string }>("/services", {
+          method: "POST",
+          body: JSON.stringify(body)
+        });
+        id = service.id;
+        // Show the new node on the canvas even if the deploy below fails.
+        onCreated(id);
+        // The dialog was closed while the request was in flight: the service
+        // exists, but this dialog instance is gone, so keep no id and report
+        // nothing here (the canvas refresh above shows the service).
+        if (stale()) return;
+        setCreatedId(id);
+      }
 
-      // Auto-deploy the service
-      await apiFetch(`/services/${service.id}/deploy`, {
-        method: "POST",
-        body: JSON.stringify({ commitSha: "HEAD" })
-      });
+      try {
+        // Auto-deploy the service
+        await apiFetch(`/services/${id}/deploy`, {
+          method: "POST",
+          body: JSON.stringify({ commitSha: "HEAD" })
+        });
+      } catch (err) {
+        if (stale()) return;
+        setError(
+          `The service was created, but starting its deployment failed: ${humanizeApiError(err)} ` +
+            "The fields are locked because the service exists; Deploy only retries the deployment. Or close this dialog and deploy it from the service panel."
+        );
+        return;
+      }
 
+      if (stale()) return;
       resetForm();
-      onCreated();
       onClose();
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      if (!stale()) setError(humanizeApiError(err));
     } finally {
-      setLoading(false);
+      if (!stale()) setLoading(false);
     }
   }
 
@@ -643,7 +677,7 @@ export function CreateServiceModal({ projectId, isOpen, onClose, onCreated }: Cr
                   </svg>
                 ) : serviceType === "nextjs" ? (
                   <svg width="28" height="28" viewBox="0 0 15 15" fill="none" xmlns="http://www.w3.org/2000/svg">
-                    <path fill-rule="evenodd" clip-rule="evenodd" d="M0 7.5C0 3.35786 3.35786 0 7.5 0C11.6421 0 15 3.35786 15 7.5C15 10.087 13.6902 12.3681 11.6975 13.7163L4.90687 4.20942C4.78053 4.03255 4.5544 3.95756 4.34741 4.02389C4.14042 4.09022 4 4.28268 4 4.50004V12H5V6.06027L10.8299 14.2221C9.82661 14.7201 8.696 15 7.5 15C3.35786 15 0 11.6421 0 7.5ZM10 10V4H11V10H10Z" fill="#ffffff"/>
+                    <path fillRule="evenodd" clipRule="evenodd" d="M0 7.5C0 3.35786 3.35786 0 7.5 0C11.6421 0 15 3.35786 15 7.5C15 10.087 13.6902 12.3681 11.6975 13.7163L4.90687 4.20942C4.78053 4.03255 4.5544 3.95756 4.34741 4.02389C4.14042 4.09022 4 4.28268 4 4.50004V12H5V6.06027L10.8299 14.2221C9.82661 14.7201 8.696 15 7.5 15C3.35786 15 0 11.6421 0 7.5ZM10 10V4H11V10H10Z" fill="#ffffff"/>
                   </svg>
                 ) : serviceType === "react" ? (
                   <svg width="28" height="28" viewBox="0 0 32 32" fill="none">
@@ -696,6 +730,7 @@ export function CreateServiceModal({ projectId, isOpen, onClose, onCreated }: Cr
                 onChange={(e) => setName(e.target.value)}
                 placeholder={serviceType === "mongodb" ? "my-mongodb" : serviceType === "redis" ? "my-redis" : "my-service"}
                 required
+                disabled={createdId !== null}
                 style={inputStyle}
                 onFocus={(e) => {
                   e.currentTarget.style.borderColor = "rgba(139,92,246,0.5)";
@@ -718,14 +753,27 @@ export function CreateServiceModal({ projectId, isOpen, onClose, onCreated }: Cr
                     onChange={(e) => setRepoUrl(e.target.value)}
                     placeholder="https://github.com/username/repo"
                     required={needsRepo}
+                    disabled={createdId !== null}
+                    aria-invalid={repoProblem !== null}
+                    aria-describedby="repo-url-help"
+                    data-testid="repo-url"
                     style={inputStyle}
                     onFocus={(e) => {
                       e.currentTarget.style.borderColor = "rgba(139,92,246,0.5)";
                     }}
                     onBlur={(e) => {
                       e.currentTarget.style.borderColor = "rgba(255,255,255,0.1)";
+                      setRepoTouched(true);
                     }}
                   />
+                  <div
+                    id="repo-url-help"
+                    data-testid="repo-url-help"
+                    role={repoProblem ? "alert" : undefined}
+                    style={{ marginTop: "6px", fontSize: "12px", color: repoProblem ? "#f87171" : "#9ca3af" }}
+                  >
+                    {repoProblem ?? REPO_URL_HINT}
+                  </div>
                 </div>
 
                 <div style={{ marginBottom: "24px" }}>
@@ -737,6 +785,7 @@ export function CreateServiceModal({ projectId, isOpen, onClose, onCreated }: Cr
                     value={branch}
                     onChange={(e) => setBranch(e.target.value)}
                     placeholder="main"
+                    disabled={createdId !== null}
                     style={inputStyle}
                     onFocus={(e) => {
                       e.currentTarget.style.borderColor = "rgba(139,92,246,0.5)";
@@ -775,7 +824,7 @@ export function CreateServiceModal({ projectId, isOpen, onClose, onCreated }: Cr
               </button>
               <button
                 type="submit"
-                disabled={loading || !name.trim() || (needsRepo && !repoUrl.trim())}
+                disabled={loading || (createdId === null && (!name.trim() || (needsRepo && (!repoUrl.trim() || repoUrlProblem(repoUrl) !== null))))}
                 style={{
                   padding: "10px 20px",
                   borderRadius: "8px",
@@ -797,7 +846,7 @@ export function CreateServiceModal({ projectId, isOpen, onClose, onCreated }: Cr
                   e.currentTarget.style.boxShadow = "none";
                 }}
               >
-                {loading ? "Creating..." : serviceType === "mongodb" || serviceType === "redis" ? "Create Database" : "Create Service"}
+                {loading ? (createdId ? "Deploying..." : "Creating...") : createdId ? "Deploy" : serviceType === "mongodb" || serviceType === "redis" ? "Create Database" : "Create Service"}
               </button>
             </div>
           </form>

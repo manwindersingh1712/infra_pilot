@@ -1,0 +1,24 @@
+# Triaged gitleaks false positives (STAFF-2, Plan 1 Task 1). One fingerprint per line.
+# Each entry names the file, the commit and why it is not a secret.
+
+# README.md:167, commit 0cd1c59: truncated example JWT ("eyJhbGciOiJIUzI1NiIs...") in the
+# /dev/login sample response. It is only a header prefix, not a usable token.
+0cd1c59f36fc54721d7cc01496642aee93ca2de2:README.md:generic-api-key:167
+
+# docs/superpowers/plans/2026-10-07-go-plan2-api.md:876, commit 8235ae6: test-fixture JWT
+# `nodeToken` (sub "user_123") signed with the test key "test-secret", used to prove the Go
+# signer verifies Node-issued tokens. No real key or user.
+8235ae653d6c725ccf288e2a89657e2f72db2455:docs/superpowers/plans/2026-10-07-go-plan2-api.md:jwt:876
+
+# docs/superpowers/plans/2026-10-07-go-plan2-api.md:4982, commit 8235ae6: prose describing a
+# manual ownership check ("As user A, `curl` user B's ..."), matched by curl-auth-user. No credential.
+8235ae653d6c725ccf288e2a89657e2f72db2455:docs/superpowers/plans/2026-10-07-go-plan2-api.md:curl-auth-user:4982
+
+# control-plane-go/internal/auth/auth_test.go:13, commit a49bfda: test-fixture JWT `nodeToken`
+# (sub "user_123", no exp) signed with the throwaway test key "test-secret"; the test asserts it
+# is rejected. No real key or user.
+a49bfda002e35cd9199bc0032c409b16b75c6430:control-plane-go/internal/auth/auth_test.go:jwt:13
+
+# control-plane-go/cmd/api/run_test.go:46, commit 3c83907: a throwaway 32-byte test encryption key literal
+# for the run() lifecycle test (no real key). The next commit builds it at run time instead.
+3c83907211a206bb918dce0ad41cc5522164880b:control-plane-go/cmd/api/run_test.go:generic-api-key:46

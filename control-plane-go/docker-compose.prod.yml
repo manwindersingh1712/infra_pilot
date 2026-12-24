@@ -1,0 +1,268 @@
+# Production overlay. Always used together with the base file:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.production up -d --build
+#
+# Runbook: docs/superpowers/runbook/prod-compose.md. Needs Docker Compose
+# v2.24.4 or newer for the !reset / !override tags.
+#
+# What changes against the dev base file:
+# - Caddy owns the only public ports, 80 and 443 (decisions.md 2026-12-23
+#   "Caddy fronts the production stack"): HTTPS with Let's Encrypt for API_HOST
+#   (-> api:8080) and APP_HOST (the built cp-ui), plain HTTP for every other
+#   host (-> nginx:80, tenant apps). The API and nginx publish no port.
+# - Postgres, Redis, ClickHouse and Temporal publish no host port. The registry
+#   stays on 127.0.0.1:5001 (loopback only): the worker's `docker push` and the
+#   app containers' image pulls run in the HOST Docker daemon, which reaches the
+#   registry through that published port, not through the compose network.
+#   Loopback publishing is LAN-safe only from Docker Engine 28.0 (runbook).
+# - Postgres and ClickHouse credentials come from the env file; there are no
+#   defaults, a missing value stops `docker compose` before anything starts.
+# - Temporal runs on the shared Postgres (databases temporal and
+#   temporal_visibility, created by auto-setup) instead of the SQLite dev server.
+# - `migrate up` runs as a one-shot service before the API and the worker start.
+services:
+  postgres:
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in the env file}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in the env file}
+    # Connection budget (STAFF-8). Temporal's single binary runs frontend,
+    # history, matching and worker, each with its own pools for the default
+    # store (SQL_MAX_CONNS, capped to 10 below) and visibility (SQL_VIS_MAX_CONNS,
+    # 5): 4 x (10 + 5) = 60. api, worker and migrate use pgx's default pool of
+    # max(4, CPUs) each: 3 x 16 = 48 on a 16-CPU host. 108 plus psql, backups
+    # and the 3 superuser-reserved slots does not fit the default 100.
+    command: ["postgres", "-c", "max_connections=200"]
+    ports: !reset []
+    healthcheck:
+      # TCP, not the socket: during first init the entrypoint runs a temporary
+      # socket-only server, which must not count as healthy (STAFF-1).
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d control_plane"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  redis:
+    ports: !reset []
+    restart: unless-stopped
+
+  clickhouse:
+    environment:
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in the env file}
+    ports: !reset []
+    restart: unless-stopped
+
+  registry:
+    # Loopback only (base file). Do NOT reset: see the header comment.
+    restart: unless-stopped
+
+  nginx:
+    # No host port: Caddy reaches it over cp_net and is the public listener.
+    ports: !reset []
+    volumes: !override
+      - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./infra/nginx/conf.d/default.conf:/etc/nginx/conf.d/default.conf:ro
+      # Route files live in a named volume the worker writes: no host uid
+      # coupling, so the worker can run with cap_drop ALL.
+      - nginx_routes:/etc/nginx/conf.d/routes:ro
+    restart: unless-stopped
+
+  temporal:
+    # auto-setup's last release line is 1.29.x; see backlog "Plan 3 Task 3".
+    image: temporalio/auto-setup:1.29.7
+    user: "1000:1000"
+    command: ["autosetup"]
+    environment:
+      DB: postgres12
+      DB_PORT: "5432"
+      POSTGRES_SEEDS: postgres
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PWD: ${POSTGRES_PASSWORD}
+      # Pool caps per service and store (auto-setup's defaults are 20 and 10);
+      # see the connection budget on postgres (STAFF-8).
+      SQL_MAX_CONNS: "10"
+      SQL_MAX_IDLE_CONNS: "5"
+      SQL_VIS_MAX_CONNS: "5"
+      SQL_VIS_MAX_IDLE_CONNS: "5"
+      # Used by the temporal CLI in the healthcheck (the server binds the
+      # container IP, not 127.0.0.1).
+      TEMPORAL_ADDRESS: temporal:7233
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      # Healthy once the frontend answers and auto-setup created the namespace.
+      test: ["CMD", "temporal", "operator", "namespace", "describe", "-n", "default"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      start_period: 20s
+    ports: !reset []
+    volumes: !reset []
+    restart: unless-stopped
+
+  temporal-ui:
+    image: temporalio/ui:2.61.0
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+    ports:
+      - "127.0.0.1:8233:8080" # reach it through an SSH tunnel; never expose publicly
+    depends_on: [temporal]
+    restart: unless-stopped
+
+  # One-shot: `migrate up` before the API and the worker. A Node-era database
+  # must be baselined first (runbook); until then this fails and nothing starts.
+  migrate:
+    build: { context: ., dockerfile: cmd/api/Dockerfile }
+    entrypoint: ["/usr/local/bin/migrate"]
+    command: ["up"]
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/control_plane?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+
+  api:
+    build: { context: ., dockerfile: cmd/api/Dockerfile }
+    env_file: .env.production
+    environment:
+      # Caddy is the only client that reaches the API, from its fixed edge
+      # address; the API takes the client from X-Forwarded-For only from there.
+      TRUSTED_PROXIES: ${EDGE_NET_PREFIX:-10.253.53}.2/32
+      CORS_ORIGINS: https://${APP_HOST:?set APP_HOST in the env file}
+      APP_ENV: production
+      LOG_FORMAT: json
+      API_METRICS_ADDR: 0.0.0.0:9090 # only reachable inside the compose network
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/control_plane?sslmode=disable
+      REDIS_URL: redis://redis:6379
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+    # No host port: only Caddy (edge network) reaches it, over TLS from outside.
+    ports: !reset []
+    networks: [default, edge]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_started
+      clickhouse:
+        condition: service_started
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  worker:
+    build: { context: ., dockerfile: cmd/worker/Dockerfile }
+    env_file: .env.production
+    environment:
+      APP_ENV: production
+      LOG_FORMAT: json
+      WORKER_METRICS_ADDR: 0.0.0.0:9091 # only reachable inside the compose network
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/control_plane?sslmode=disable
+      REDIS_URL: redis://redis:6379
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+      TEMPORAL_HOST_PORT: temporal:7233
+      NGINX_ROUTES_DIR: /routes
+      NGINX_CONTAINER: cp_nginx # must match nginx's container_name (base file)
+      BUILD_WORKDIR: /work/builds
+      EXPOSE_MANAGED_PORTS: "false"
+      # Node-era managed-DB data is bind-mounted by the HOST daemon from this
+      # path, so it only works with a same-path bind (runbook, "Node-era
+      # managed-DB data"). "off" disables the legacy copy/purge; an empty value
+      # would mean the default /tmp/cp-volumes (STAFF-6).
+      LEGACY_VOLUME_ROOT: "off"
+    volumes:
+      # Root-equivalent access to the host's Docker (spec §12, roadmap Phase 6 fixes this).
+      - /var/run/docker.sock:/var/run/docker.sock
+      - nginx_routes:/routes
+      # buildx keeps its builder list here; without it a recreated worker
+      # forgets cp-builder and tries to create it again.
+      - worker_docker_config:/root/.docker
+      # Clones live here. `docker buildx build` streams the context through
+      # the CLI, so a container-local path is fine.
+      - build_work:/work
+    tmpfs:
+      - /tmp
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      temporal:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      clickhouse:
+        condition: service_started
+      nginx:
+        condition: service_started
+        # Compose restarts the worker when it recreates nginx, so the startup
+        # reconcile reattaches nginx to the project networks (STAFF-7).
+        restart: true
+    # tini (the image's entrypoint) is PID 1, so `init: true` is not needed.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  caddy:
+    build:
+      context: ../cp-ui
+      dockerfile: ../control-plane-go/infra/caddy/Dockerfile
+      args:
+        VITE_API_BASE: https://${API_HOST:?set API_HOST in the env file}
+    environment:
+      API_HOST: ${API_HOST:?set API_HOST in the env file}
+      APP_HOST: ${APP_HOST:?set APP_HOST in the env file}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in the env file}
+      # acme (Let's Encrypt) in production; internal = Caddy's local CA (smoke test).
+      CADDY_TLS_ISSUER: ${CADDY_TLS_ISSUER:-acme}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp" # HTTP/3
+    volumes:
+      - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data # certificates and ACME account: keep it
+      - caddy_config:/config
+    tmpfs:
+      - /tmp
+    networks:
+      edge:
+        ipv4_address: ${EDGE_NET_PREFIX:-10.253.53}.2
+      cp_net: {} # reaches nginx; tenant containers are on cp-proj-* networks, not here
+    depends_on:
+      api:
+        condition: service_started
+      nginx:
+        condition: service_started
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+networks:
+  # Caddy <-> API. Fixed subnet so Caddy's address (.2, TRUSTED_PROXIES) is
+  # stable; other containers get dynamic addresses from .8-.15 only, so they
+  # can never take .2. Set EDGE_NET_PREFIX if 10.253.53.0/28 clashes with a
+  # network on the host.
+  edge:
+    ipam:
+      config:
+        - subnet: ${EDGE_NET_PREFIX:-10.253.53}.0/28
+          ip_range: ${EDGE_NET_PREFIX:-10.253.53}.8/29
+          gateway: ${EDGE_NET_PREFIX:-10.253.53}.1
+
+volumes:
+  caddy_data:
+  caddy_config:
+  nginx_routes:
+  worker_docker_config:
+  build_work:

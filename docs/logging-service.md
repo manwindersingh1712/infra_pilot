@@ -1,5 +1,7 @@
 # Container Logging Service Architecture
 
+> **Historical:** describes the Node backend (`control-plane/`, frozen). The Go backend keeps two tiers, Redis and ClickHouse (no S3/MinIO, no Socket.io; logs reach the UI over SSE with one-time tickets): see `control-plane-go/internal/logs` and `.claude/CLAUDE.md`.
+
 ## Overview
 
 The logging service provides scalable, real-time container log streaming with tiered storage for different access patterns:

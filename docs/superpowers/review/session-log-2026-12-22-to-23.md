@@ -21,3 +21,9 @@
 
 ## Final gate result (2026-12-23)
 Fix round committed (`a928a9f`..`5c6bc79`), verified by the orchestrator, CTO GO for hand-off (`review/plan3/task-5.md`). Exact next step: the USER decides the attribution rewrite, then approves pushing `go-migration` (watch CI: go job may linger on internal/runtime, OBS-1), pushing `node-final`, cleanup steps, and the PR to master.
+
+## Hand-off (2026-12-24, user-approved)
+- Stripped `Co-Authored-By: Claude` from the 18 unpushed commits with `git filter-branch --msg-filter` (tree identical, `node-final` rewritten with it; local backup branch `backup/go-migration-pre-rewrite`).
+- Pushed `go-migration` (fast-forward) and tag `node-final`; opened PR #7 to master (no Claude line in the PR body).
+- Cleanup: DB backup `~/cp-backups/pre-cleanup-202612242226.dump`; deleted the 7 `vfy-*` users, 10 test projects (incl. the dev user's `vfy-*` ones), 19 soft-deleted services, 19 deployments, 38 outbox rows, 1 env var (DB back to 5 users / 9 projects / 14 services / 37 deployments); 72 stale route files (copy in `~/cp-backups/routes-pre-cleanup-202612242226/`, no app container was running); 5 orphaned `cp-proj-*` networks; volume `control-plane_minio_data`. Not touched: the 61 dangling anonymous volumes and the two exited Node-era Mongo containers (not asked).
+- CI run 1 on the push: secrets/ui green, go red: `TestRealGit*` fixture commits had no author identity under the hardened git env (PROD-F2); fixed in the test (explicit `-c user.name/-c user.email`).

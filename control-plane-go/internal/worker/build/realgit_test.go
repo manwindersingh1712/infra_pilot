@@ -47,9 +47,9 @@ func twoCommitRepo(t *testing.T) (dir, first string) {
 	if _, err := r.Run(ctx, "", "git", "init", "-q", "-b", "main", dir); err != nil {
 		t.Fatal(err)
 	}
-	run("commit", "-q", "--allow-empty", "-m", "one")
+	run("-c", "user.name=cp-test", "-c", "user.email=cp-test@example.com", "commit", "-q", "--allow-empty", "-m", "one")
 	first = run("rev-parse", "HEAD")
-	run("commit", "-q", "--allow-empty", "-m", "two")
+	run("-c", "user.name=cp-test", "-c", "user.email=cp-test@example.com", "commit", "-q", "--allow-empty", "-m", "two")
 	if run("rev-parse", "HEAD") == first {
 		t.Fatal("expected two commits")
 	}
@@ -113,11 +113,11 @@ func TestRealGitLegacyDefaultRefKeepsBranchTip(t *testing.T) {
 		return strings.TrimSpace(out)
 	}
 	run("", "init", "-q", "-b", "master", src)
-	run(src, "commit", "-q", "--allow-empty", "-m", "one")
+	run(src, "-c", "user.name=cp-test", "-c", "user.email=cp-test@example.com", "commit", "-q", "--allow-empty", "-m", "one")
 	run(src, "switch", "-q", "-c", "main")
-	run(src, "commit", "-q", "--allow-empty", "-m", "main only")
+	run(src, "-c", "user.name=cp-test", "-c", "user.email=cp-test@example.com", "commit", "-q", "--allow-empty", "-m", "main only")
 	run(src, "switch", "-q", "master")
-	run(src, "commit", "-q", "--allow-empty", "-m", "two")
+	run(src, "-c", "user.name=cp-test", "-c", "user.email=cp-test@example.com", "commit", "-q", "--allow-empty", "-m", "two")
 	masterTip := run(src, "rev-parse", "master")
 	if masterTip == run(src, "rev-parse", "main") {
 		t.Fatal("main and master must differ")

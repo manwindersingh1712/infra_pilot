@@ -455,9 +455,18 @@ func TestRunStartsEventsUntilCancelled(t *testing.T) {
 	id := create(t, st, store.EventBuildRequested, map[string]string{"deploymentId": "d1"})
 	runDone := make(chan struct{})
 	go func() { p.Run(ctx); close(runDone) }()
+	// Wait for the row to be marked published, not just for Start to be
+	// called: cancelling between Start and the status write leaves it pending
+	// (that flaked on a loaded CI runner, backlog VER-1).
 	deadline := time.Now().Add(15 * time.Second)
-	for len(fs.all()) == 0 && time.Now().Before(deadline) {
+	for time.Now().Before(deadline) {
+		if s, _ := status(t, id); s == "published" {
+			break
+		}
 		time.Sleep(50 * time.Millisecond)
+	}
+	if len(fs.all()) == 0 {
+		t.Fatal("Start was never called")
 	}
 	cancel()
 	select {

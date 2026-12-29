@@ -475,3 +475,5 @@ One worker loop covering: orphan `cp-*` containers whose deployment is neither l
 ## Plan 4 Task 2
 - gosec: the installed binary cannot type-check go1.27 (Security, 2026-12-29); `go run github.com/securego/gosec/v2/cmd/gosec@latest -exclude=G204` reports G104 (unchecked errors) at `internal/runtime/docker.go:296,300`. Pin a working gosec in CI and locally (FS-5) and fix or justify the two G104s.
 - TOML decode residual cost at the 512 caps ≈ 45 ms / 177 MB allocated; lower the caps to 256 if a worker memory limit is introduced.
+
+- (2026-12-30, Plan 4 Task 4 review) Run `railpack prepare` in a sandbox (separate uid or a container) before multi-tenant production, so a future symlink-guard gap cannot read worker files or other tenants' clones. Hardlinks are not checked by the symlink guard (a git clone cannot create them); add a check if a non-git source (tarball upload) is ever added.

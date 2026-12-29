@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"infrapilot/internal/gitsrc"
 	"infrapilot/internal/testutil"
 )
 
@@ -61,17 +62,15 @@ func TestBuildAndPushRejectsOversizedRepo(t *testing.T) {
 	}
 }
 
-// Symlinks are attacker-controlled: one pointing at a large file or directory
-// outside the checkout must be neither followed nor counted.
+// Symlinks are attacker-controlled: one pointing at a large directory inside
+// the checkout must be neither followed nor counted twice.
 func TestRepoSizeDoesNotFollowSymlinks(t *testing.T) {
-	outside := t.TempDir()
-	if err := os.WriteFile(filepath.Join(outside, "huge"), make([]byte, 1<<20), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	r := cloneRunner(func(repo string) {
 		_ = os.WriteFile(filepath.Join(repo, "Dockerfile"), []byte("FROM scratch\n"), 0o600)
-		_ = os.Symlink(filepath.Join(outside, "huge"), filepath.Join(repo, "link-file"))
-		_ = os.Symlink(outside, filepath.Join(repo, "link-dir"))
+		_ = os.MkdirAll(filepath.Join(repo, "big"), 0o750)
+		_ = os.WriteFile(filepath.Join(repo, "big", "blob"), make([]byte, 600), 0o600)
+		_ = os.Symlink("big/blob", filepath.Join(repo, "link-file"))
+		_ = os.Symlink("big", filepath.Join(repo, "link-dir"))
 	})
 	b := newBuilder(r)
 	b.MaxRepoBytes = 1024
@@ -80,6 +79,67 @@ func TestRepoSizeDoesNotFollowSymlinks(t *testing.T) {
 	}
 	if !ranDocker(r) {
 		t.Fatal("build should have run")
+	}
+}
+
+// CTO-7: Railpack reads repo files with a plain os.ReadFile on the worker
+// host, so a symlink out of the checkout (absolute, or lexically escaping)
+// fails the build before any docker or railpack command, for every builder.
+func TestBuildAndPushRefusesEscapingSymlinks(t *testing.T) {
+	outside := t.TempDir()
+	layouts := [][][2]string{ // {target, name} links
+		{{filepath.Join(outside, "huge"), "link"}},
+		{{outside, "link"}},
+		{{"../../etc/passwd", "link"}},
+		{{"/etc/hostname", "link"}},
+		// SEC-1/VER-1: lexically inside, really outside.
+		{{".", "s"}, {"s/s/../../victim/.nvmrc", ".nvmrc"}},
+		{{"../../..", "a/b/c/s"}, {"a/b/c/s/../outside", "Procfile"}},
+	}
+	for _, links := range layouts {
+		r := cloneRunner(func(repo string) {
+			_ = os.WriteFile(filepath.Join(repo, "Dockerfile"), []byte("FROM scratch\n"), 0o600)
+			for _, l := range links {
+				_ = os.MkdirAll(filepath.Dir(filepath.Join(repo, l[1])), 0o750)
+				_ = os.Symlink(l[0], filepath.Join(repo, l[1]))
+			}
+		})
+		err := newBuilder(r).BuildAndPush(context.Background(), sizeSpec(t))
+		if !errors.Is(err, ErrSymlinkEscape) || !errors.Is(err, gitsrc.ErrInvalid) {
+			t.Fatalf("%q: err = %v", links, err)
+		}
+		for _, l := range links {
+			if strings.Contains(err.Error(), l[0]) {
+				t.Fatalf("error names the target: %v", err)
+			}
+		}
+		if ranDocker(r) {
+			t.Fatalf("docker ran:\n%s", strings.Join(r.Commands(), "\n"))
+		}
+	}
+}
+
+func TestEscapesRepo(t *testing.T) {
+	for _, tc := range []struct {
+		link, target string
+		escapes      bool
+	}{
+		{"a", "b", false},
+		{"a", "./b/../c", false},
+		{"d/a", "../b", false},
+		{"d/e/a", "../../b", false},
+		{"a", "..", true},
+		{"a", "../x", true},
+		{"d/a", "../../x", true},
+		{"d/a", "../d/../../x", true},
+		{"a", "/etc/passwd", true},
+		{"a", "/", true},
+		{"a", `\\server\share`, true},
+		{"a", "", false},
+	} {
+		if got := escapesRepo(tc.link, tc.target); got != tc.escapes {
+			t.Errorf("%s -> %s: escapes = %v", tc.link, tc.target, got)
+		}
 	}
 }
 
@@ -93,10 +153,10 @@ func TestCheckRepoSizeBoundary(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := checkRepoSize(repo, 100); err != nil {
+	if err := checkRepoTree(repo, 100); err != nil {
 		t.Fatalf("exactly at the cap must pass: %v", err)
 	}
-	if err := checkRepoSize(repo, 99); err == nil {
+	if err := checkRepoTree(repo, 99); err == nil {
 		t.Fatal("one byte over the cap must fail")
 	}
 }

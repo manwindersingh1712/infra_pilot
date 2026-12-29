@@ -1,0 +1,11 @@
+{
+  "name": "bad-version",
+  "version": "1.0.0",
+  "private": true,
+  "engines": {
+    "node": "99.1.0"
+  },
+  "scripts": {
+    "start": "node index.js"
+  }
+}

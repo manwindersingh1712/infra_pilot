@@ -1,0 +1,37 @@
+{
+  "railpackVersion": "0.46.2",
+  "resolvedPackages": {
+    "python": {
+      "name": "python",
+      "requestedVersion": "3.13",
+      "resolvedVersion": "3.13.18",
+      "source": "railpack default"
+    }
+  },
+  "metadata": {
+    "providers": "python",
+    "pythonPackageManager": "pip",
+    "pythonRuntime": "fastapi"
+  },
+  "detectedProviders": [
+    "python"
+  ],
+  "logs": [
+    {
+      "Level": "info",
+      "Msg": "Detected Python",
+      "DocsPath": ""
+    },
+    {
+      "Level": "info",
+      "Msg": "Using pip",
+      "DocsPath": ""
+    },
+    {
+      "Level": "suggestion",
+      "Msg": "Applying default exclude patterns: `.venv`, `venv`. Add a `.dockerignore` to customize",
+      "DocsPath": "/config/excluding-files"
+    }
+  ],
+  "success": true
+}

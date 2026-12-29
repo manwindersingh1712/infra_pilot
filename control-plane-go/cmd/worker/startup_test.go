@@ -693,3 +693,20 @@ func TestLogRailpackMise(t *testing.T) {
 		}
 	}
 }
+
+// Task 4 STAFF-2: the worker refuses to start with RAILPACK_VERBOSE set, even
+// empty, and names the variable.
+func TestCheckRailpackVerbose(t *testing.T) {
+	env := func(m map[string]string) func(string) (string, bool) {
+		return func(k string) (string, bool) { v, ok := m[k]; return v, ok }
+	}
+	if err := checkRailpackVerbose(env(map[string]string{"PATH": "/bin"})); err != nil {
+		t.Fatalf("unset: %v", err)
+	}
+	for _, v := range []string{"1", "", "false"} {
+		err := checkRailpackVerbose(env(map[string]string{"RAILPACK_VERBOSE": v}))
+		if err == nil || !strings.Contains(err.Error(), "RAILPACK_VERBOSE is set") {
+			t.Fatalf("%q: err = %v", v, err)
+		}
+	}
+}

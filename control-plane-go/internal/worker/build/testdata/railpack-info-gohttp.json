@@ -1,0 +1,37 @@
+{
+  "railpackVersion": "0.46.2",
+  "resolvedPackages": {
+    "go": {
+      "name": "go",
+      "requestedVersion": "1.23",
+      "resolvedVersion": "1.23.12",
+      "source": "go.mod"
+    }
+  },
+  "metadata": {
+    "goMod": "true",
+    "goRootFile": "true",
+    "providers": "golang"
+  },
+  "detectedProviders": [
+    "golang"
+  ],
+  "logs": [
+    {
+      "Level": "info",
+      "Msg": "Detected Golang",
+      "DocsPath": ""
+    },
+    {
+      "Level": "info",
+      "Msg": "Using go mod",
+      "DocsPath": ""
+    },
+    {
+      "Level": "suggestion",
+      "Msg": "Add a `.dockerignore` file to exclude files from the build",
+      "DocsPath": "/config/excluding-files"
+    }
+  ],
+  "success": true
+}

@@ -1,0 +1,5 @@
+# A plugin-backed tool (asdf and vfox backends). Railpack's prepare must not
+# fetch or run either plugin (Plan 4 Task 4, SEC-5).
+[tools]
+"asdf:infrapilot-test/asdf-plugin-probe" = "1.0.0"
+"vfox:infrapilot-test/vfox-plugin-probe" = "1.0.0"

@@ -1,0 +1,47 @@
+{
+  "railpackVersion": "0.46.2",
+  "resolvedPackages": {
+    "node": {
+      "name": "node",
+      "requestedVersion": "lts",
+      "resolvedVersion": "26.15.0",
+      "source": "railpack default"
+    }
+  },
+  "metadata": {
+    "nodePackageManager": "npm",
+    "nodeRuntime": "next",
+    "providers": "node"
+  },
+  "detectedProviders": [
+    "node"
+  ],
+  "logs": [
+    {
+      "Level": "warn",
+      "Msg": "package-lock.json detected, assuming npm",
+      "DocsPath": ""
+    },
+    {
+      "Level": "suggestion",
+      "Msg": "Specify the package manager and version explicitly",
+      "DocsPath": "/config/recommendations#specify-the-node-package-manager-version"
+    },
+    {
+      "Level": "info",
+      "Msg": "Detected Node",
+      "DocsPath": ""
+    },
+    {
+      "Level": "info",
+      "Msg": "Using npm package manager",
+      "DocsPath": ""
+    },
+    {
+      "Level": "suggestion",
+      "Msg": "Applying default exclude patterns: `node_modules`. Add a `.dockerignore` to customize",
+      "DocsPath": "/config/excluding-files"
+    }
+  ],
+  "success": true
+}

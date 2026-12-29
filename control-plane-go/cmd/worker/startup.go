@@ -20,6 +20,7 @@ import (
 	"infrapilot/internal/runtime"
 	"infrapilot/internal/secrets"
 	"infrapilot/internal/store"
+	"infrapilot/internal/worker/build"
 	"infrapilot/internal/workflows"
 )
 
@@ -47,6 +48,17 @@ func checkGitVersion(out string) (string, error) {
 		return v, fmt.Errorf("git %s is too old: the worker needs git %d.%d or newer", v, minGitMajor, minGitMinor)
 	}
 	return v, nil
+}
+
+// checkRailpackVerbose refuses to start with RAILPACK_VERBOSE in the
+// environment: Railpack's debug log prints the mise env, GITHUB_TOKEN
+// included (Plan 4 Task 3 SEC-R2-1, Task 4 STAFF-2). Any value counts, even
+// an empty one. Detect refuses it per build as well.
+func checkRailpackVerbose(lookup func(string) (string, bool)) error {
+	if _, set := lookup(build.RailpackVerboseEnv); set {
+		return fmt.Errorf("%s is set: unset it, Railpack's debug log prints GITHUB_TOKEN", build.RailpackVerboseEnv)
+	}
+	return nil
 }
 
 // prepareEnv sets process environment the build steps inherit. A private repo

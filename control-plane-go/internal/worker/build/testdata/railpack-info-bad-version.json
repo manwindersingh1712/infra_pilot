@@ -1,0 +1,35 @@
+{
+  "logs": [
+    {
+      "Level": "warn",
+      "Msg": "package-lock.json detected, assuming npm",
+      "DocsPath": ""
+    },
+    {
+      "Level": "suggestion",
+      "Msg": "Specify the package manager and version explicitly",
+      "DocsPath": "/config/recommendations#specify-the-node-package-manager-version"
+    },
+    {
+      "Level": "info",
+      "Msg": "Detected Node",
+      "DocsPath": ""
+    },
+    {
+      "Level": "info",
+      "Msg": "Using npm package manager",
+      "DocsPath": ""
+    },
+    {
+      "Level": "info",
+      "Msg": "Custom start command detected, skipping Caddy start",
+      "DocsPath": ""
+    },
+    {
+      "Level": "error",
+      "Msg": "failed to resolve version 99.1.0 of node",
+      "DocsPath": ""
+    }
+  ],
+  "success": false
+}

@@ -133,31 +133,52 @@ func TestBuildAndPushStopsOnBuildFailure(t *testing.T) {
 }
 
 // SEC-1: a repo that ships a dangling Dockerfile symlink must not make the
-// worker write through it.
+// worker write through it. Since CTO-7 a link out of the checkout fails the
+// build before anything is written (ErrSymlinkEscape); a dangling link that
+// stays inside it passes the guard and must still not be written through.
 func TestBuildAndPushDoesNotWriteThroughDanglingDockerfileSymlink(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "victim")
-	r := &testutil.FakeRunner{Handle: func(c testutil.Call) (string, error) {
-		if c.Name == "git" && gitSub(c.Args) == "rev-parse" {
-			return fakeSha, nil
-		}
-		if c.Name == "git" && gitSub(c.Args) == "clone" {
-			dir := c.Args[len(c.Args)-1]
-			_ = os.MkdirAll(dir, 0o750)
-			_ = os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{}`), 0o600)
-			if err := os.Symlink(outside, filepath.Join(dir, "Dockerfile")); err != nil {
-				t.Fatal(err)
+	for _, tc := range []struct {
+		target  string // link target; "" means the absolute outside path
+		victim  func(repo string) string
+		wantErr error
+	}{
+		{victim: func(string) string { return outside }, wantErr: ErrSymlinkEscape},
+		{target: "sub/victim", victim: func(repo string) string { return filepath.Join(repo, "sub", "victim") }},
+	} {
+		var repo string
+		r := &testutil.FakeRunner{Handle: func(c testutil.Call) (string, error) {
+			if c.Name == "git" && gitSub(c.Args) == "rev-parse" {
+				return fakeSha, nil
 			}
+			if c.Name == "git" && gitSub(c.Args) == "clone" {
+				repo = c.Args[len(c.Args)-1]
+				_ = os.MkdirAll(filepath.Join(repo, "sub"), 0o750)
+				_ = os.WriteFile(filepath.Join(repo, "package.json"), []byte(`{}`), 0o600)
+				target := tc.target
+				if target == "" {
+					target = outside
+				}
+				if err := os.Symlink(target, filepath.Join(repo, "Dockerfile")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.Name == "docker" && len(c.Args) > 1 && c.Args[1] == "build" {
+				if _, err := os.Lstat(tc.victim(repo)); !os.IsNotExist(err) {
+					t.Errorf("symlink target was created: %v", err)
+				}
+			}
+			return "", nil
+		}}
+		err := newBuilder(r).BuildAndPush(context.Background(), Spec{
+			RepoURL: "https://example.com/r.git", Branch: "main", CommitSha: "abc1234", ImageTag: "img:abc1234", WorkDir: t.TempDir() + "/w", ServiceType: "nodejs",
+		})
+		if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && err != nil) {
+			t.Fatalf("target %q: err = %v, want %v", tc.target, err, tc.wantErr)
 		}
-		return "", nil
-	}}
-	err := newBuilder(r).BuildAndPush(context.Background(), Spec{
-		RepoURL: "https://example.com/r.git", Branch: "main", CommitSha: "abc1234", ImageTag: "img:abc1234", WorkDir: t.TempDir() + "/w", ServiceType: "nodejs",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Lstat(outside); !os.IsNotExist(err) {
-		t.Fatalf("symlink target was created: %v", err)
+		if _, err := os.Lstat(outside); !os.IsNotExist(err) {
+			t.Fatalf("symlink target was created: %v", err)
+		}
 	}
 }
 

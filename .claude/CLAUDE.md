@@ -28,7 +28,7 @@ control-plane-go/           # Go backend (module infrapilot)
 ├── migrations/             # goose SQL migrations
 ├── infra/nginx/            # nginx.conf, conf.d (routes/ is written by the worker; only .gitkeep is tracked)
 ├── infra/caddy/            # Caddyfile + Dockerfile (Caddy with the built UI; prod only)
-├── scripts/                # smoke-worker.sh, smoke-prod.sh, e2e-temporal.sh, compare-api.sh
+├── scripts/                # install-railpack.sh, smoke-worker.sh, smoke-prod.sh, e2e-temporal.sh, compare-api.sh
 ├── docker-compose.yml      # dev infrastructure (every port on 127.0.0.1)
 └── docker-compose.prod.yml # production overlay (Caddy edge, Temporal on Postgres, migrate)
 
@@ -48,6 +48,8 @@ go run ./cmd/migrate up       # apply migrations
 go run ./cmd/api              # API on :8080
 go run ./cmd/worker           # worker; Temporal UI at http://localhost:8233
 ```
+
+The worker needs the pinned Railpack CLI: `scripts/install-railpack.sh 0.46.2 "$HOME/bin"` (sha256-checked against the release's `checksums.txt`), then put `~/bin` on `PATH` or set `RAILPACK_BIN`. `scripts/smoke-worker.sh` needs it on `PATH`.
 
 `cmd/api`, `cmd/worker` and `cmd/migrate` read `control-plane-go/.env` (godotenv). `go run ./cmd/migrate baseline` is only for a Node-era database (needs `_prisma_migrations`).
 
@@ -143,6 +145,7 @@ Dev `.env` lives in `control-plane-go/.env`; production uses `control-plane-go/.
 - Temporal: `TEMPORAL_HOST_PORT` [localhost:7233], `TEMPORAL_NAMESPACE` [default].
 - Stores: `REDIS_URL` [redis://localhost:6379; the dev stack uses redis://localhost:6380], `CLICKHOUSE_URL` [http://localhost:8123], `CLICKHOUSE_USER` [default], `CLICKHOUSE_PASSWORD`.
 - Build/registry: `REGISTRY_HOST` [localhost:5001], `BUILD_WORKDIR` [/tmp/cp-builds], `BUILDER_NAME` [cp-builder], `BUILDER_MEMORY` [2g], `BUILDER_CPUS` [2], `BUILD_TIMEOUT` [20m; a Go duration from 1m to 25m: a `docker buildx build` running longer fails the deployment without a retry], `MAX_REPO_BYTES` [524288000 = 500 MiB; bytes, 1 MiB to 1 TiB: a checkout (`.git` included, symlinks not followed) larger than this fails the build without a retry], `PROBE_IMAGE` [busybox:1.36].
+- Railpack (repos without a Dockerfile): `RAILPACK_BIN` [railpack], `RAILPACK_VERSION` [0.46.2; `x.y.z`; the worker refuses to start unless `railpack --version` is exactly this; the BuildKit frontend is `ghcr.io/railwayapp/railpack-frontend:v<version>`], `RAILPACK_PREPARE_TIMEOUT_SECONDS` [120, max 600], `RAILPACK_MISE_BIN` [empty; set by the worker image to `/opt/railpack/mise-2026.12.12`: startup links it into `/tmp/railpack/mise` so Railpack never downloads mise; empty on the dev Mac], `RAILPACK_GITHUB_TOKEN` [empty; secret, a token with no scopes, meant only for `railpack prepare` as `GITHUB_TOKEN` (wired in Plan 4 Tasks 4/6); never logged; until Task 6's base env, docker/buildx child processes inherit it with the rest of the worker env, never as a build input]. A non-development worker without `RAILPACK_MISE_BIN` logs a WARN. The image pins (`cmd/worker/Dockerfile` `ARG RAILPACK_VERSION` + `RAILPACK_SHA256_*`, `ARG MISE_VERSION` + `MISE_SHA256_*`) must match the config default, `build.RailpackMiseVersion` and the prod compose `RAILPACK_MISE_BIN` (`internal/config` and `cmd/worker` tests check); full bump list in `runbook/prod-compose.md`.
 - Containers: `CONTAINER_MEMORY` [512m], `CONTAINER_CPUS` [0.5], `CONTAINER_PIDS` [256], `DEFAULT_CONTAINER_PORT` [3080], `HEALTH_TIMEOUT_SECONDS` [60, max 600], `EXPOSE_MANAGED_PORTS` [true only when APP_ENV=development; refused in production], `DATA_PLANE_PORT_RANGE_START/END` [20000/20100].
 - `LEGACY_VOLUME_ROOT` [/tmp/cp-volumes]: where the Node worker kept managed Redis data, copied once into `cp-vol-<serviceId>` on first deploy. `LEGACY_VOLUME_ROOT=off` disables the legacy copy/purge (the prod compose sets it); an empty value means the default.
 - Nginx: `NGINX_ROUTES_DIR` [infra/nginx/conf.d/routes]: a relative path resolves against the worker's working directory, so the default is right when the worker runs from `control-plane-go/` (the dev nginx mounts `control-plane-go/infra/nginx/conf.d`); the worker logs the resolved path and WARNs only when that directory is missing. Set an absolute path when running from elsewhere. `NGINX_CONTAINER` [cp_nginx], `NGINX_PORT` [80], `SERVICE_BASE_DOMAIN` [localhost].

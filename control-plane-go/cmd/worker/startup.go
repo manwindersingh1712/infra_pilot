@@ -12,8 +12,10 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
 
+	"infrapilot/internal/config"
 	"infrapilot/internal/metrics"
 	"infrapilot/internal/runtime"
 	"infrapilot/internal/secrets"
@@ -69,6 +71,104 @@ func checkLegacyVolumeRoot(root string) error {
 	}
 	if fi.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("LEGACY_VOLUME_ROOT %q is a symlink; point it at the real directory", root)
+	}
+	return nil
+}
+
+// railpackMiseDir is where Railpack v0.46.2 looks for mise
+// (core/mise/mise.go InstallDir); it uses an existing mise-<version> there
+// (os.Stat, so a symlink counts) and downloads only when it is missing.
+const railpackMiseDir = "/tmp/railpack/mise"
+
+// linkRailpackMise points Railpack at the mise binary baked into the worker
+// image (CTO-1): it creates baseDir (0700) and the symlink
+// baseDir/mise-<version> → miseBin. The binary is executed from the image's
+// root fs, so /tmp stays a noexec tmpfs. An empty miseBin (dev host) disables
+// it and Railpack keeps its own download. An existing correct link is fine;
+// anything else at the link path, a symlinked baseDir or parent, or a binary
+// whose name is not mise-<version> is an error.
+func linkRailpackMise(baseDir, miseBin, version string) error {
+	if miseBin == "" {
+		return nil
+	}
+	want := "mise-" + version
+	if !filepath.IsAbs(miseBin) || filepath.Base(miseBin) != want {
+		return fmt.Errorf("RAILPACK_MISE_BIN %q must be an absolute path ending in %s (the mise version the pinned Railpack uses)", miseBin, want)
+	}
+	fi, err := os.Stat(miseBin)
+	if err != nil {
+		return fmt.Errorf("RAILPACK_MISE_BIN %q: %w", miseBin, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("RAILPACK_MISE_BIN %q is not a regular file", miseBin)
+	}
+	if err := os.MkdirAll(baseDir, 0o700); err != nil {
+		return fmt.Errorf("RAILPACK_MISE_BIN: create %s: %w", baseDir, err)
+	}
+	// MkdirAll follows symlinks and leaves existing directories as they are.
+	// Refuse a planted link, or a directory another user owns or can write
+	// (a shared /tmp), on either level, so nobody else can swap the link
+	// Railpack executes (SEC-3).
+	for _, dir := range []string{filepath.Dir(baseDir), baseDir} {
+		if err := checkPrivateDir(dir); err != nil {
+			return err
+		}
+	}
+	link := filepath.Join(baseDir, want)
+	li, err := os.Lstat(link)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		if err := os.Symlink(miseBin, link); err != nil {
+			return fmt.Errorf("RAILPACK_MISE_BIN: link %s: %w", link, err)
+		}
+		return nil
+	case err != nil:
+		return fmt.Errorf("RAILPACK_MISE_BIN: %s: %w", link, err)
+	case li.Mode()&os.ModeSymlink == 0:
+		return fmt.Errorf("RAILPACK_MISE_BIN: %s exists and is not a symlink; remove it", link)
+	}
+	target, err := os.Readlink(link)
+	if err != nil {
+		return fmt.Errorf("RAILPACK_MISE_BIN: %s: %w", link, err)
+	}
+	if target != miseBin {
+		return fmt.Errorf("RAILPACK_MISE_BIN: %s points to %q, want %q; remove it", link, target, miseBin)
+	}
+	return nil
+}
+
+// logRailpackMise reports which mise Railpack will use. Outside development
+// an empty RAILPACK_MISE_BIN is a WARN, not a refusal: Railpack then downloads
+// mise unverified at the first prepare, which CTO-1 accepts only on the dev
+// machine (STAFF-5).
+func logRailpackMise(logger *slog.Logger, cfg config.Config) {
+	switch {
+	case cfg.RailpackMiseBin != "":
+		logger.Info("railpack mise linked", "bin", cfg.RailpackMiseBin, "dir", railpackMiseDir)
+	case !cfg.IsDevelopment():
+		logger.Warn("RAILPACK_MISE_BIN is empty: railpack will download mise unverified at the first prepare; run the worker image, which bakes a verified mise")
+	}
+}
+
+// checkPrivateDir requires dir (not followed if it is a symlink) to be a
+// directory owned by the worker's effective uid with no group or other write.
+func checkPrivateDir(dir string) error {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return fmt.Errorf("RAILPACK_MISE_BIN: %s: %w", dir, err)
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("RAILPACK_MISE_BIN: %s is not a directory (a symlink?)", dir)
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("RAILPACK_MISE_BIN: %s: cannot read the owner", dir)
+	}
+	if uid := os.Geteuid(); uid < 0 || st.Uid != uint32(uid) { // #nosec G115 -- uid checked non-negative
+		return fmt.Errorf("RAILPACK_MISE_BIN: %s is owned by uid %d, not the worker (uid %d); remove it", dir, st.Uid, uid)
+	}
+	if fi.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("RAILPACK_MISE_BIN: %s is writable by group or others (mode %#o); remove it or chmod go-w", dir, fi.Mode().Perm())
 	}
 	return nil
 }

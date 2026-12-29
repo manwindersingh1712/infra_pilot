@@ -20,7 +20,7 @@ alias dcp='docker compose -f docker-compose.yml -f docker-compose.prod.yml --env
 | caddy | `0.0.0.0:80`, `0.0.0.0:443` (+ `443/udp`) | The only public listener. `https://API_HOST` -> api:8080; `https://APP_HOST` serves the built cp-ui (baked into the image, `VITE_API_BASE=https://API_HOST`); any other host over plain HTTP -> nginx:80 (tenant apps). Let's Encrypt certificates, kept in the `caddy_data` volume. The API and APP hosts send `Strict-Transport-Security: max-age=31536000` (no `includeSubDomains`: tenant apps are plain HTTP) and `X-Content-Type-Options: nosniff`; the UI also sends `Content-Security-Policy: frame-ancestors 'none'`. UI caching: `/assets/*` (hashed bundles) `immutable` for a year with no SPA fallback (a missing chunk is a 404), `index.html` and client routes `no-cache`. No access log; the error log (failed proxied requests) is kept, and a global log filter rewrites `?ticket=` to `ticket=REDACTED` in every entry (stream tickets travel in the query string). Read-only rootfs, all caps dropped except `NET_BIND_SERVICE`. Fixed address `<EDGE_NET_PREFIX>.2` on the internal `edge` network. |
 | nginx | none | Tenant apps at `http://<serviceId>.<SERVICE_BASE_DOMAIN>/` through Caddy (wildcard DNS). Route files live in the `nginx_routes` volume, written by the worker. |
 | api | none | Reached only by Caddy over the `edge` network. `TRUSTED_PROXIES` is Caddy's /32 and `CORS_ORIGINS` is `https://APP_HOST` (both set by the compose file), so rate limits key on the real client. Read-only rootfs, all caps dropped. |
-| worker | none | Mounts `/var/run/docker.sock`: root-equivalent on the host (spec §12). Read-only rootfs, all caps dropped; writable: `/work` (clones), `/root/.docker` (buildx builder list), `/routes`, `/tmp`. |
+| worker | none | Mounts `/var/run/docker.sock`: root-equivalent on the host (spec §12). Read-only rootfs, all caps dropped; writable: `/work` (clones), `/root/.docker` (buildx builder list), `/routes`, `/tmp` (a `noexec` tmpfs). Carries the pinned Railpack CLI (`/usr/local/bin/railpack`) and its mise (`/opt/railpack/mise-<ver>`); see "Railpack toolchain". |
 | registry | `127.0.0.1:5001` | Loopback on purpose: the worker's `docker push` and app image pulls run in the host daemon, which reaches the registry through this port. |
 | temporal-ui | `127.0.0.1:8233` | No authentication. SSH tunnel only (below). |
 | postgres, redis, clickhouse, temporal | none | Compose network only. Temporal stores its data in the shared Postgres (`temporal`, `temporal_visibility` databases). |
@@ -46,6 +46,34 @@ Metrics: the API on `:9090` and the worker on `:9091` inside the compose network
    dcp logs caddy | grep -i 'certificate obtained'  # one line per host on the first start
    ```
    If Caddy logs ACME errors, check the DNS records and that 80/443 reach the VM. Let's Encrypt rate-limits failed attempts, so fix the cause before restarting it repeatedly.
+
+## Railpack toolchain
+
+Repos without a Dockerfile are built with Railpack. The worker image pins both binaries in `cmd/worker/Dockerfile`:
+
+- `railpack` at `ARG RAILPACK_VERSION` (0.46.2), installed by `scripts/install-railpack.sh`, which checks the asset against the release's `checksums.txt` and against `RAILPACK_SHA256_AMD64`/`RAILPACK_SHA256_ARM64` pinned in the Dockerfile (both must match). Both binaries take their arch from `TARGETARCH`. The BuildKit frontend `ghcr.io/railwayapp/railpack-frontend:v<same version>` is pulled by the builder at build time. The worker refuses to start when `railpack --version` is not exactly `RAILPACK_VERSION`.
+- mise at `ARG MISE_VERSION` (2026.12.12, the version Railpack pins), checked against `MISE_SHA256_AMD64`/`MISE_SHA256_ARM64` (from that mise release's `SHASUMS256.txt`). At startup the worker links `/tmp/railpack/mise/mise-<ver>` to `/opt/railpack/mise-<ver>` (`RAILPACK_MISE_BIN`), so Railpack never downloads mise and `/tmp` stays `noexec` (the compose file states `noexec,nosuid,nodev,size=1g` for the worker's `/tmp`). The link directories must be owned by the worker and not group/other writable, or the worker refuses to start. A worker outside development without `RAILPACK_MISE_BIN` logs a WARN: Railpack would then download mise unverified.
+
+A wrong version or a missing binary stops the worker at startup with the fix in the message (`dcp logs worker`). Bumping Railpack: re-read its `core/mise/version.txt`, then change these together and rebuild with `dcp up -d --build`:
+
+- `cmd/worker/Dockerfile`: `ARG RAILPACK_VERSION`, `RAILPACK_SHA256_AMD64`/`RAILPACK_SHA256_ARM64` (the `*-unknown-linux-musl.tar.gz` lines of the release's `checksums.txt`), `ARG MISE_VERSION` (both stages) and `MISE_SHA256_AMD64`/`MISE_SHA256_ARM64` (the `linux-{x64,arm64}-musl.tar.gz` lines of that mise release's `SHASUMS256.txt`);
+- `defaultRailpackVersion` in `internal/config/config.go` and `build.RailpackMiseVersion` in `internal/worker/build/toolchain.go`;
+- `RAILPACK_MISE_BIN` in `docker-compose.prod.yml`;
+- the docs that quote the versions: `.claude/CLAUDE.md` (env list and dev install command), `scripts/smoke-worker.sh` (hint), this runbook, and the record in `review/plan4/`;
+- a security re-read of the new Railpack source: grep it for `os.Getenv`, `os.LookupEnv` and urfave `Sources:` and check every environment variable it reads is either denied for `prepare` (Plan 4 Task 6 `prepareDenied`) or harmless (v0.46.2: `RAILPACK_VERBOSE` turns on debug logs that print `GITHUB_TOKEN`).
+
+`go test ./internal/config/ ./cmd/worker/` checks that the Dockerfile, the Go constants and the compose value agree and that every hash is 64 hex digits; the image build fails on a wrong hash.
+
+Optional `RAILPACK_GITHUB_TOKEN` in `.env.production`: a GitHub token with **no scopes** (a fine-grained token with public read-only access). It is meant for `railpack prepare` only, as `GITHUB_TOKEN` (Plan 4 Tasks 4/6 wire it in); mise's GitHub version lookups are rate limited without it (60 requests/hour per IP). It is never a build arg, a build secret or a container variable. **Until Plan 4 Task 6** (allow-listed base env, CTO-2), every non-git command the worker runs (`docker`, `docker buildx`) inherits the worker's whole environment, so the token, like `DATABASE_URL` and the other worker secrets, is in those processes' environment (not in builds); Task 6 removes it from everything except `prepare`. It is a secret: never logged, `LogValue` shows only `railpackGitHubTokenSet`.
+
+### Worker egress (input to the FS-6 host firewall)
+
+Builds need outbound HTTPS. The host egress firewall (FS-6, before the first VM deploy) is therefore a deny of private ranges and cloud metadata, not an allow-list. What the build path reaches:
+
+- `railpack prepare` (worker container, through mise): `mise-versions.jdx.dev` (mise's versions host for `latest`/`ls-remote`), `mise.jdx.dev` (mise's own version check: expected and harmless, Railpack's env allows no self-update), `raw.githubusercontent.com` (aqua registry and plugin metadata), `github.com`, `api.github.com`, `objects.githubusercontent.com` / `release-assets.githubusercontent.com` (version lookups), and the language version indexes mise queries (`nodejs.org`, `go.dev`, `www.python.org`, `static.rust-lang.org`, `cache.ruby-lang.org`, `repo.maven.apache.org`, `dotnetcli.blob.core.windows.net` and similar, depending on the repo's languages).
+- BuildKit (`cp-builder` container): `ghcr.io` and `pkg-containers.githubusercontent.com` (the Railpack frontend and base images), `mcr.microsoft.com`/`docker.io` when a plan uses those images, plus each language's package registry (`registry.npmjs.org`, `pypi.org`/`files.pythonhosted.org`, `proxy.golang.org`, `crates.io`/`static.crates.io`, `rubygems.org`, `repo.maven.apache.org`, `packagist.org`, `api.nuget.org`, `hex.pm`, ...) and the mise download hosts above.
+- Clones: the repo hosts users enter (public HTTPS; Task 6a refuses private and metadata addresses).
+- Image build of the worker itself: `github.com` (railpack and mise releases) and the Alpine mirrors.
 
 ## Migrations
 

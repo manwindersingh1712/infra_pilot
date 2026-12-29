@@ -49,6 +49,9 @@ command -v docker >/dev/null || die "docker is required"
 command -v go >/dev/null || die "go is required"
 command -v openssl >/dev/null || die "openssl is required"
 command -v curl >/dev/null || die "curl is required"
+# The worker refuses to start without the pinned Railpack (build.CheckRailpack);
+# it runs under `env -i PATH="$PATH"`, so RAILPACK_BIN is not passed: put it on PATH.
+command -v railpack >/dev/null || die "railpack is required on PATH: scripts/install-railpack.sh 0.46.2 \"\$HOME/bin\""
 for img in postgres:16 redis:7-alpine clickhouse/clickhouse-server:latest nginx:alpine temporalio/temporal:latest busybox:1.36; do
   docker image inspect "$img" >/dev/null 2>&1 || die "image $img is not present locally (this script never pulls)"
 done

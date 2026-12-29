@@ -179,6 +179,13 @@ services:
       # managed-DB data"). "off" disables the legacy copy/purge; an empty value
       # would mean the default /tmp/cp-volumes (STAFF-6).
       LEGACY_VOLUME_ROOT: "off"
+      # Railpack's mise, baked into the image (the image sets the same value).
+      # Startup links it into /tmp/railpack/mise, so /tmp stays a noexec tmpfs
+      # and Railpack never downloads mise (CTO-1).
+      RAILPACK_MISE_BIN: /opt/railpack/mise-2026.12.12
+      # Optional: a GitHub token with no scopes, passed only to `railpack
+      # prepare` (mise's GitHub version lookups are rate limited without one).
+      RAILPACK_GITHUB_TOKEN: ${RAILPACK_GITHUB_TOKEN:-}
     volumes:
       # Root-equivalent access to the host's Docker (spec §12, roadmap Phase 6 fixes this).
       - /var/run/docker.sock:/var/run/docker.sock
@@ -189,8 +196,14 @@ services:
       # Clones live here. `docker buildx build` streams the context through
       # the CLI, so a container-local path is fine.
       - build_work:/work
+    # noexec stated explicitly (CTO-1, SEC-4): mise runs from /opt/railpack
+    # through the startup link (RAILPACK_MISE_BIN), so no binary needs exec on
+    # /tmp. noexec blocks binaries only, not interpreted code (mise plugins);
+    # Railpack's MISE_SAFE/MISE_PARANOID env is that guard. The size bounds
+    # mise's cache and build temp files, which live in the worker's memory.
+    # startup_test.go checks noexec stays.
     tmpfs:
-      - /tmp
+      - /tmp:rw,noexec,nosuid,nodev,size=1g
     depends_on:
       migrate:
         condition: service_completed_successfully

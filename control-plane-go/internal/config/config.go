@@ -49,6 +49,20 @@ type Config struct {
 	BuildTimeout  time.Duration // BUILD_TIMEOUT: deadline of the docker buildx build step
 	MaxRepoBytes  int64         // MAX_REPO_BYTES: largest repository checkout a build accepts
 
+	// Railpack builds repos without a Dockerfile. The CLI version and the
+	// BuildKit frontend tag are the same pin (RailpackFrontend).
+	RailpackBin            string        // RAILPACK_BIN: the CLI, a name on PATH or a path
+	RailpackVersion        string        // RAILPACK_VERSION: x.y.z the worker requires at startup
+	RailpackPrepareTimeout time.Duration // RAILPACK_PREPARE_TIMEOUT_SECONDS: deadline of `railpack prepare`
+	// RailpackMiseBin is the mise binary baked into the worker image
+	// (RAILPACK_MISE_BIN, set by the image). When set, worker startup links it
+	// where Railpack looks for mise, so Railpack never downloads one.
+	RailpackMiseBin string
+	// RailpackGitHubToken (RAILPACK_GITHUB_TOKEN, a token with no scopes) is
+	// passed to `railpack prepare` only, as GITHUB_TOKEN. Secret: LogValue
+	// reports only whether it is set.
+	RailpackGitHubToken string
+
 	ContainerMemory      string
 	ContainerCPUs        string
 	ContainerPids        int
@@ -84,6 +98,17 @@ const (
 	minMaxRepoBytes     int64 = 1 << 20
 	maxMaxRepoBytes     int64 = 1 << 40
 )
+
+// Railpack defaults. defaultRailpackVersion must equal ARG RAILPACK_VERSION
+// in cmd/worker/Dockerfile (config_test checks it).
+const (
+	defaultRailpackVersion        = "0.46.2"
+	defaultRailpackPrepareSeconds = 120
+	maxRailpackPrepareSeconds     = 600
+	railpackFrontendImage         = "ghcr.io/railwayapp/railpack-frontend"
+)
+
+var railpackVersionRE = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
 
 // Docker size: a positive integer with an optional b/k/m/g unit, e.g. 512m.
 var dockerSize = regexp.MustCompile(`^[1-9][0-9]*[bkmgBKMG]?$`)
@@ -224,6 +249,12 @@ func Load(getenv func(string) string) (Config, error) {
 		BuildTimeout:  duration("BUILD_TIMEOUT", 20*time.Minute, minBuildTimeout, maxBuildTimeout),
 		MaxRepoBytes:  bytesIn("MAX_REPO_BYTES", defaultMaxRepoBytes, minMaxRepoBytes, maxMaxRepoBytes),
 
+		RailpackBin:            str("RAILPACK_BIN", "railpack"),
+		RailpackVersion:        str("RAILPACK_VERSION", defaultRailpackVersion),
+		RailpackPrepareTimeout: time.Duration(num("RAILPACK_PREPARE_TIMEOUT_SECONDS", defaultRailpackPrepareSeconds, 1, maxRailpackPrepareSeconds)) * time.Second,
+		RailpackMiseBin:        str("RAILPACK_MISE_BIN", ""),
+		RailpackGitHubToken:    strings.TrimSpace(getenv("RAILPACK_GITHUB_TOKEN")),
+
 		ContainerMemory:      size("CONTAINER_MEMORY", "512m"),
 		ContainerCPUs:        cpus("CONTAINER_CPUS", "0.5"),
 		ContainerPids:        num("CONTAINER_PIDS", 256, 1, 1<<22),
@@ -241,6 +272,9 @@ func Load(getenv func(string) string) (Config, error) {
 		ServiceBaseDomain: str("SERVICE_BASE_DOMAIN", "localhost"),
 	}
 
+	if !railpackVersionRE.MatchString(c.RailpackVersion) {
+		invalid = append(invalid, fmt.Sprintf("RAILPACK_VERSION must be a version like 0.46.2, got %q", c.RailpackVersion))
+	}
 	if c.PortRangeStart > c.PortRangeEnd {
 		invalid = append(invalid, fmt.Sprintf("DATA_PLANE_PORT_RANGE_START (%d) must not be greater than DATA_PLANE_PORT_RANGE_END (%d)", c.PortRangeStart, c.PortRangeEnd))
 	}
@@ -279,6 +313,10 @@ func Load(getenv func(string) string) (Config, error) {
 }
 
 func (c Config) IsDevelopment() bool { return c.AppEnv == "development" }
+
+// RailpackFrontend is the BuildKit frontend image for RailpackVersion: the
+// CLI and the frontend are always the same release.
+func (c Config) RailpackFrontend() string { return railpackFrontendImage + ":v" + c.RailpackVersion }
 
 // RequireWorker checks the settings only the worker needs.
 func (c Config) RequireWorker() error {
@@ -333,6 +371,11 @@ func (c Config) LogValue() slog.Value {
 		slog.Bool("clickHousePasswordSet", c.ClickHousePassword != ""),
 		slog.String("registryHost", c.RegistryHost),
 		slog.Bool("exposeManagedPorts", c.ExposeManagedPorts),
+		slog.String("railpackBin", c.RailpackBin),
+		slog.String("railpackVersion", c.RailpackVersion),
+		slog.Duration("railpackPrepareTimeout", c.RailpackPrepareTimeout),
+		slog.String("railpackMiseBin", c.RailpackMiseBin),
+		slog.Bool("railpackGitHubTokenSet", c.RailpackGitHubToken != ""),
 		slog.String("nginxRoutesDir", c.NginxRoutesDir),
 		slog.String("serviceBaseDomain", c.ServiceBaseDomain),
 	)

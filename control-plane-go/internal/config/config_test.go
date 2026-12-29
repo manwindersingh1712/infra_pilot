@@ -5,6 +5,9 @@ import (
 	"encoding/base64"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -418,5 +421,126 @@ func TestLoadLegacyVolumeRootOff(t *testing.T) {
 		if got := mustLoad(t, map[string]string{"DATABASE_URL": "postgres://x", "LEGACY_VOLUME_ROOT": in}).LegacyVolumeRoot; got != want {
 			t.Errorf("LEGACY_VOLUME_ROOT=%q: LegacyVolumeRoot = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestRailpackDefaults(t *testing.T) {
+	c := mustLoad(t, map[string]string{"DATABASE_URL": "postgres://x"})
+	checks := []struct {
+		name      string
+		got, want any
+	}{
+		{"RailpackBin", c.RailpackBin, "railpack"},
+		{"RailpackVersion", c.RailpackVersion, "0.46.2"},
+		{"RailpackFrontend", c.RailpackFrontend(), "ghcr.io/railwayapp/railpack-frontend:v0.46.2"},
+		{"RailpackPrepareTimeout", c.RailpackPrepareTimeout, 120 * time.Second},
+		{"RailpackMiseBin", c.RailpackMiseBin, ""},
+		{"RailpackGitHubToken", c.RailpackGitHubToken, ""},
+	}
+	for _, ck := range checks {
+		if ck.got != ck.want {
+			t.Errorf("%s = %v, want %v", ck.name, ck.got, ck.want)
+		}
+	}
+}
+
+func TestRailpackOverrides(t *testing.T) {
+	c := mustLoad(t, map[string]string{
+		"DATABASE_URL": "postgres://x", "RAILPACK_BIN": " /opt/bin/railpack ", "RAILPACK_VERSION": " 0.47.0 ",
+		"RAILPACK_PREPARE_TIMEOUT_SECONDS": "600", "RAILPACK_MISE_BIN": "/opt/railpack/mise-2026.12.12",
+		"RAILPACK_GITHUB_TOKEN": " ghp_token ",
+	})
+	checks := []struct {
+		name      string
+		got, want any
+	}{
+		{"RailpackBin", c.RailpackBin, "/opt/bin/railpack"},
+		{"RailpackVersion", c.RailpackVersion, "0.47.0"},
+		{"RailpackFrontend", c.RailpackFrontend(), "ghcr.io/railwayapp/railpack-frontend:v0.47.0"},
+		{"RailpackPrepareTimeout", c.RailpackPrepareTimeout, 600 * time.Second},
+		{"RailpackMiseBin", c.RailpackMiseBin, "/opt/railpack/mise-2026.12.12"},
+		{"RailpackGitHubToken", c.RailpackGitHubToken, "ghp_token"},
+	}
+	for _, ck := range checks {
+		if ck.got != ck.want {
+			t.Errorf("%s = %v, want %v", ck.name, ck.got, ck.want)
+		}
+	}
+}
+
+func TestRailpackErrors(t *testing.T) {
+	cases := map[string]map[string]string{
+		"RAILPACK_VERSION must be a version like 0.46.2":                  {"RAILPACK_VERSION": "latest"},
+		"RAILPACK_VERSION must be a version like 0.46.2, got \"v0.46.2\"": {"RAILPACK_VERSION": "v0.46.2"},
+		"RAILPACK_VERSION must be a version like 0.46.2, got \"0.46\"":    {"RAILPACK_VERSION": "0.46"},
+		"RAILPACK_VERSION must be a version like 0.46.2, got \"0.46.2-rc1\"": {
+			"RAILPACK_VERSION": "0.46.2-rc1"},
+		"RAILPACK_VERSION must be a version like 0.46.2, got \"0.46.2-rc.1\"": {
+			"RAILPACK_VERSION": "0.46.2-rc.1"},
+		"RAILPACK_VERSION must be a version like 0.46.2, got \"0.46.2\\n1.0.0\"": {
+			"RAILPACK_VERSION": "0.46.2\n1.0.0"},
+		"RAILPACK_PREPARE_TIMEOUT_SECONDS must be an integer from 1 to 600, got \"0\"":   {"RAILPACK_PREPARE_TIMEOUT_SECONDS": "0"},
+		"RAILPACK_PREPARE_TIMEOUT_SECONDS must be an integer from 1 to 600, got \"601\"": {"RAILPACK_PREPARE_TIMEOUT_SECONDS": "601"},
+		"RAILPACK_PREPARE_TIMEOUT_SECONDS must be an integer from 1 to 600, got \"2m\"":  {"RAILPACK_PREPARE_TIMEOUT_SECONDS": "2m"},
+	}
+	for want, m := range cases {
+		m["DATABASE_URL"] = "x"
+		if _, err := Load(env(m)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%v: err = %v, want it to contain %q", m, err, want)
+		}
+	}
+}
+
+// The token is a secret: neither its value nor its presence in a format
+// string may leak; LogValue reports only whether it is set.
+func TestRailpackLogValue(t *testing.T) {
+	const token = "ghp_secretTokenValue0123456789"
+	c := mustLoad(t, map[string]string{
+		"DATABASE_URL": "postgres://x", "RAILPACK_GITHUB_TOKEN": token,
+		"RAILPACK_MISE_BIN": "/opt/railpack/mise-2026.12.12",
+	})
+	var buf bytes.Buffer
+	slog.New(slog.NewJSONHandler(&buf, nil)).Info("config", "cfg", c)
+	slog.New(slog.NewTextHandler(&buf, nil)).Info("config", "cfg", c)
+	fmt.Fprintf(&buf, "%v %+v %s %#v", c, c, c, c.LogValue())
+	out := buf.String()
+	if strings.Contains(out, token) {
+		t.Fatalf("RAILPACK_GITHUB_TOKEN leaked: %s", out)
+	}
+	for _, want := range []string{"railpackBin", "railpackVersion", "0.46.2", "railpackPrepareTimeout", "railpackMiseBin", "/opt/railpack/mise-2026.12.12", "railpackGitHubTokenSet"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q: %s", want, out)
+		}
+	}
+}
+
+// dockerfileArg returns the default of `ARG <name>=<value>` in the worker
+// Dockerfile, failing when it is missing or repeated with another value.
+func dockerfileArg(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "cmd", "worker", "Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	re := regexp.MustCompile(`(?m)^\s*ARG\s+` + regexp.QuoteMeta(name) + `=(\S+)\s*$`)
+	ms := re.FindAllStringSubmatch(string(data), -1)
+	if len(ms) == 0 {
+		t.Fatalf("Dockerfile has no ARG %s=<default>", name)
+	}
+	for _, m := range ms[1:] {
+		if m[1] != ms[0][1] {
+			t.Fatalf("Dockerfile ARG %s has two defaults: %q and %q", name, ms[0][1], m[1])
+		}
+	}
+	return ms[0][1]
+}
+
+// The image's Railpack pin must equal the config default, or CheckRailpack
+// refuses to start the worker built from it. The mise and compose pins are
+// checked in cmd/worker (startup_test.go), next to the code that uses them.
+func TestDockerfileRailpackVersionMatchesConfig(t *testing.T) {
+	c := mustLoad(t, map[string]string{"DATABASE_URL": "postgres://x"})
+	if got := dockerfileArg(t, "RAILPACK_VERSION"); got != c.RailpackVersion {
+		t.Errorf("Dockerfile ARG RAILPACK_VERSION = %q, config default %q", got, c.RailpackVersion)
 	}
 }

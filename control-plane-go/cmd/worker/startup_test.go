@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	goruntime "runtime"
 	"slices"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"infrapilot/internal/runtime"
 	"infrapilot/internal/secrets"
 	"infrapilot/internal/store"
+	"infrapilot/internal/worker/build"
 	"infrapilot/internal/workflows"
 )
 
@@ -439,5 +441,255 @@ func TestReconcileNginxNetworks(t *testing.T) {
 	log = slog.New(slog.NewTextHandler(&buf, nil))
 	if n := reconcileNginxNetworks(context.Background(), log, nil, attach, time.Second, time.Second); n != 0 || got != nil || strings.Contains(buf.String(), "level=WARN") {
 		t.Fatalf("n = %d, networks = %v, log = %s", n, got, buf.String())
+	}
+}
+
+// fakeMise writes an executable stand-in for the baked mise binary.
+func fakeMise(t *testing.T, name string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(p, []byte("#!/bin/false\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestLinkRailpackMiseCreatesTheLink(t *testing.T) {
+	bin := fakeMise(t, "mise-2026.12.12")
+	base := filepath.Join(t.TempDir(), "railpack", "mise")
+	if err := linkRailpackMise(base, bin, "2026.12.12"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.Readlink(filepath.Join(base, "mise-2026.12.12"))
+	if err != nil || got != bin {
+		t.Fatalf("link = %q, %v; want %q", got, err, bin)
+	}
+	fi, err := os.Stat(base)
+	if err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("base dir mode = %v, %v; want 0700", fi.Mode().Perm(), err)
+	}
+	// A second start (worker restart with /tmp kept) accepts the same link.
+	if err := linkRailpackMise(base, bin, "2026.12.12"); err != nil {
+		t.Fatalf("existing correct link: %v", err)
+	}
+}
+
+func TestLinkRailpackMiseDisabledWhenUnset(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "railpack", "mise")
+	if err := linkRailpackMise(base, "", "2026.12.12"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(base); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("base dir created although RAILPACK_MISE_BIN is empty: %v", err)
+	}
+}
+
+func TestLinkRailpackMiseRefuses(t *testing.T) {
+	good := fakeMise(t, "mise-2026.12.12")
+	cases := map[string]func(t *testing.T) (base, bin string){
+		"wrong basename": func(t *testing.T) (string, string) {
+			return filepath.Join(t.TempDir(), "mise"), fakeMise(t, "mise-2026.1.1")
+		},
+		"relative path": func(t *testing.T) (string, string) {
+			return filepath.Join(t.TempDir(), "mise"), "mise-2026.12.12"
+		},
+		"missing binary": func(t *testing.T) (string, string) {
+			return filepath.Join(t.TempDir(), "mise"), filepath.Join(t.TempDir(), "mise-2026.12.12")
+		},
+		"binary is a directory": func(t *testing.T) (string, string) {
+			d := filepath.Join(t.TempDir(), "mise-2026.12.12")
+			if err := os.Mkdir(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			return filepath.Join(t.TempDir(), "mise"), d
+		},
+		"regular file at the link path": func(t *testing.T) (string, string) {
+			base := t.TempDir()
+			if err := os.WriteFile(filepath.Join(base, "mise-2026.12.12"), []byte("x"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			return base, good
+		},
+		"link to another target": func(t *testing.T) (string, string) {
+			base := t.TempDir()
+			if err := os.Symlink("/bin/sh", filepath.Join(base, "mise-2026.12.12")); err != nil {
+				t.Fatal(err)
+			}
+			return base, good
+		},
+		"base dir is a symlink": func(t *testing.T) (string, string) {
+			dir := t.TempDir()
+			base := filepath.Join(dir, "mise")
+			if err := os.Symlink(t.TempDir(), base); err != nil {
+				t.Fatal(err)
+			}
+			return base, good
+		},
+		"base dir writable by others": func(t *testing.T) (string, string) {
+			base := filepath.Join(t.TempDir(), "mise")
+			if err := os.Mkdir(base, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(base, 0o777); err != nil { // Mkdir is subject to the umask
+				t.Fatal(err)
+			}
+			return base, good
+		},
+		"parent dir writable by group": func(t *testing.T) (string, string) {
+			parent := filepath.Join(t.TempDir(), "railpack")
+			if err := os.Mkdir(parent, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(parent, 0o770); err != nil {
+				t.Fatal(err)
+			}
+			return filepath.Join(parent, "mise"), good
+		},
+		"parent dir is a symlink": func(t *testing.T) (string, string) {
+			dir := t.TempDir()
+			parent := filepath.Join(dir, "railpack")
+			if err := os.Symlink(t.TempDir(), parent); err != nil {
+				t.Fatal(err)
+			}
+			return filepath.Join(parent, "mise"), good
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			base, bin := setup(t)
+			err := linkRailpackMise(base, bin, "2026.12.12")
+			if err == nil || !strings.Contains(err.Error(), "RAILPACK_MISE_BIN") {
+				t.Fatalf("err = %v, want an error naming RAILPACK_MISE_BIN", err)
+			}
+		})
+	}
+}
+
+// A directory another user owns is refused even when its mode is private
+// (SEC-3). Changing the owner needs root, so this runs only as root.
+func TestLinkRailpackMiseRefusesForeignOwner(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root to chown")
+	}
+	base := filepath.Join(t.TempDir(), "mise")
+	if err := os.Mkdir(base, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(base, 65534, 65534); err != nil {
+		t.Fatal(err)
+	}
+	err := linkRailpackMise(base, fakeMise(t, "mise-2026.12.12"), "2026.12.12")
+	if err == nil || !strings.Contains(err.Error(), "owned by uid 65534") {
+		t.Fatalf("err = %v, want a refusal naming the owner", err)
+	}
+}
+
+// The owner and mode check itself, on a directory owned by someone else:
+// "/" is root's on every Unix, so a non-root run sees a foreign owner.
+func TestCheckPrivateDirForeignOwner(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root owns /")
+	}
+	if err := checkPrivateDir("/"); err == nil || !strings.Contains(err.Error(), "owned by uid 0") {
+		t.Fatalf("err = %v, want a refusal naming uid 0", err)
+	}
+}
+
+// dockerfileArg returns the default of `ARG <name>=<value>` in the worker
+// Dockerfile, failing when it is missing or declared twice with different values.
+func dockerfileArg(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile("Dockerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	re := regexp.MustCompile(`(?m)^\s*ARG\s+` + regexp.QuoteMeta(name) + `=(\S+)\s*$`)
+	ms := re.FindAllStringSubmatch(string(data), -1)
+	if len(ms) == 0 {
+		t.Fatalf("Dockerfile has no ARG %s=<default>", name)
+	}
+	for _, m := range ms[1:] {
+		if m[1] != ms[0][1] {
+			t.Fatalf("Dockerfile ARG %s has two defaults: %q and %q", name, ms[0][1], m[1])
+		}
+	}
+	return ms[0][1]
+}
+
+// prodWorkerService returns the worker service block of docker-compose.prod.yml
+// (from "  worker:" to the next top-level service).
+func prodWorkerService(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "docker-compose.prod.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?ms)^  worker:\n(.*?)(?:^  \S|\z)`).FindStringSubmatch(string(data))
+	if m == nil {
+		t.Fatal("docker-compose.prod.yml has no worker service")
+	}
+	return m[1]
+}
+
+// The image's hash pins (mise and Railpack, per arch) must be sha256 values.
+// The image's mise pin must equal build.RailpackMiseVersion (the link name
+// Railpack looks for), and the compose file must point at the baked binary;
+// a one-place bump would make Railpack download its own, unverified mise.
+func TestDockerfileMisePinMatchesBuild(t *testing.T) {
+	if got := dockerfileArg(t, "MISE_VERSION"); got != build.RailpackMiseVersion {
+		t.Errorf("Dockerfile ARG MISE_VERSION = %q, build.RailpackMiseVersion %q", got, build.RailpackMiseVersion)
+	}
+	if want := "RAILPACK_MISE_BIN: /opt/railpack/mise-" + build.RailpackMiseVersion + "\n"; !strings.Contains(prodWorkerService(t), want) {
+		t.Errorf("docker-compose.prod.yml worker env lacks %q", strings.TrimSpace(want))
+	}
+	for _, name := range []string{"MISE_SHA256_AMD64", "MISE_SHA256_ARM64", "RAILPACK_SHA256_AMD64", "RAILPACK_SHA256_ARM64"} {
+		if got := dockerfileArg(t, name); !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(got) {
+			t.Errorf("Dockerfile ARG %s = %q, want 64 lowercase hex digits", name, got)
+		}
+	}
+}
+
+// CTO-1 relies on the worker's /tmp being noexec. Docker's tmpfs defaults
+// include it today, but a rewrite to the long syntax or an option list
+// without it would drop it silently (SEC-4).
+func TestProdWorkerTmpIsNoexec(t *testing.T) {
+	m := regexp.MustCompile(`(?m)^\s+- /tmp:(\S+)\s*$`).FindStringSubmatch(prodWorkerService(t))
+	if m == nil {
+		t.Fatal("docker-compose.prod.yml worker has no `- /tmp:<options>` tmpfs entry")
+	}
+	opts := strings.Split(m[1], ",")
+	for _, want := range []string{"noexec", "nosuid", "nodev"} {
+		if !slices.Contains(opts, want) {
+			t.Errorf("worker /tmp options %q lack %s", m[1], want)
+		}
+	}
+	if slices.Contains(opts, "exec") {
+		t.Errorf("worker /tmp options %q contain exec", m[1])
+	}
+	if !slices.ContainsFunc(opts, func(o string) bool { return strings.HasPrefix(o, "size=") }) {
+		t.Errorf("worker /tmp options %q have no size limit", m[1])
+	}
+}
+
+// Outside development, a worker without the baked mise is on Railpack's
+// unverified download path: say so (STAFF-5).
+func TestLogRailpackMise(t *testing.T) {
+	cases := []struct {
+		name, appEnv, miseBin, want, notWant string
+	}{
+		{"production without mise", "production", "", "level=WARN msg=\"RAILPACK_MISE_BIN is empty", "linked"},
+		{"production with mise", "production", "/opt/railpack/mise-2026.12.12", "railpack mise linked", "WARN"},
+		{"development without mise", "development", "", "", "RAILPACK_MISE_BIN"},
+	}
+	for _, tc := range cases {
+		var buf bytes.Buffer
+		logRailpackMise(slog.New(slog.NewTextHandler(&buf, nil)), config.Config{AppEnv: tc.appEnv, RailpackMiseBin: tc.miseBin})
+		out := buf.String()
+		if tc.want != "" && !strings.Contains(out, tc.want) {
+			t.Errorf("%s: log %q lacks %q", tc.name, out, tc.want)
+		}
+		if strings.Contains(out, tc.notWant) {
+			t.Errorf("%s: log %q contains %q", tc.name, out, tc.notWant)
+		}
 	}
 }

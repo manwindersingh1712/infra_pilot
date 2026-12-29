@@ -78,6 +78,16 @@ func run(cfg config.Config, logger *slog.Logger) error {
 		return err
 	}
 	logger.Info("git found", "version", gitVersion)
+	if err := build.CheckRailpack(ctx, runtime.ExecRunner{}, cfg.RailpackBin, cfg.RailpackVersion); err != nil {
+		cancel()
+		return err
+	}
+	logger.Info("railpack found", "version", cfg.RailpackVersion, "frontend", cfg.RailpackFrontend())
+	if err := linkRailpackMise(railpackMiseDir, cfg.RailpackMiseBin, build.RailpackMiseVersion); err != nil {
+		cancel()
+		return err
+	}
+	logRailpackMise(logger, cfg)
 	logEncryptionKey(logger, cfg.EnvEncryptionKey)
 
 	limits, err := runtime.NewLimits(cfg.ContainerMemory, cfg.ContainerCPUs, cfg.ContainerPids)

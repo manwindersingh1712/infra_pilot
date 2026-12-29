@@ -2,6 +2,9 @@ package build
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -17,6 +20,7 @@ import (
 
 	"infrapilot/internal/gitsrc"
 	"infrapilot/internal/runtime"
+	"infrapilot/internal/store"
 )
 
 type Spec struct {
@@ -26,6 +30,35 @@ type Spec struct {
 	ImageTag    string // <registry>/<serviceId>:<commitSha>
 	WorkDir     string // <BUILD_WORKDIR>/<deploymentId>, removed afterwards
 	ServiceType string
+
+	// ServiceID is the Railpack cache key and, with DeploymentID, goes on
+	// Detect's log lines (STAFF-13).
+	ServiceID    string
+	DeploymentID string
+	// Settings are the service's settings as stored; Detect normalizes,
+	// merges the repo config file over them and validates the result.
+	Settings store.ServiceSettings
+	// BuildEnv are the decrypted service variables. Until Task 6 they only
+	// feed Detect's scrubber; they never reach an argv or a log line.
+	BuildEnv map[string]string
+}
+
+// BuildResult is what a build found. Detect is the zero value for a legacy
+// build (nodejs, nextjs, react), which never runs Detect.
+type BuildResult struct {
+	Detect DetectResult
+}
+
+// UsesDetect reports whether a build of serviceType goes through Detect
+// (Dockerfile or Railpack). The legacy JS types keep the generated
+// Dockerfile until Task 13 converts them; docker is app with builder
+// dockerfile.
+func UsesDetect(serviceType string) bool {
+	switch serviceType {
+	case store.TypeNodejs, store.TypeNextjs, store.TypeReact:
+		return false
+	}
+	return true
 }
 
 // Builder builds images in an isolated buildx builder (BuildKit in its own
@@ -49,6 +82,14 @@ type Builder struct {
 	// RailpackBin is the railpack CLI (RAILPACK_BIN); Detect runs
 	// `<RailpackBin> prepare`.
 	RailpackBin string
+	// RailpackFrontend is the BuildKit frontend image for Railpack plans
+	// (config.RailpackFrontend(): the same pin as the CLI). BuildKit pulls
+	// it inside the isolated builder.
+	RailpackFrontend string
+	// CacheKeySecret is the 32-byte key of the Railpack cache-key HMAC
+	// (secrets.DeriveKey(ENV_ENCRYPTION_KEY, "build-cache-key"); CTO ruling
+	// 2026-12-30, SEC-1). Never logged.
+	CacheKeySecret []byte
 	// PrepareTimeout bounds `railpack prepare`
 	// (RAILPACK_PREPARE_TIMEOUT_SECONDS); zero means DefaultPrepareTimeout.
 	// It comes out of the BuildImage activity budget.
@@ -109,7 +150,8 @@ var ErrSymlinkEscape = fmt.Errorf("%w: symlink points outside the repository", g
 //     repo root, or that does not resolve inside the repo through os.Root
 //     (ErrSymlinkEscape, CTO-7 plus SEC-1: a link whose path climbs through
 //     another link, such as s -> . and x -> s/s/../../y, is lexically
-//     inside but really outside). A dangling link inside the repo is fine.
+//     inside but really outside). A dangling link inside the repo is fine,
+//     unless its target has a ".." element (SEC-R2-1).
 func checkRepoTree(repo string, limit int64) error {
 	root, err := os.OpenRoot(repo)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -140,7 +182,17 @@ func checkRepoTree(repo string, limit int64) error {
 			// ("path escapes from parent"), and a loop (ELOOP). A dangling
 			// link that stays inside is allowed: nothing can be read through
 			// it, and nothing writes to the clone after this walk.
-			if _, err := root.Stat(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			_, err = root.Stat(p)
+			switch {
+			case err == nil:
+				return nil
+			case !errors.Is(err, fs.ErrNotExist):
+				return ErrSymlinkEscape
+			case hasDotDot(target):
+				// SEC-R2-1: a dangling link through a missing directory
+				// (x -> missing/../..) is inside only while that directory
+				// is missing; one created later (a build step, another link)
+				// would turn it into an escape. Refuse it outright.
 				return ErrSymlinkEscape
 			}
 			return nil
@@ -176,6 +228,17 @@ func escapesRepo(link, target string) bool {
 	}
 	p := path.Clean(path.Join(path.Dir(link), strings.ReplaceAll(target, `\`, "/")))
 	return p == ".." || strings.HasPrefix(p, "../")
+}
+
+// hasDotDot reports whether a link target has a ".." element ("/" or "\"
+// separated); "..foo" is not one.
+func hasDotDot(target string) bool {
+	for _, e := range strings.FieldsFunc(target, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if e == ".." {
+			return true
+		}
+	}
+	return false
 }
 
 // ErrBuildTimeout means the build step ran past BuildTimeout. Retrying a hung
@@ -314,63 +377,153 @@ func (b Builder) checkoutRef(ctx context.Context, repo string, s Spec) error {
 	return nil
 }
 
-// BuildAndPush clones the repo, writes a Dockerfile if the type needs one and
-// the repo has none, builds in the isolated builder and pushes the image.
-func (b Builder) BuildAndPush(ctx context.Context, s Spec) error {
+// BuildAndPush clones the repo and builds it in the isolated builder, then
+// pushes the image. Legacy JS types get a generated Dockerfile when the repo
+// has none; every other type goes through Detect, which picks the repo's
+// Dockerfile or Railpack (root directory applied) and also runs the size cap
+// and the symlink guard. Nothing writes into the clone after that walk.
+func (b Builder) BuildAndPush(ctx context.Context, s Spec) (BuildResult, error) {
 	if err := gitsrc.Validate(s.RepoURL, s.Branch, s.CommitSha); err != nil {
-		return err
+		return BuildResult{}, err
 	}
 	if err := gitsrc.ValidImageTag(s.ImageTag, s.CommitSha); err != nil {
-		return err
+		return BuildResult{}, err
 	}
 	if err := os.RemoveAll(s.WorkDir); err != nil {
-		return err
+		return BuildResult{}, err
 	}
 	if err := os.MkdirAll(s.WorkDir, 0o750); err != nil {
-		return err
+		return BuildResult{}, err
 	}
 	defer func() { _ = os.RemoveAll(s.WorkDir) }()
 	repo := filepath.Join(s.WorkDir, "repo")
 
 	b.Log.Info("cloning", "repo", gitsrc.RedactURL(s.RepoURL), "branch", s.Branch)
 	if _, err := b.git(ctx, "", "git clone", s.RepoURL, "clone", "--depth", "1", "--single-branch", "--no-tags", "--branch", s.Branch, "--", s.RepoURL, repo); err != nil {
-		return err
+		return BuildResult{}, err
 	}
 	if err := b.checkoutRef(ctx, repo, s); err != nil {
-		return err
-	}
-	// FS-2: bound the bytes a tenant repo can put on the build volume (the
-	// work dir is removed on return); CTO-7: refuse symlinks out of it.
-	if err := checkRepoTree(repo, b.maxRepoBytes()); err != nil {
-		return err
+		return BuildResult{}, err
 	}
 
-	if content := GenerateDockerfile(s.ServiceType, repo); content != "" {
-		if err := b.writeDockerfile(repo, content, s.ServiceType); err != nil {
-			return err
+	var res BuildResult
+	var dir string // the build's working dir
+	var args []string
+	if UsesDetect(s.ServiceType) {
+		det, err := b.Detect(ctx, b.detectInput(s, repo))
+		if err != nil {
+			return BuildResult{}, err
 		}
+		res.Detect = det
+		if args, err = b.buildArgs(s, det); err != nil {
+			return BuildResult{}, err
+		}
+	} else {
+		// FS-2: bound the bytes a tenant repo can put on the build volume
+		// (the work dir is removed on return); CTO-7: refuse symlinks out of
+		// it. The Detect branch gets the same walk inside Detect (STAFF-7).
+		if err := checkRepoTree(repo, b.maxRepoBytes()); err != nil {
+			return BuildResult{}, err
+		}
+		if content := GenerateDockerfile(s.ServiceType, repo); content != "" {
+			if err := b.writeDockerfile(repo, content, s.ServiceType); err != nil {
+				return BuildResult{}, err
+			}
+		}
+		dir = repo
+		args = append(b.buildPrefix(), "--load", "-t", s.ImageTag, ".")
 	}
 
 	if err := b.EnsureBuilder(ctx); err != nil {
-		return b.fail(ctx, "docker buildx create", err, s.RepoURL)
+		return BuildResult{}, b.fail(ctx, "docker buildx create", err, s.RepoURL)
 	}
-	b.Log.Info("building image", "image", s.ImageTag)
+	b.Log.Info("building image", "image", s.ImageTag, "builder", res.Detect.Builder)
 	bctx, bcancel := context.WithTimeout(ctx, b.buildTimeout())
 	defer bcancel()
-	if _, err := b.R.Run(bctx, repo, "docker", "buildx", "build", "--builder", b.Name, "--load", "-t", s.ImageTag, "."); err != nil {
+	if _, err := b.R.Run(bctx, dir, "docker", args...); err != nil {
 		if ctx.Err() == nil && bctx.Err() != nil {
-			return fmt.Errorf("docker buildx build: %w after %s", ErrBuildTimeout, b.buildTimeout())
+			return BuildResult{}, fmt.Errorf("docker buildx build: %w after %s", ErrBuildTimeout, b.buildTimeout())
 		}
-		return b.fail(ctx, "docker buildx build", err, s.RepoURL)
+		return BuildResult{}, b.fail(ctx, "docker buildx build", err, s.RepoURL)
 	}
 	b.Log.Info("pushing image", "image", s.ImageTag)
 	pctx, cancel := context.WithTimeout(ctx, pushTimeout)
 	defer cancel()
 	if _, err := b.R.Run(pctx, "", "docker", "push", s.ImageTag); err != nil {
 		if ctx.Err() == nil && pctx.Err() != nil {
-			return fmt.Errorf("docker push: timed out after %s", pushTimeout)
+			return BuildResult{}, fmt.Errorf("docker push: timed out after %s", pushTimeout)
 		}
-		return b.fail(ctx, "docker push", err, s.RepoURL)
+		return BuildResult{}, b.fail(ctx, "docker push", err, s.RepoURL)
 	}
-	return nil
+	return res, nil
+}
+
+// detectInput is Detect's input for a build: Railpack's files go to
+// <WorkDir>/detect, next to the clone and outside it. A docker service is an
+// app whose dashboard builder is dockerfile (the repo config file still wins).
+func (b Builder) detectInput(s Spec, repo string) DetectInput {
+	dash := s.Settings
+	if s.ServiceType == store.TypeDocker {
+		v := BuilderDockerfile
+		dash.Builder = &v
+	}
+	return DetectInput{
+		RepoDir: repo, WorkDir: filepath.Join(s.WorkDir, "detect"), Dashboard: dash,
+		BuildEnv: s.BuildEnv, RepoURL: s.RepoURL, ServiceID: s.ServiceID, DeploymentID: s.DeploymentID,
+	}
+}
+
+// noAttestations keeps BuildKit from attaching provenance or SBOM
+// attestations, which would carry the build args (the cache-key; Task 6's
+// secrets-hash) to the registry (CTO ruling 2026-12-30).
+var noAttestations = []string{"--provenance=false", "--sbom=false"}
+
+func (b Builder) buildPrefix() []string {
+	return append([]string{"buildx", "build", "--builder", b.Name}, noAttestations...)
+}
+
+// CacheKey is the Railpack cache-key of a service: the first 32 hex
+// characters (128 bits) of HMAC-SHA256(secret, serviceID). Railpack prefixes
+// every cache mount ID with it, and BuildKit keys a cache mount by its ID
+// alone, so the key must not be computable by another tenant: the service ID
+// is public (it is the hostname), the secret is not (SEC-1).
+func CacheKey(secret []byte, serviceID string) string {
+	m := hmac.New(sha256.New, secret)
+	m.Write([]byte(serviceID))
+	return hex.EncodeToString(m.Sum(nil))[:32]
+}
+
+// buildArgs is the docker argv for a Detect result. Every path is absolute,
+// so a Dockerfile path can never read as an option (Task 2 Security note):
+//
+//	dockerfile: buildx build --builder <b> --provenance=false --sbom=false
+//	            -f <ContextDir>/<Dockerfile> --load -t <image> <ContextDir>
+//	railpack:   buildx build --builder <b> --provenance=false --sbom=false
+//	            --build-arg BUILDKIT_SYNTAX=<frontend tag@digest> -f <PlanPath>
+//	            --build-arg cache-key=<CacheKey(secret, serviceId)> --load -t <image> <ContextDir>
+//
+// The Railpack path fails closed (ErrWorkerMisconfigured, before buildx) with
+// no frontend, a secret that is not 32 bytes, or no service ID: an empty ID
+// would give every such build the same cache prefix.
+func (b Builder) buildArgs(s Spec, d DetectResult) ([]string, error) {
+	args := b.buildPrefix()
+	switch d.Builder {
+	case BuilderDockerfile:
+		// The Dockerfile frontend ignores cache-key: none is passed.
+		args = append(args, "-f", filepath.Join(d.ContextDir, filepath.FromSlash(d.Dockerfile)))
+	case BuilderRailpack:
+		switch {
+		case b.RailpackFrontend == "":
+			return nil, fmt.Errorf("railpack frontend is not set: %w", ErrWorkerMisconfigured)
+		case len(b.CacheKeySecret) != 32:
+			return nil, fmt.Errorf("railpack cache-key secret is not set: %w", ErrWorkerMisconfigured)
+		case s.ServiceID == "":
+			return nil, fmt.Errorf("railpack cache-key needs the service ID: %w", ErrWorkerMisconfigured)
+		}
+		args = append(args, "--build-arg", "BUILDKIT_SYNTAX="+b.RailpackFrontend, "-f", d.PlanPath,
+			"--build-arg", "cache-key="+CacheKey(b.CacheKeySecret, s.ServiceID))
+	default:
+		return nil, fmt.Errorf("detect: unknown builder %q", d.Builder)
+	}
+	return append(args, "--load", "-t", s.ImageTag, d.ContextDir), nil
 }

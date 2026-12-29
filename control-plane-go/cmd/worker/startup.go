@@ -200,6 +200,25 @@ func registerWorkflowsAndActivities(r registry, acts *workflows.Activities) {
 	r.RegisterActivity(acts)
 }
 
+// cacheKeyLabel is the DeriveKey label of the Railpack cache-key HMAC key
+// (CTO ruling 2026-12-30, SEC-1).
+const cacheKeyLabel = "build-cache-key"
+
+// newImageBuilder wires build.Builder from the config (STAFF-4: a field
+// dropped here would only fail at the first Railpack build). It derives the
+// cache-key secret from ENV_ENCRYPTION_KEY; the key and the derived secret
+// are never logged.
+func newImageBuilder(cfg config.Config, r runtime.Runner, logger *slog.Logger) (build.Builder, error) {
+	secret, err := secrets.DeriveKey(cfg.EnvEncryptionKey, cacheKeyLabel)
+	if err != nil {
+		return build.Builder{}, fmt.Errorf("build cache key: %w", err)
+	}
+	return build.Builder{R: r, Name: cfg.BuilderName, Memory: cfg.BuilderMemory, CPUs: cfg.BuilderCPUs,
+		BuildTimeout: cfg.BuildTimeout, MaxRepoBytes: cfg.MaxRepoBytes, Log: logger,
+		RailpackBin: cfg.RailpackBin, RailpackFrontend: cfg.RailpackFrontend(), PrepareTimeout: cfg.RailpackPrepareTimeout,
+		WorkRoot: cfg.BuildWorkdir, CacheKeySecret: secret}, nil
+}
+
 // activityDeps are the collaborators of workflows.Activities.
 type activityDeps struct {
 	Store   *store.Store

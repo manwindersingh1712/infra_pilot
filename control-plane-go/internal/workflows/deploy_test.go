@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/workflow"
 
 	"infrapilot/internal/store"
 )
@@ -78,9 +79,9 @@ func mockAll(env *testsuite.TestWorkflowEnvironment, tr *trace, job store.Job) {
 		tr.rec("claim:deploying", id)
 		return true, nil
 	}).Maybe()
-	env.OnActivity(a.BuildImage, mock.Anything, mock.Anything).Return(func(_ context.Context, in BuildInput) (string, error) {
+	env.OnActivity(a.BuildImage, mock.Anything, mock.Anything).Return(func(_ context.Context, in BuildInput) (BuildOutput, error) {
 		tr.rec("build", in)
-		return "reg/s1:main", nil
+		return BuildOutput{Image: "reg/s1:main", Providers: []string{}, Settings: job.Settings}, nil
 	}).Maybe()
 	env.OnActivity(a.MarkBuilt, mock.Anything, mock.Anything).Return(func(_ context.Context, in MarkBuiltInput) error {
 		tr.rec("built", in)
@@ -167,6 +168,106 @@ func TestDeployBuiltService(t *testing.T) {
 		if strings.HasPrefix(in, "run ") && !strings.Contains(in, `"Image":"reg/s1:main"`) {
 			t.Fatalf("run input lacks the built image: %s", in)
 		}
+	}
+}
+
+// Task 5 (decisions 2026-12-29): the build's builder and info reach
+// MarkBuilt, and its providers and effective settings (a railway.json
+// healthcheckPath over an empty dashboard) replace the job's before the
+// deploy phase.
+func TestDeployCarriesBuildOutputToTheDeployPhase(t *testing.T) {
+	env, tr := newWorkflowEnv(), &trace{}
+	var a *Activities
+	info := json.RawMessage(`{"builder":"railpack","providers":["node"]}`)
+	env.OnActivity(a.BuildImage, mock.Anything, mock.Anything).Return(func(_ context.Context, in BuildInput) (BuildOutput, error) {
+		tr.rec("build", in)
+		return BuildOutput{Image: "reg/s1:main", Builder: "railpack", Info: info, Providers: []string{"node"},
+			Settings: store.ServiceSettings{HealthcheckPath: strp("/health"), RestartPolicy: "on_failure"}}, nil
+	}).Once()
+	var built MarkBuiltInput
+	env.OnActivity(a.MarkBuilt, mock.Anything, mock.Anything).Return(func(_ context.Context, in MarkBuiltInput) error {
+		tr.rec("built", in)
+		built = in
+		return nil
+	}).Once()
+	var ran store.Job
+	env.OnActivity(a.RunContainer, mock.Anything, mock.Anything).Return(func(_ context.Context, in RunInput) (RunResult, error) {
+		tr.rec("run", in)
+		ran = in.Job
+		return RunResult{ContainerID: "c1", ContainerName: "cp-d1", ContainerPort: 3000}, nil
+	}).Once()
+	job := appJob()
+	job.ServiceType = store.TypeApp
+	job.Providers = []string{}
+	mockAll(env, tr, job)
+	env.ExecuteWorkflow(DeployWorkflow, "d1")
+
+	if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+		t.Fatalf("err = %v", env.GetWorkflowError())
+	}
+	if built.Builder != "railpack" || string(built.Info) != string(info) || built.Image != "reg/s1:main" {
+		t.Fatalf("MarkBuilt input %+v", built)
+	}
+	if ran.Image == nil || *ran.Image != "reg/s1:main" || !slices.Equal(ran.Providers, []string{"node"}) ||
+		ran.Settings.HealthcheckPath == nil || *ran.Settings.HealthcheckPath != "/health" {
+		t.Fatalf("RunContainer job %+v", ran)
+	}
+}
+
+// A run from before Task 5 (no "build-info" marker) keeps the old path: only
+// the image is used, MarkBuilt gets no builder or info, the loaded providers
+// and settings stay. Its BuildImage may run on an upgraded worker and return
+// a BuildOutput; the image is still read from it.
+func TestDeployDefaultVersionKeepsTheOldBuildPath(t *testing.T) {
+	env, tr := newWorkflowEnv(), &trace{}
+	var a *Activities
+	env.OnGetVersion("build-info", workflow.DefaultVersion, buildInfoVersion).Return(workflow.DefaultVersion)
+	env.OnActivity(a.BuildImage, mock.Anything, mock.Anything).Return(func(_ context.Context, in BuildInput) (BuildOutput, error) {
+		tr.rec("build", in)
+		return BuildOutput{Image: "reg/s1:main", Builder: "railpack", Providers: []string{"node"},
+			Settings: store.ServiceSettings{HealthcheckPath: strp("/health")}}, nil
+	}).Once()
+	var built MarkBuiltInput
+	env.OnActivity(a.MarkBuilt, mock.Anything, mock.Anything).Return(func(_ context.Context, in MarkBuiltInput) error {
+		tr.rec("built", in)
+		built = in
+		return nil
+	}).Once()
+	var ran store.Job
+	env.OnActivity(a.RunContainer, mock.Anything, mock.Anything).Return(func(_ context.Context, in RunInput) (RunResult, error) {
+		tr.rec("run", in)
+		ran = in.Job
+		return RunResult{ContainerID: "c1", ContainerName: "cp-d1", ContainerPort: 3000}, nil
+	}).Once()
+	job := appJob()
+	job.Providers = []string{}
+	mockAll(env, tr, job)
+	env.ExecuteWorkflow(DeployWorkflow, "d1")
+
+	if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+		t.Fatalf("err = %v", env.GetWorkflowError())
+	}
+	if built.DeploymentID != "d1" || built.Image != "reg/s1:main" || built.Builder != "" || built.Info != nil {
+		t.Fatalf("MarkBuilt input %+v", built)
+	}
+	if ran.Image == nil || *ran.Image != "reg/s1:main" || len(ran.Providers) != 0 || ran.Settings.HealthcheckPath != nil {
+		t.Fatalf("RunContainer job %+v", ran)
+	}
+}
+
+func TestLegacyBuildResultDecodes(t *testing.T) {
+	for raw, want := range map[string]string{
+		`"reg/s1:main"`:                       "reg/s1:main",
+		`{"Image":"reg/s1:abc","Builder":""}`: "reg/s1:abc",
+	} {
+		var r legacyBuildResult
+		if err := json.Unmarshal([]byte(raw), &r); err != nil || r.Image != want {
+			t.Fatalf("%s: %+v (%v)", raw, r, err)
+		}
+	}
+	var r legacyBuildResult
+	if err := json.Unmarshal([]byte(`42`), &r); err == nil {
+		t.Fatal("a number is not a build result")
 	}
 }
 
@@ -612,7 +713,7 @@ func TestDeployMissingRepoIsNotRetried(t *testing.T) {
 	env, tr := newWorkflowEnv(), &trace{}
 	var a *Activities
 	env.OnActivity(a.BuildImage, mock.Anything, mock.Anything).
-		Return("", nonRetryable("repoUrl_required_for_build", "MissingRepo")).Once()
+		Return(BuildOutput{}, nonRetryable("repoUrl_required_for_build", "MissingRepo")).Once()
 	mockAll(env, tr, appJob())
 	env.ExecuteWorkflow(DeployWorkflow, "d1")
 

@@ -432,7 +432,7 @@ func TestRailpackDefaults(t *testing.T) {
 	}{
 		{"RailpackBin", c.RailpackBin, "railpack"},
 		{"RailpackVersion", c.RailpackVersion, "0.46.2"},
-		{"RailpackFrontend", c.RailpackFrontend(), "ghcr.io/railwayapp/railpack-frontend:v0.46.2"},
+		{"RailpackFrontend", c.RailpackFrontend(), "ghcr.io/railwayapp/railpack-frontend:v0.46.2@sha256:89ecf01c32063c9b554e775e6dd47e35bc27f8645edb00350d6ed1caf0585a0a"},
 		{"RailpackPrepareTimeout", c.RailpackPrepareTimeout, 120 * time.Second},
 		{"RailpackMiseBin", c.RailpackMiseBin, ""},
 		{"RailpackGitHubToken", c.RailpackGitHubToken, ""},
@@ -444,19 +444,34 @@ func TestRailpackDefaults(t *testing.T) {
 	}
 }
 
+// SEC-2 (CTO ruling 2026-12-30): the frontend runs inside every build, so it
+// is pinned by digest, and only the version that has a pinned digest is
+// accepted.
+func TestRailpackFrontendDigest(t *testing.T) {
+	if !regexp.MustCompile(`^sha256:[0-9a-f]{64}$`).MatchString(railpackFrontendDigest) {
+		t.Fatalf("digest %q", railpackFrontendDigest)
+	}
+	_, err := Load(env(map[string]string{"DATABASE_URL": "x", "RAILPACK_VERSION": "0.46.3"}))
+	want := `RAILPACK_VERSION "0.46.3" has no pinned frontend digest; bump defaultRailpackVersion and railpackFrontendDigest together`
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 func TestRailpackOverrides(t *testing.T) {
 	c := mustLoad(t, map[string]string{
-		"DATABASE_URL": "postgres://x", "RAILPACK_BIN": " /opt/bin/railpack ", "RAILPACK_VERSION": " 0.47.0 ",
+		"DATABASE_URL": "postgres://x", "RAILPACK_BIN": " /opt/bin/railpack ", "RAILPACK_VERSION": " 0.46.2 ",
 		"RAILPACK_PREPARE_TIMEOUT_SECONDS": "600", "RAILPACK_MISE_BIN": "/opt/railpack/mise-2026.12.12",
 		"RAILPACK_GITHUB_TOKEN": " ghp_token ",
+		"BUILD_TIMEOUT":         "17m", // 10 + 17 = 27 min: the largest sum allowed (STAFF-6)
 	})
 	checks := []struct {
 		name      string
 		got, want any
 	}{
 		{"RailpackBin", c.RailpackBin, "/opt/bin/railpack"},
-		{"RailpackVersion", c.RailpackVersion, "0.47.0"},
-		{"RailpackFrontend", c.RailpackFrontend(), "ghcr.io/railwayapp/railpack-frontend:v0.47.0"},
+		{"RailpackVersion", c.RailpackVersion, "0.46.2"},
+		{"RailpackFrontend", c.RailpackFrontend(), "ghcr.io/railwayapp/railpack-frontend:v0.46.2@sha256:89ecf01c32063c9b554e775e6dd47e35bc27f8645edb00350d6ed1caf0585a0a"},
 		{"RailpackPrepareTimeout", c.RailpackPrepareTimeout, 600 * time.Second},
 		{"RailpackMiseBin", c.RailpackMiseBin, "/opt/railpack/mise-2026.12.12"},
 		{"RailpackGitHubToken", c.RailpackGitHubToken, "ghp_token"},
@@ -482,6 +497,10 @@ func TestRailpackErrors(t *testing.T) {
 		"RAILPACK_PREPARE_TIMEOUT_SECONDS must be an integer from 1 to 600, got \"0\"":   {"RAILPACK_PREPARE_TIMEOUT_SECONDS": "0"},
 		"RAILPACK_PREPARE_TIMEOUT_SECONDS must be an integer from 1 to 600, got \"601\"": {"RAILPACK_PREPARE_TIMEOUT_SECONDS": "601"},
 		"RAILPACK_PREPARE_TIMEOUT_SECONDS must be an integer from 1 to 600, got \"2m\"":  {"RAILPACK_PREPARE_TIMEOUT_SECONDS": "2m"},
+		// STAFF-6: prepare and buildx share the 30 min BuildImage activity.
+		"RAILPACK_PREPARE_TIMEOUT_SECONDS (10m0s) + BUILD_TIMEOUT (20m0s) must be at most 27m0s": {"RAILPACK_PREPARE_TIMEOUT_SECONDS": "600"},
+		"RAILPACK_PREPARE_TIMEOUT_SECONDS (2m1s) + BUILD_TIMEOUT (25m0s) must be at most 27m0s": {
+			"RAILPACK_PREPARE_TIMEOUT_SECONDS": "121", "BUILD_TIMEOUT": "25m"},
 	}
 	for want, m := range cases {
 		m["DATABASE_URL"] = "x"

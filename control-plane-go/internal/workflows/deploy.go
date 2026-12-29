@@ -1,6 +1,7 @@
 package workflows
 
 import (
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -175,15 +176,10 @@ func deploy(ctx workflow.Context, job store.Job) (stage, error) {
 		if won, err := claim(store.StatusQueued, store.StatusBuilding); err != nil || !won {
 			return st, err
 		}
-		var image string
-		build := BuildInput{DeploymentID: job.DeploymentID}
-		if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, buildOptions()), a.BuildImage, build).Get(ctx, &image); err != nil {
+		var err error
+		if job, err = buildStep(ctx, job); err != nil {
 			return st, err
 		}
-		if err := workflow.ExecuteActivity(short, a.MarkBuilt, MarkBuiltInput{DeploymentID: job.DeploymentID, Image: image}).Get(ctx, nil); err != nil {
-			return st, err
-		}
-		job.Image = &image
 	}
 	var deployWon bool
 	claimCtx := workflow.WithActivityOptions(ctx, claimDeployOptions())
@@ -263,4 +259,74 @@ func deploy(ctx workflow.Context, job store.Job) (stage, error) {
 		return st, fmt.Errorf("post-deploy %s: %w", "logs", err)
 	}
 	return st, nil
+}
+
+// buildInfoVersion is the "build-info" change (Plan 4 Task 5): BuildImage
+// returns a BuildOutput instead of the image string, MarkBuilt stores the
+// builder and the build info, and the build's providers and effective
+// settings replace the job's (they are known only after Detect).
+const buildInfoVersion workflow.Version = 1
+
+// buildStep runs BuildImage and MarkBuilt and returns the job with its image
+// (and, from buildInfoVersion on, its providers and effective settings) set.
+func buildStep(ctx workflow.Context, job store.Job) (store.Job, error) {
+	var a *Activities
+	short := workflow.WithActivityOptions(ctx, shortOptions())
+	buildCtx := workflow.WithActivityOptions(ctx, buildOptions())
+	in := BuildInput{DeploymentID: job.DeploymentID}
+
+	if workflow.GetVersion(ctx, "build-info", workflow.DefaultVersion, buildInfoVersion) == workflow.DefaultVersion {
+		// A history from before Task 5. Its BuildImage result is the image
+		// string, unless the activity ran on an upgraded worker (an old run
+		// whose build was retried after the upgrade): then it is a
+		// BuildOutput, and only its image is used, as before.
+		var res legacyBuildResult
+		if err := workflow.ExecuteActivity(buildCtx, a.BuildImage, in).Get(ctx, &res); err != nil {
+			return job, err
+		}
+		image := res.Image
+		if image == "" {
+			return job, temporal.NewNonRetryableApplicationError("build result has no image", "BadBuildResult", nil)
+		}
+		if err := workflow.ExecuteActivity(short, a.MarkBuilt, MarkBuiltInput{DeploymentID: job.DeploymentID, Image: image}).Get(ctx, nil); err != nil {
+			return job, err
+		}
+		job.Image = &image
+		return job, nil
+	}
+
+	var out BuildOutput
+	if err := workflow.ExecuteActivity(buildCtx, a.BuildImage, in).Get(ctx, &out); err != nil {
+		return job, err
+	}
+	built := MarkBuiltInput{DeploymentID: job.DeploymentID, Image: out.Image, Builder: out.Builder, Info: out.Info}
+	if err := workflow.ExecuteActivity(short, a.MarkBuilt, built).Get(ctx, nil); err != nil {
+		return job, err
+	}
+	job.Image = &out.Image
+	job.Providers = out.Providers
+	if job.Providers == nil {
+		job.Providers = []string{}
+	}
+	job.Settings = out.Settings
+	return job, nil
+}
+
+// legacyBuildResult is a pre-Task 5 BuildImage result: a JSON string, or a
+// BuildOutput object when the activity ran on an upgraded worker. The data
+// converter calls UnmarshalJSON; workflow code only reads Image.
+type legacyBuildResult struct{ Image string }
+
+func (r *legacyBuildResult) UnmarshalJSON(b []byte) error {
+	var image string
+	if err := json.Unmarshal(b, &image); err == nil {
+		r.Image = image
+		return nil
+	}
+	var out BuildOutput
+	if err := json.Unmarshal(b, &out); err != nil {
+		return err
+	}
+	r.Image = out.Image
+	return nil
 }

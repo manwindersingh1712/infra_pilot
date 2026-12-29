@@ -4,6 +4,7 @@ package secrets
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -91,4 +92,19 @@ func RandomPassword() (string, error) {
 func Fingerprint(key []byte) string {
 	sum := sha256.Sum256(key)
 	return hex.EncodeToString(sum[:])[:12]
+}
+
+// DeriveKey derives a 32-byte subkey of the 32-byte master key
+// (ENV_ENCRYPTION_KEY) for one purpose: HKDF-SHA256, empty salt, info =
+// label. Labels in use: "build-cache-key" (Railpack cache-key HMAC, Plan 4
+// Task 5) and "build-secrets-hash" (Task 6). Rotating the master key changes
+// every derived key.
+func DeriveKey(master []byte, label string) ([]byte, error) {
+	if len(master) != 32 {
+		return nil, fmt.Errorf("derive key: master key must be 32 bytes, got %d", len(master))
+	}
+	if label == "" {
+		return nil, errors.New("derive key: empty label")
+	}
+	return hkdf.Key(sha256.New, master, nil, label, 32)
 }

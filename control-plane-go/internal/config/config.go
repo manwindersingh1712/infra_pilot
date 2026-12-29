@@ -90,6 +90,14 @@ const maxHealthTimeoutSeconds = 600 // below the 11 minute WaitHealthy activity 
 const (
 	minBuildTimeout = time.Minute
 	maxBuildTimeout = 25 * time.Minute
+	// maxPrepareAndBuild caps RAILPACK_PREPARE_TIMEOUT_SECONDS + BUILD_TIMEOUT,
+	// the two configurable steps of the one BuildImage activity (Plan 4 Task 4
+	// review STAFF-6), so they alone cannot use up its 30 minute
+	// StartToClose. It bounds those two only: the git steps (5 min each) and
+	// the push (10 min) run in the same activity, so a run where every step
+	// nears its own limit can still hit the StartToClose, which is then a
+	// retryable timeout under the 45 minute ScheduleToClose (Task 5 STAFF-3).
+	maxPrepareAndBuild = 27 * time.Minute
 )
 
 // MAX_REPO_BYTES bounds (FS-2): at least 1 MiB, at most 1 TiB.
@@ -106,6 +114,13 @@ const (
 	defaultRailpackPrepareSeconds = 120
 	maxRailpackPrepareSeconds     = 600
 	railpackFrontendImage         = "ghcr.io/railwayapp/railpack-frontend"
+	// railpackFrontendDigest pins the frontend image of defaultRailpackVersion
+	// (the index digest of ghcr.io/railwayapp/railpack-frontend:v0.46.2, from
+	// `docker buildx imagetools inspect`; record in review/plan4/task-5.md).
+	// The frontend runs inside every build and can mount any cache it knows
+	// the ID of, so a re-tagged image must not be picked up (SEC-2, CTO
+	// ruling 2026-12-30). Bump it together with defaultRailpackVersion.
+	railpackFrontendDigest = "sha256:89ecf01c32063c9b554e775e6dd47e35bc27f8645edb00350d6ed1caf0585a0a"
 )
 
 var railpackVersionRE = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
@@ -272,8 +287,14 @@ func Load(getenv func(string) string) (Config, error) {
 		ServiceBaseDomain: str("SERVICE_BASE_DOMAIN", "localhost"),
 	}
 
+	if c.RailpackPrepareTimeout+c.BuildTimeout > maxPrepareAndBuild {
+		invalid = append(invalid, fmt.Sprintf("RAILPACK_PREPARE_TIMEOUT_SECONDS (%s) + BUILD_TIMEOUT (%s) must be at most %s: both share the 30 minute build activity with the git steps and the push",
+			c.RailpackPrepareTimeout, c.BuildTimeout, maxPrepareAndBuild))
+	}
 	if !railpackVersionRE.MatchString(c.RailpackVersion) {
 		invalid = append(invalid, fmt.Sprintf("RAILPACK_VERSION must be a version like 0.46.2, got %q", c.RailpackVersion))
+	} else if c.RailpackVersion != defaultRailpackVersion {
+		invalid = append(invalid, fmt.Sprintf("RAILPACK_VERSION %q has no pinned frontend digest; bump defaultRailpackVersion and railpackFrontendDigest together", c.RailpackVersion))
 	}
 	if c.PortRangeStart > c.PortRangeEnd {
 		invalid = append(invalid, fmt.Sprintf("DATA_PLANE_PORT_RANGE_START (%d) must not be greater than DATA_PLANE_PORT_RANGE_END (%d)", c.PortRangeStart, c.PortRangeEnd))
@@ -314,9 +335,12 @@ func Load(getenv func(string) string) (Config, error) {
 
 func (c Config) IsDevelopment() bool { return c.AppEnv == "development" }
 
-// RailpackFrontend is the BuildKit frontend image for RailpackVersion: the
-// CLI and the frontend are always the same release.
-func (c Config) RailpackFrontend() string { return railpackFrontendImage + ":v" + c.RailpackVersion }
+// RailpackFrontend is the BuildKit frontend image for RailpackVersion, by tag
+// and digest (SEC-2): the CLI and the frontend are always the same release,
+// and Load accepts only the version whose digest is pinned.
+func (c Config) RailpackFrontend() string {
+	return railpackFrontendImage + ":v" + c.RailpackVersion + "@" + railpackFrontendDigest
+}
 
 // RequireWorker checks the settings only the worker needs.
 func (c Config) RequireWorker() error {

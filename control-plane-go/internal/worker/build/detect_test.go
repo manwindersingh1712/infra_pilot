@@ -328,6 +328,11 @@ func TestDetectInvalidRootDirectory(t *testing.T) {
 			if !errors.Is(err, ErrInvalidRoot) || !errors.Is(err, gitsrc.ErrInvalid) {
 				t.Fatalf("want ErrInvalidRoot, got %v", err)
 			}
+			// STAFF-5: typed, with a reason and never the path.
+			var ire *InvalidRootError
+			if !errors.As(err, &ire) || ire.Reason == "" || strings.Contains(ire.Reason, tc.root) {
+				t.Fatalf("want an *InvalidRootError with a reason, got %#v", err)
+			}
 			if strings.Contains(err.Error(), tc.root) || strings.Contains(err.Error(), e.repo) {
 				t.Fatalf("error echoes the path: %v", err)
 			}
@@ -407,6 +412,11 @@ func TestDetectSymlinkGuard(t *testing.T) {
 		{name: "through a dir link", files: []string{"sub/deep/.keep"}, links: [][2]string{{"sub/deep", "d"}, {"d/../../../y", "x"}}},
 		{name: "dangling but outside", links: [][2]string{{".", "s"}, {"s/s/../../no-such-file-anywhere", "x"}}},
 		{name: "loop", links: [][2]string{{"l2", "l1"}, {"l1", "l2"}}},
+		// Task 4 round 2 SEC-R2-1: a dangling link with a ".." element would
+		// escape once a directory appears in the clone (no-such-dir/../..
+		// stays inside only while no-such-dir is missing).
+		{name: "dangling nested with dotdot elements", links: [][2]string{{"../no-such-dir/../missing", "sub/x"}}},
+		{name: "dangling with a dotdot element inside", links: [][2]string{{"no-such-dir/../missing", "x"}}},
 	}
 	for _, builder := range []string{"railpack", "dockerfile"} {
 		for _, tc := range cases {
@@ -447,6 +457,8 @@ func TestDetectInRepoSymlinksAreFine(t *testing.T) {
 	e.link(t, "../README.md", "sub/readme")
 	e.link(t, "sub", "alias")
 	e.link(t, "missing-but-inside", "dangling")
+	e.link(t, "sub/missing-but-inside", "dangling-in-sub")
+	e.link(t, "..foo/missing", "dangling-dotdot-prefix") // "..foo" is not a ".." element
 	e.link(t, ".", "self")
 	e.link(t, "self/self/README.md", "readme-via-self")
 	e.link(t, "sub/../README.md", "readme-via-dotdot")
@@ -912,6 +924,32 @@ func TestDetectAutoSkipsASymlinkedDockerfile(t *testing.T) {
 	}
 	if res.Builder != "railpack" || !slices.Equal(res.Hints, []string{"Dockerfile is not a regular file (symlinks are not followed); building with Railpack"}) {
 		t.Fatalf("builder %q hints %q", res.Builder, res.Hints)
+	}
+}
+
+// Task 4 round 2 R2-1: when Railpack then fails, the hints Detect collected
+// before prepare stay in front of Railpack's own.
+func TestDetectKeepsEarlierHintsOnRailpackFailure(t *testing.T) {
+	cases := []struct {
+		name, golden string
+		ret          error
+		want         []string
+	}{
+		{"no start command", "no-start", nil, []string{hintNoStart}},
+		{"exit 1 with info", "empty", exitError(1, ""), []string{hintNoDetect}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDetectEnv(t, tc.golden)
+			e.write(t, "docker/Dockerfile.prod", "FROM busybox:1.36\n")
+			e.link(t, "docker/Dockerfile.prod", "Dockerfile")
+			_, err := newDetectBuilder(fakePrepare(t, tc.golden, tc.ret)).Detect(context.Background(), e.input(store.ServiceSettings{}))
+			df := detectFailed(t, err)
+			want := append([]string{"Dockerfile is not a regular file (symlinks are not followed); building with Railpack"}, tc.want...)
+			if !slices.Equal(df.Hints, want) {
+				t.Fatalf("hints = %q, want %q", df.Hints, want)
+			}
+		})
 	}
 }
 

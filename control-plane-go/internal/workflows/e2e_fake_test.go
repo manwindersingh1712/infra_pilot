@@ -2,6 +2,7 @@ package workflows_test
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"sync"
 	"time"
@@ -189,8 +190,10 @@ func (f fakeActs) ClaimDeploy(_ context.Context, id string) (bool, error) {
 	return true, nil
 }
 
-func (f fakeActs) BuildImage(_ context.Context, in workflows.BuildInput) (string, error) {
-	return "reg/" + in.DeploymentID + ":main", nil
+func (f fakeActs) BuildImage(_ context.Context, in workflows.BuildInput) (workflows.BuildOutput, error) {
+	return workflows.BuildOutput{Image: "reg/" + in.DeploymentID + ":main", Builder: "railpack",
+		Info: json.RawMessage(`{"builder":"railpack","providers":["node"]}`), Providers: []string{"node"},
+		Settings: store.ServiceSettings{RestartPolicy: "on_failure"}}, nil
 }
 
 func (f fakeActs) MarkBuilt(_ context.Context, in workflows.MarkBuiltInput) error {

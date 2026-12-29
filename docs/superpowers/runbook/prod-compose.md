@@ -51,13 +51,13 @@ Metrics: the API on `:9090` and the worker on `:9091` inside the compose network
 
 Repos without a Dockerfile are built with Railpack. The worker image pins both binaries in `cmd/worker/Dockerfile`:
 
-- `railpack` at `ARG RAILPACK_VERSION` (0.46.2), installed by `scripts/install-railpack.sh`, which checks the asset against the release's `checksums.txt` and against `RAILPACK_SHA256_AMD64`/`RAILPACK_SHA256_ARM64` pinned in the Dockerfile (both must match). Both binaries take their arch from `TARGETARCH`. The BuildKit frontend `ghcr.io/railwayapp/railpack-frontend:v<same version>` is pulled by the builder at build time. The worker refuses to start when `railpack --version` is not exactly `RAILPACK_VERSION`.
+- `railpack` at `ARG RAILPACK_VERSION` (0.46.2), installed by `scripts/install-railpack.sh`, which checks the asset against the release's `checksums.txt` and against `RAILPACK_SHA256_AMD64`/`RAILPACK_SHA256_ARM64` pinned in the Dockerfile (both must match). Both binaries take their arch from `TARGETARCH`. The BuildKit frontend `ghcr.io/railwayapp/railpack-frontend:v<same version>@sha256:<digest>` (tag plus the pinned `railpackFrontendDigest`) is pulled by the builder at build time; config refuses a `RAILPACK_VERSION` other than the built-in pin, so leave it unset. The worker refuses to start when `railpack --version` is not exactly `RAILPACK_VERSION`.
 - mise at `ARG MISE_VERSION` (2026.12.12, the version Railpack pins), checked against `MISE_SHA256_AMD64`/`MISE_SHA256_ARM64` (from that mise release's `SHASUMS256.txt`). At startup the worker links `/tmp/railpack/mise/mise-<ver>` to `/opt/railpack/mise-<ver>` (`RAILPACK_MISE_BIN`), so Railpack never downloads mise and `/tmp` stays `noexec` (the compose file states `noexec,nosuid,nodev,size=1g` for the worker's `/tmp`). The link directories must be owned by the worker and not group/other writable, or the worker refuses to start. A worker outside development without `RAILPACK_MISE_BIN` logs a WARN: Railpack would then download mise unverified.
 
 A wrong version or a missing binary stops the worker at startup with the fix in the message (`dcp logs worker`). Bumping Railpack: re-read its `core/mise/version.txt`, then change these together and rebuild with `dcp up -d --build`:
 
 - `cmd/worker/Dockerfile`: `ARG RAILPACK_VERSION`, `RAILPACK_SHA256_AMD64`/`RAILPACK_SHA256_ARM64` (the `*-unknown-linux-musl.tar.gz` lines of the release's `checksums.txt`), `ARG MISE_VERSION` (both stages) and `MISE_SHA256_AMD64`/`MISE_SHA256_ARM64` (the `linux-{x64,arm64}-musl.tar.gz` lines of that mise release's `SHASUMS256.txt`);
-- `defaultRailpackVersion` in `internal/config/config.go` and `build.RailpackMiseVersion` in `internal/worker/build/toolchain.go`;
+- `defaultRailpackVersion` and `railpackFrontendDigest` (the index digest from `docker buildx imagetools inspect ghcr.io/railwayapp/railpack-frontend:v<ver>`) in `internal/config/config.go`, and `build.RailpackMiseVersion` in `internal/worker/build/toolchain.go`;
 - `RAILPACK_MISE_BIN` in `docker-compose.prod.yml`;
 - the docs that quote the versions: `.claude/CLAUDE.md` (env list and dev install command), `scripts/smoke-worker.sh` (hint), this runbook, and the record in `review/plan4/`;
 - a security re-read of the new Railpack source: grep it for `os.Getenv`, `os.LookupEnv` and urfave `Sources:` and check every environment variable it reads is either denied for `prepare` (Plan 4 Task 6 `prepareDenied`) or harmless (v0.46.2: `RAILPACK_VERBOSE` turns on debug logs that print `GITHUB_TOKEN`).
@@ -89,6 +89,8 @@ A database that came from the Node era must be baselined first: `dcp run --rm mi
 ## Upgrades
 
 `git pull && dcp up -d --build`. Compose recreates what changed; migrate runs before the new API and worker start.
+
+Stop every old worker before starting the new one when a release adds a workflow `GetVersion` change (first one: Plan 4 Task 5, `"build-info"`). A new-version run whose activity lands on an old worker gets the old result shape and fails the deployment (Task 5 review STAFF-2). Compose's single `worker` service already stops the old container before it starts the new one; the risk is a second worker polling the same task queue (a `go run ./cmd/worker` next to the compose worker, or a future scaled deployment): stop it first.
 
 ## After recreating nginx, restart the worker
 

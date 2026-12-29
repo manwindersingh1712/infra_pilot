@@ -3,6 +3,7 @@ package workflows
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -26,6 +27,7 @@ import (
 	"infrapilot/internal/runtime"
 	"infrapilot/internal/secrets"
 	"infrapilot/internal/store"
+	"infrapilot/internal/svcconfig"
 	"infrapilot/internal/testutil"
 	"infrapilot/internal/worker/build"
 )
@@ -150,12 +152,13 @@ func (f *fakeRouter) RuntimeURL(serviceID string) string { return "http://" + se
 
 type fakeBuilder struct {
 	specs []build.Spec
+	res   build.BuildResult
 	err   error
 }
 
-func (f *fakeBuilder) BuildAndPush(_ context.Context, s build.Spec) error {
+func (f *fakeBuilder) BuildAndPush(_ context.Context, s build.Spec) (build.BuildResult, error) {
 	f.specs = append(f.specs, s)
-	return f.err
+	return f.res, f.err
 }
 
 type fakeLogs struct{ started []string }
@@ -297,14 +300,23 @@ func TestBuildImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var image string
-	val.Get(&image)
+	var out BuildOutput
+	if err := val.Get(&out); err != nil {
+		t.Fatal(err)
+	}
+	image := out.Image
 	if image != "reg:5001/"+j.ServiceID+":main" {
 		t.Fatalf("image = %s", image)
 	}
+	// A legacy build: no builder, no info, no providers, the job's settings.
+	if out.Builder != "" || out.Info != nil || out.Providers == nil || len(out.Providers) != 0 ||
+		out.Settings.RestartPolicy != "on_failure" || out.Settings.StartCommand != nil {
+		t.Fatalf("out %+v", out)
+	}
 	s := e.builder.specs[0]
 	if s.WorkDir != filepath.Join("/tmp/cp-builds", j.DeploymentID) || s.ImageTag != image || s.ServiceType != "nodejs" ||
-		s.RepoURL != stored || s.Branch != "main" || s.CommitSha != "main" {
+		s.RepoURL != stored || s.Branch != "main" || s.CommitSha != "main" ||
+		s.ServiceID != j.ServiceID || s.DeploymentID != j.DeploymentID || s.BuildEnv != nil {
 		t.Fatalf("spec %+v", s)
 	}
 	if !strings.Contains(scrape(t, e.metrics), "cp_build_duration_seconds_count 1") {
@@ -330,6 +342,229 @@ func TestBuildImageInvalidSourceIsNonRetryableWithoutCause(t *testing.T) {
 	var appErr *temporal.ApplicationError
 	if !errors.As(err, &appErr) || !appErr.NonRetryable() || appErr.Type() != "InvalidSource" || appErr.Unwrap() != nil {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// Task 5 (+ Task 4 carry-forwards): Detect's errors are non-retryable, carry
+// no cause, and the symlink and root-directory errors are matched before the
+// generic gitsrc.ErrInvalid branch.
+func TestBuildImageDetectErrors(t *testing.T) {
+	cases := []struct {
+		name     string
+		err      error
+		typ, msg string
+	}{
+		{"symlink escape", build.ErrSymlinkEscape, "InvalidSource", "invalid_build_source: symlink points outside the repository"},
+		{"invalid root", &build.InvalidRootError{Reason: "it does not exist, is not a directory or is outside the repository"},
+			"InvalidRootDirectory", "invalid_root_directory: it does not exist, is not a directory or is outside the repository"},
+		// STAFF-5: the reason is read through errors.As, so another wrap
+		// layer keeps it.
+		{"invalid root, wrapped", fmt.Errorf("build: %w", &build.InvalidRootError{Reason: "must be relative"}),
+			"InvalidRootDirectory", "invalid_root_directory: must be relative"},
+		{"invalid root, bare", build.ErrInvalidRoot, "InvalidRootDirectory", "invalid_root_directory"},
+		{"detect failed", &build.ErrDetectFailed{Hints: []string{"No start command found.", "No lockfile found."}},
+			"DetectFailed", "No start command found.\nNo lockfile found."},
+		{"detect failed, no hints", &build.ErrDetectFailed{}, "DetectFailed", "detect_failed"},
+		{"railpack verbose", build.ErrWorkerMisconfigured, "WorkerMisconfigured", "worker_misconfigured"},
+		{"no frontend", fmt.Errorf("railpack frontend is not set: %w", build.ErrWorkerMisconfigured), "WorkerMisconfigured", "worker_misconfigured"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			j := e.job(t, store.TypeApp)
+			e.builder.err = tc.err
+			_, err := e.run(t, e.acts.BuildImage, BuildInput{DeploymentID: j.DeploymentID})
+			var appErr *temporal.ApplicationError
+			if !errors.As(err, &appErr) || !appErr.NonRetryable() || appErr.Type() != tc.typ || appErr.Unwrap() != nil {
+				t.Fatalf("err = %v", err)
+			}
+			if appErr.Message() != tc.msg {
+				t.Fatalf("message = %q, want %q", appErr.Message(), tc.msg)
+			}
+		})
+	}
+}
+
+// Task 5: a Detect build returns the builder, the public build info, the
+// providers and the effective settings; MarkBuilt stores builder and info,
+// and GetJob reads the providers back.
+func TestBuildImageReturnsBuildOutputAndMarkBuiltStoresIt(t *testing.T) {
+	e := newEnv(t)
+	j := e.job(t, store.TypeApp)
+	if _, err := e.st.UpsertEnvVar(context.Background(), j.ServiceID, "API_KEY", mustEncrypt(t, e, "plain-value-123")); err != nil {
+		t.Fatal(err)
+	}
+	e.builder.res = build.BuildResult{Detect: build.DetectResult{
+		Builder: build.BuilderRailpack, Providers: []string{"node"}, Versions: map[string]string{"node": "22.1.0"},
+		Hints: []string{}, Ignored: []string{}, Warnings: []string{},
+		ContextDir: "/tmp/cp-builds/x/repo", PlanPath: "/tmp/cp-builds/x/detect/railpack-plan.json",
+		Effective: svcconfig.Effective{Settings: store.ServiceSettings{HealthcheckPath: strp("/health"), RestartPolicy: "on_failure"}},
+	}}
+	val, err := e.run(t, e.acts.BuildImage, BuildInput{DeploymentID: j.DeploymentID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out BuildOutput
+	if err := val.Get(&out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Builder != "railpack" || !slices.Equal(out.Providers, []string{"node"}) ||
+		out.Settings.HealthcheckPath == nil || *out.Settings.HealthcheckPath != "/health" {
+		t.Fatalf("out %+v", out)
+	}
+	if strings.Contains(string(out.Info), "/tmp/cp-builds") || !strings.Contains(string(out.Info), `"builder":"railpack"`) {
+		t.Fatalf("info %s", out.Info)
+	}
+	if s := e.builder.specs[0]; s.BuildEnv["API_KEY"] != "plain-value-123" || s.Settings.RestartPolicy != "on_failure" {
+		t.Fatalf("spec env %v settings %+v", s.BuildEnv, s.Settings)
+	}
+	payload, err := converter.GetDefaultDataConverter().ToPayload(out)
+	if err != nil || strings.Contains(string(payload.Data), "plain-value-123") {
+		t.Fatalf("result leaks a variable value: %s (%v)", payload.Data, err)
+	}
+
+	if _, err := e.run(t, e.acts.MarkBuilt, MarkBuiltInput{DeploymentID: j.DeploymentID, Image: out.Image, Builder: out.Builder, Info: out.Info}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := e.st.GetDeployment(context.Background(), j.DeploymentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Builder == nil || *d.Builder != "railpack" || !strings.Contains(string(d.BuildInfo), `"providers": ["node"]`) {
+		t.Fatalf("stored builder %v info %s", d.Builder, d.BuildInfo)
+	}
+	got, err := e.st.GetJob(context.Background(), j.DeploymentID)
+	if err != nil || !slices.Equal(got.Providers, []string{"node"}) {
+		t.Fatalf("job providers %v (%v)", got.Providers, err)
+	}
+}
+
+// A legacy build's nil Info decodes from history as JSON null: MarkBuilt
+// stores SQL NULL, and builder "" stores NULL.
+func TestMarkBuiltLegacyStoresNull(t *testing.T) {
+	e := newEnv(t)
+	j := e.job(t, store.TypeNodejs)
+	if _, err := e.run(t, e.acts.MarkBuilt, MarkBuiltInput{DeploymentID: j.DeploymentID, Image: "img", Info: json.RawMessage("null")}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := e.st.GetDeployment(context.Background(), j.DeploymentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Builder != nil || d.BuildInfo != nil || d.Image == nil || *d.Image != "img" {
+		t.Fatalf("builder %v info %q image %v", d.Builder, d.BuildInfo, d.Image)
+	}
+}
+
+func mustEncrypt(t *testing.T, e env, v string) string {
+	t.Helper()
+	enc, err := e.acts.Secrets.Encrypt(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return enc
+}
+
+// realBuildRunner clones build's express fixture plus extra files and answers
+// railpack prepare from build's golden files (Plan 4 Task 4).
+func realBuildRunner(t *testing.T, extra map[string]string) *testutil.FakeRunner {
+	const buildTestdata = "../worker/build/testdata"
+	copyFile := func(src, dst string) {
+		b, err := os.ReadFile(src)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_ = os.MkdirAll(filepath.Dir(dst), 0o750)
+		if err := os.WriteFile(dst, b, 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	argAfter := func(args []string, flag string) string {
+		if i := slices.Index(args, flag); i >= 0 && i+1 < len(args) {
+			return args[i+1]
+		}
+		return ""
+	}
+	return &testutil.FakeRunner{Handle: func(c testutil.Call) (string, error) {
+		switch {
+		case c.Name == "git" && slices.Contains(c.Args, "clone"):
+			dir := c.Args[len(c.Args)-1]
+			for _, f := range []string{"index.js", "package.json", "package-lock.json"} {
+				copyFile(filepath.Join(buildTestdata, "repos", "express", f), filepath.Join(dir, f))
+			}
+			for name, body := range extra {
+				_ = os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o750)
+				_ = os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600)
+			}
+		case c.Name == "railpack":
+			copyFile(filepath.Join(buildTestdata, "railpack-plan-express.json"), argAfter(c.Args, "--plan-out"))
+			copyFile(filepath.Join(buildTestdata, "railpack-info-express.json"), argAfter(c.Args, "--info-out"))
+		}
+		return "", nil
+	}}
+}
+
+// decisions 2026-12-29 (STAFF-R2-1): repo-file deploy keys reach the build
+// output (and so the deploy phase) through the real Detect; the build info
+// holds no variable value and no worker path.
+func TestBuildImageWithRealBuilderCarriesRepoFileSettings(t *testing.T) {
+	e := newEnv(t)
+	j := e.job(t, store.TypeApp)
+	const sentinel = "SENTINEL-value-9b7e3d"
+	if _, err := e.st.UpsertEnvVar(context.Background(), j.ServiceID, "API_KEY", mustEncrypt(t, e, sentinel)); err != nil {
+		t.Fatal(err)
+	}
+	work := t.TempDir()
+	e.acts.Cfg.BuildWorkdir = work
+	r := realBuildRunner(t, map[string]string{"railway.json": `{"deploy":{"healthcheckPath":"/health"}}`})
+	e.acts.Builder = build.Builder{R: r, Name: "cp-builder", Log: slog.New(slog.DiscardHandler), RailpackBin: "railpack",
+		RailpackFrontend: "ghcr.io/railwayapp/railpack-frontend:v0.46.2", WorkRoot: work, CacheKeySecret: bytes.Repeat([]byte{3}, 32)}
+	val, err := e.run(t, e.acts.BuildImage, BuildInput{DeploymentID: j.DeploymentID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out BuildOutput
+	if err := val.Get(&out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Settings.HealthcheckPath == nil || *out.Settings.HealthcheckPath != "/health" || out.Builder != "railpack" ||
+		!slices.Equal(out.Providers, []string{"node"}) {
+		t.Fatalf("out %+v", out)
+	}
+	if strings.Contains(string(out.Info), sentinel) || strings.Contains(string(out.Info), work) {
+		t.Fatalf("info leaks: %s", out.Info)
+	}
+	var info build.DetectResult
+	if err := json.Unmarshal(out.Info, &info); err != nil || info.ConfigFile != "railway.json" {
+		t.Fatalf("info %s (%v)", out.Info, err)
+	}
+	if !slices.ContainsFunc(r.Commands(), func(c string) bool {
+		return strings.HasPrefix(c, "docker buildx build --builder cp-builder --provenance=false --sbom=false --build-arg BUILDKIT_SYNTAX=ghcr.io/railwayapp/railpack-frontend:v0.46.2 ") &&
+			strings.Contains(c, " --build-arg cache-key="+build.CacheKey(bytes.Repeat([]byte{3}, 32), j.ServiceID)+" ")
+	}) {
+		t.Fatalf("commands:\n%s", strings.Join(r.Commands(), "\n"))
+	}
+}
+
+// decisions 2026-12-29: LoadJob normalizes the settings for every job, so a
+// run without a build (managed, image) never sees a blank command.
+func TestLoadJobNormalizesSettings(t *testing.T) {
+	e := newEnv(t)
+	j := e.job(t, store.TypeRedis)
+	if _, err := pool.Exec(context.Background(), `UPDATE "Service" SET "startCommand" = '  ', "healthcheckPath" = '' WHERE "id" = $1`, j.ServiceID); err != nil {
+		t.Fatal(err)
+	}
+	val, err := e.run(t, e.acts.LoadJob, j.DeploymentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got store.Job
+	if err := val.Get(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Settings.StartCommand != nil || got.Settings.HealthcheckPath != nil {
+		t.Fatalf("settings %+v", got.Settings)
 	}
 }
 

@@ -3,6 +3,7 @@ package workflows_test
 import (
 	"io"
 	"log/slog"
+	"path/filepath"
 	"testing"
 
 	"go.temporal.io/sdk/log"
@@ -11,16 +12,32 @@ import (
 	"infrapilot/internal/workflows"
 )
 
-// TestDeployWorkflowReplay replays a history recorded from a real Temporal
-// server (testdata/deploy_history.json) against the current DeployWorkflow. It
-// needs no server. A failure means the workflow code changed in a way that
-// breaks running workflows (non-determinism): version the change with
-// workflow.GetVersion, or, if no deployment can be in flight, re-record with
-// scripts/e2e-temporal.sh --record.
+// recordedHistory is the file TestE2ERecordDeployHistory writes: a history of
+// the newest DeployWorkflow version.
+const recordedHistory = "testdata/deploy_history_build_info.json"
+
+// replayedHistories are real DeployWorkflow histories, one per workflow
+// version, all recorded from a real Temporal server:
+//   - deploy_history.json: before Plan 4 Task 5 (BuildImage returned the
+//     image string; no "build-info" marker);
+//   - deploy_history_build_info.json: "build-info" version 1 (BuildOutput,
+//     MarkBuilt with builder and info).
+var replayedHistories = []string{"testdata/deploy_history.json", recordedHistory}
+
+// TestDeployWorkflowReplay replays every recorded history against the current
+// DeployWorkflow. It needs no server. A failure means the workflow code
+// changed in a way that breaks running workflows (non-determinism): version
+// the change with workflow.GetVersion and record a history of the new version
+// (scripts/e2e-temporal.sh --record, after pointing recordedHistory at a new
+// file); never re-record an old version's file.
 func TestDeployWorkflowReplay(t *testing.T) {
-	r := worker.NewWorkflowReplayer()
-	r.RegisterWorkflow(workflows.DeployWorkflow)
-	if err := r.ReplayWorkflowHistoryFromJSONFile(log.NewStructuredLogger(slog.New(slog.NewTextHandler(io.Discard, nil))), "testdata/deploy_history.json"); err != nil {
-		t.Fatalf("replay: %v", err)
+	for _, h := range replayedHistories {
+		t.Run(filepath.Base(h), func(t *testing.T) {
+			r := worker.NewWorkflowReplayer()
+			r.RegisterWorkflow(workflows.DeployWorkflow)
+			if err := r.ReplayWorkflowHistoryFromJSONFile(log.NewStructuredLogger(slog.New(slog.NewTextHandler(io.Discard, nil))), h); err != nil {
+				t.Fatalf("replay: %v", err)
+			}
+		})
 	}
 }

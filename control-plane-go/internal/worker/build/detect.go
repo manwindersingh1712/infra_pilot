@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"infrapilot/internal/gitsrc"
@@ -42,17 +43,24 @@ type DetectInput struct {
 // public detect card / buildInfo: no env values, no worker paths. Every list
 // is [] (never null).
 type DetectResult struct {
-	Builder        string              `json:"builder"`              // "dockerfile" | "railpack"
-	ContextDir     string              `json:"-"`                    // absolute build context (root dir applied)
-	Dockerfile     string              `json:"dockerfile,omitempty"` // relative to ContextDir
-	PlanPath       string              `json:"-"`
-	Providers      []string            `json:"providers"` // e.g. ["node"]
-	Versions       map[string]string   `json:"versions"`  // e.g. {"node":"22.11.0"}
-	InstallCmd     string              `json:"installCommand,omitempty"`
-	BuildCmd       string              `json:"buildCommand,omitempty"`
-	StartCmd       string              `json:"startCommand,omitempty"`
-	Hints          []string            `json:"hints"`
-	Effective      svcconfig.Effective `json:"effective"` // effective.settings, effective.origin (STAFF-1)
+	Builder    string            `json:"builder"`              // "dockerfile" | "railpack"
+	ContextDir string            `json:"-"`                    // absolute build context (root dir applied)
+	Dockerfile string            `json:"dockerfile,omitempty"` // relative to ContextDir
+	PlanPath   string            `json:"-"`
+	Providers  []string          `json:"providers"` // e.g. ["node"]
+	Versions   map[string]string `json:"versions"`  // e.g. {"node":"22.11.0"}
+	InstallCmd string            `json:"installCommand,omitempty"`
+	BuildCmd   string            `json:"buildCommand,omitempty"`
+	StartCmd   string            `json:"startCommand,omitempty"`
+	Hints      []string          `json:"hints"`
+	// Effective is the merged, validated settings (effective.settings,
+	// effective.origin; STAFF-1). Unlike every other field it is not
+	// scrubbed: it holds the owner's own commands as they set them (Task 2
+	// STAFF-7: commands are not secrets; STAFF-11), even a variable value the
+	// owner pasted into one (which shows as [redacted] in startCommand).
+	// buildInfo, and so this field, is shown to the service owner only
+	// (SEC-3; TestBuildInfoEffectiveIsRawOtherFieldsScrubbed).
+	Effective      svcconfig.Effective `json:"effective"`
 	ConfigFile     string              `json:"configFile,omitempty"`
 	RailpackConfig string              `json:"railpackConfig,omitempty"` // "railpack.json" when present (CTO-7)
 	Ignored        []string            `json:"ignored"`                  // RepoConfig.Ignored
@@ -65,6 +73,20 @@ type DetectResult struct {
 // branch, to the non-retryable invalid_root_directory. The message never
 // names the path.
 var ErrInvalidRoot = fmt.Errorf("%w: invalid root directory", gitsrc.ErrInvalid)
+
+// InvalidRootError is ErrInvalidRoot with the reason (Detect's own text or a
+// Validate reason, never the path). BuildImage reads Reason through
+// errors.As (STAFF-5), not by parsing the message.
+type InvalidRootError struct{ Reason string }
+
+func (e *InvalidRootError) Error() string {
+	if e.Reason == "" {
+		return ErrInvalidRoot.Error()
+	}
+	return ErrInvalidRoot.Error() + ": " + e.Reason
+}
+
+func (e *InvalidRootError) Unwrap() error { return ErrInvalidRoot }
 
 // ErrDetectFailed means the app cannot be built as configured: retrying the
 // same source gives the same result (non-retryable detect_failed, Task 5).
@@ -130,7 +152,7 @@ func (b Builder) Detect(ctx context.Context, in DetectInput) (DetectResult, erro
 		// out of the repo included).
 		sub, err := repo.OpenRoot(*dash.RootDirectory)
 		if err != nil {
-			return DetectResult{}, fmt.Errorf("%w: it does not exist, is not a directory or is outside the repository", ErrInvalidRoot)
+			return DetectResult{}, &InvalidRootError{Reason: "it does not exist, is not a directory or is outside the repository"}
 		}
 		defer func() { _ = sub.Close() }()
 		ctxRoot, ctxDir = sub, filepath.Join(repoDir, filepath.FromSlash(*dash.RootDirectory))
@@ -193,6 +215,12 @@ func (b Builder) Detect(ctx context.Context, in DetectInput) (DetectResult, erro
 	}
 	res.Builder = BuilderRailpack
 	if err := b.railpack(ctx, ctxRoot, workDir, sc, &res); err != nil {
+		// R2-1: the hints collected above (a skipped Dockerfile) stay in
+		// front of Railpack's own, under the same caps.
+		var df *ErrDetectFailed
+		if len(res.Hints) > 0 && errors.As(err, &df) {
+			return DetectResult{}, failDetect(sc.hints(append(slices.Clone(res.Hints), df.Hints...))...)
+		}
 		return DetectResult{}, err
 	}
 	b.Log.Info("detect: building with railpack", "providers", res.Providers)
@@ -208,7 +236,7 @@ func settingsError(err error) error {
 		return failDetect("invalid service settings (set in Settings)")
 	}
 	if fe.Field == svcconfig.FieldRootDirectory {
-		return fmt.Errorf("%w: %s", ErrInvalidRoot, fe.Reason)
+		return &InvalidRootError{Reason: fe.Reason}
 	}
 	return failDetect(fe.Field + ": " + fe.Reason + " (set in Settings)")
 }

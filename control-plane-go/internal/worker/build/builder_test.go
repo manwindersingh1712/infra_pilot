@@ -56,6 +56,28 @@ func fakeDocker(files map[string]string, builderExists bool, dockerfile *string)
 	}}
 }
 
+// pushErr runs BuildAndPush for the tests that only look at its error.
+func pushErr(b Builder, ctx context.Context, s Spec) error {
+	_, err := b.BuildAndPush(ctx, s)
+	return err
+}
+
+// withClone makes the fake clone create the repo dir, as a real clone does,
+// before r's own handler runs.
+func withClone(r *testutil.FakeRunner) *testutil.FakeRunner {
+	h := r.Handle
+	r.Handle = func(c testutil.Call) (string, error) {
+		if c.Name == "git" && gitSub(c.Args) == "clone" {
+			_ = os.MkdirAll(c.Args[len(c.Args)-1], 0o750)
+		}
+		if h == nil {
+			return "", nil
+		}
+		return h(c)
+	}
+	return r
+}
+
 func newBuilder(r *testutil.FakeRunner) Builder {
 	return Builder{R: r, Name: "cp-builder", Memory: "2g", CPUs: 2, Log: slog.New(slog.DiscardHandler)}
 }
@@ -65,7 +87,7 @@ func TestBuildAndPushCreatesBuilderAndGeneratesDockerfile(t *testing.T) {
 	r := fakeDocker(map[string]string{"package.json": `{"scripts":{"start":"node app.js"}}`}, false, &dockerfile)
 	wd := filepath.Join(t.TempDir(), "dep1")
 
-	err := newBuilder(r).BuildAndPush(context.Background(), Spec{
+	err := pushErr(newBuilder(r), context.Background(), Spec{
 		RepoURL: "https://example.com/r.git", Branch: "main", CommitSha: "abc1234",
 		ImageTag: "localhost:5001/svc:abc1234", WorkDir: wd, ServiceType: "nodejs",
 	})
@@ -81,7 +103,7 @@ func TestBuildAndPushCreatesBuilderAndGeneratesDockerfile(t *testing.T) {
 		"git " + safe + " rev-parse HEAD",
 		"docker buildx inspect cp-builder",
 		"docker buildx create --name cp-builder --driver docker-container --driver-opt memory=2g --driver-opt cpu-period=100000 --driver-opt cpu-quota=200000 --bootstrap",
-		"docker buildx build --builder cp-builder --load -t localhost:5001/svc:abc1234 .",
+		"docker buildx build --builder cp-builder --provenance=false --sbom=false --load -t localhost:5001/svc:abc1234 .",
 		"docker push localhost:5001/svc:abc1234",
 	}
 	if got := r.Commands(); strings.Join(got, "\n") != strings.Join(want, "\n") {
@@ -98,7 +120,7 @@ func TestBuildAndPushCreatesBuilderAndGeneratesDockerfile(t *testing.T) {
 func TestBuildAndPushReusesBuilderAndKeepsDockerfile(t *testing.T) {
 	var dockerfile string
 	r := fakeDocker(map[string]string{"Dockerfile": "FROM custom"}, true, &dockerfile)
-	err := newBuilder(r).BuildAndPush(context.Background(), Spec{
+	err := pushErr(newBuilder(r), context.Background(), Spec{
 		RepoURL: "https://example.com/r.git", Branch: "main", CommitSha: "main", ImageTag: "img:main", WorkDir: t.TempDir() + "/w", ServiceType: "nodejs",
 	})
 	if err != nil || dockerfile != "FROM custom" {
@@ -112,7 +134,7 @@ func TestBuildAndPushReusesBuilderAndKeepsDockerfile(t *testing.T) {
 }
 
 func TestBuildAndPushStopsOnBuildFailure(t *testing.T) {
-	r := &testutil.FakeRunner{Handle: func(c testutil.Call) (string, error) {
+	r := withClone(&testutil.FakeRunner{Handle: func(c testutil.Call) (string, error) {
 		if c.Name == "git" && gitSub(c.Args) == "rev-parse" {
 			return fakeSha, nil
 		}
@@ -120,8 +142,8 @@ func TestBuildAndPushStopsOnBuildFailure(t *testing.T) {
 			return "", errors.New("build broke")
 		}
 		return "", nil
-	}}
-	err := newBuilder(r).BuildAndPush(context.Background(), Spec{RepoURL: "https://example.com/r.git", Branch: "main", CommitSha: "abc1234", ImageTag: "i:abc1234", WorkDir: t.TempDir() + "/w", ServiceType: "docker"})
+	}})
+	err := pushErr(newBuilder(r), context.Background(), Spec{RepoURL: "https://example.com/r.git", Branch: "main", CommitSha: "abc1234", ImageTag: "i:abc1234", WorkDir: t.TempDir() + "/w", ServiceType: "nodejs"})
 	if err == nil || !strings.Contains(err.Error(), "build broke") {
 		t.Fatalf("err = %v", err)
 	}
@@ -170,7 +192,7 @@ func TestBuildAndPushDoesNotWriteThroughDanglingDockerfileSymlink(t *testing.T) 
 			}
 			return "", nil
 		}}
-		err := newBuilder(r).BuildAndPush(context.Background(), Spec{
+		err := pushErr(newBuilder(r), context.Background(), Spec{
 			RepoURL: "https://example.com/r.git", Branch: "main", CommitSha: "abc1234", ImageTag: "img:abc1234", WorkDir: t.TempDir() + "/w", ServiceType: "nodejs",
 		})
 		if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && err != nil) {
@@ -210,7 +232,7 @@ func TestBuildAndPushRejectsUnsafeSource(t *testing.T) {
 	for _, s := range rejectedSources {
 		r := &testutil.FakeRunner{}
 		s.ImageTag, s.WorkDir, s.ServiceType = "img:abc1234", t.TempDir()+"/w", "docker"
-		err := newBuilder(r).BuildAndPush(context.Background(), s)
+		err := pushErr(newBuilder(r), context.Background(), s)
 		if !errors.Is(err, gitsrc.ErrInvalid) {
 			t.Errorf("%+v: err = %v", s, err)
 		}
@@ -234,7 +256,7 @@ func TestBuildAndPushHidesRepoCredentials(t *testing.T) {
 		}}
 		b := newBuilder(r)
 		b.Log = slog.New(slog.NewJSONHandler(&logs, nil))
-		err := b.BuildAndPush(context.Background(), Spec{RepoURL: url, Branch: "main", CommitSha: "abc1234", ImageTag: "img:abc1234", WorkDir: t.TempDir() + "/w", ServiceType: "docker"})
+		err := pushErr(b, context.Background(), Spec{RepoURL: url, Branch: "main", CommitSha: "abc1234", ImageTag: "img:abc1234", WorkDir: t.TempDir() + "/w", ServiceType: "nodejs"})
 		if err == nil || strings.Contains(err.Error(), "ghp_") || strings.Contains(logs.String(), "ghp_") {
 			t.Fatalf("leak: err=%v logs=%s", err, logs.String())
 		}
@@ -244,7 +266,7 @@ func TestBuildAndPushHidesRepoCredentials(t *testing.T) {
 		var df string
 		b = newBuilder(fakeDocker(nil, true, &df))
 		b.Log = slog.New(slog.NewJSONHandler(&logs, nil))
-		if err := b.BuildAndPush(context.Background(), Spec{RepoURL: url, Branch: "main", CommitSha: "abc1234", ImageTag: "img:abc1234", WorkDir: t.TempDir() + "/w", ServiceType: "docker"}); err != nil {
+		if err := pushErr(b, context.Background(), Spec{RepoURL: url, Branch: "main", CommitSha: "abc1234", ImageTag: "img:abc1234", WorkDir: t.TempDir() + "/w", ServiceType: "nodejs"}); err != nil {
 			t.Fatal(err)
 		}
 		if strings.Contains(logs.String(), "ghp_") || !strings.Contains(logs.String(), "****@example.com") {
@@ -259,14 +281,16 @@ func TestBuildAndPushReturnsContextErrorOnCloneFailure(t *testing.T) {
 		cancel()
 		return "", errors.New("signal: killed")
 	}}
-	err := newBuilder(r).BuildAndPush(ctx, Spec{RepoURL: "https://example.com/r.git", Branch: "main", CommitSha: "abc1234", ImageTag: "img:abc1234", WorkDir: t.TempDir() + "/w", ServiceType: "docker"})
+	err := pushErr(newBuilder(r), ctx, Spec{RepoURL: "https://example.com/r.git", Branch: "main", CommitSha: "abc1234", ImageTag: "img:abc1234", WorkDir: t.TempDir() + "/w", ServiceType: "nodejs"})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
 	}
 }
 
+// gitSpec is a legacy nodejs build: these tests are about git, refs and
+// scrubbing, which every build type shares.
 func gitSpec(ref string) Spec {
-	return Spec{RepoURL: "https://example.com/r.git", Branch: "main", CommitSha: ref, ImageTag: "img:" + ref, ServiceType: "docker"}
+	return Spec{RepoURL: "https://example.com/r.git", Branch: "main", CommitSha: ref, ImageTag: "img:" + ref, ServiceType: "nodejs"}
 }
 
 func countSub(cmds []string, sub string) int {
@@ -289,7 +313,7 @@ func TestBuildAndPushSwitchFailureFails(t *testing.T) {
 	s := gitSpec("abc1234")
 	s.RepoURL = "https://u:ghp_SW@example.com/r.git"
 	s.WorkDir = t.TempDir() + "/w"
-	err := newBuilder(r).BuildAndPush(context.Background(), s)
+	err := pushErr(newBuilder(r), context.Background(), s)
 	if err == nil || !strings.Contains(err.Error(), "git switch") || strings.Contains(err.Error(), "ghp_") {
 		t.Fatalf("err = %v", err)
 	}
@@ -311,22 +335,22 @@ func TestBuildAndPushSwitchFailureReturnsContextError(t *testing.T) {
 	}}
 	s := gitSpec("abc1234")
 	s.WorkDir = t.TempDir() + "/w"
-	if err := newBuilder(r).BuildAndPush(ctx, s); !errors.Is(err, context.Canceled) {
+	if err := pushErr(newBuilder(r), ctx, s); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
 	}
 }
 
 func TestBuildAndPushVerifiesSha(t *testing.T) {
 	run := func(ref, revParse string) (*testutil.FakeRunner, error) {
-		r := &testutil.FakeRunner{Handle: func(c testutil.Call) (string, error) {
+		r := withClone(&testutil.FakeRunner{Handle: func(c testutil.Call) (string, error) {
 			if gitSub(c.Args) == "rev-parse" {
 				return revParse + "\n", nil
 			}
 			return "", nil
-		}}
+		}})
 		s := gitSpec(ref)
 		s.WorkDir = t.TempDir() + "/w"
-		return r, newBuilder(r).BuildAndPush(context.Background(), s)
+		return r, pushErr(newBuilder(r), context.Background(), s)
 	}
 	if _, err := run("abc1234", "ffffffff00000000000000000000000000000000"); err == nil || !strings.Contains(err.Error(), "rev-parse") {
 		t.Fatalf("mismatch must fail, err = %v", err)
@@ -375,7 +399,7 @@ func TestBuildAndPushGitStepTimesOut(t *testing.T) {
 		s := gitSpec("abc1234")
 		s.WorkDir = t.TempDir() + "/w"
 		done := make(chan error, 1)
-		go func() { done <- b.BuildAndPush(context.Background(), s) }()
+		go func() { done <- pushErr(b, context.Background(), s) }()
 		select {
 		case err := <-done:
 			if err == nil || !strings.Contains(err.Error(), "git "+step) || !strings.Contains(err.Error(), "timed out") {
@@ -405,7 +429,7 @@ func TestStepTimeoutDefaults(t *testing.T) {
 func TestBuildAndPushScrubsEveryReturnedError(t *testing.T) {
 	url := "https://user:ghp_SECRET1@example.com/r.git?token=ghp_QTOK"
 	for _, failing := range []string{"fetch-ignored", "buildx-inspect-create", "build", "push"} {
-		r := &testutil.FakeRunner{Handle: func(c testutil.Call) (string, error) {
+		r := withClone(&testutil.FakeRunner{Handle: func(c testutil.Call) (string, error) {
 			leak := errors.New("boom " + url + " ghp_SECRET1 ghp_QTOK")
 			switch {
 			case c.Name == "git" && gitSub(c.Args) == "rev-parse":
@@ -420,10 +444,10 @@ func TestBuildAndPushScrubsEveryReturnedError(t *testing.T) {
 				return "", leak
 			}
 			return "", nil
-		}}
+		}})
 		s := gitSpec("abc1234")
 		s.RepoURL, s.WorkDir = url, t.TempDir()+"/w"
-		err := newBuilder(r).BuildAndPush(context.Background(), s)
+		err := pushErr(newBuilder(r), context.Background(), s)
 		if failing == "fetch-ignored" {
 			if err != nil {
 				t.Fatal(err)
@@ -439,7 +463,7 @@ func TestBuildAndPushScrubsEveryReturnedError(t *testing.T) {
 func TestBuildAndPushScrubsFetchWarning(t *testing.T) {
 	var logs bytes.Buffer
 	url := "https://user:ghp_SECRET1@example.com/r.git"
-	r := &testutil.FakeRunner{Handle: func(c testutil.Call) (string, error) {
+	r := withClone(&testutil.FakeRunner{Handle: func(c testutil.Call) (string, error) {
 		switch gitSub(c.Args) {
 		case "fetch":
 			return "", errors.New("fatal: unable to access '" + url + "/': 403")
@@ -447,12 +471,12 @@ func TestBuildAndPushScrubsFetchWarning(t *testing.T) {
 			return fakeSha, nil
 		}
 		return "", nil
-	}}
+	}})
 	b := newBuilder(r)
 	b.Log = slog.New(slog.NewJSONHandler(&logs, nil))
 	s := gitSpec("abc1234")
 	s.RepoURL, s.WorkDir = url, t.TempDir()+"/w"
-	if err := b.BuildAndPush(context.Background(), s); err != nil {
+	if err := pushErr(b, context.Background(), s); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(logs.String(), "ghp_") || !strings.Contains(logs.String(), "git fetch failed") {
@@ -474,7 +498,7 @@ func TestBuildAndPushRejectsBadImageTag(t *testing.T) {
 		r := &testutil.FakeRunner{}
 		s := gitSpec("abc1234")
 		s.ImageTag, s.WorkDir = tag, t.TempDir()+"/w"
-		err := newBuilder(r).BuildAndPush(context.Background(), s)
+		err := pushErr(newBuilder(r), context.Background(), s)
 		if !errors.Is(err, gitsrc.ErrInvalid) {
 			t.Errorf("tag %q: err = %v", tag, err)
 		} else if tag != "" && strings.Contains(err.Error(), tag) {
@@ -523,7 +547,7 @@ func TestBuildAndPushLegacyDefaultRef(t *testing.T) {
 			s := gitSpec(tc.ref)
 			s.Branch = tc.branch
 			s.WorkDir = t.TempDir() + "/w"
-			err := b.BuildAndPush(context.Background(), s)
+			err := pushErr(b, context.Background(), s)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
 			}
@@ -566,13 +590,13 @@ func (r *hangingBuildRunner) Run(ctx context.Context, dir, name string, args ...
 
 func TestBuildAndPushBuildTimesOut(t *testing.T) {
 	r := &hangingBuildRunner{}
-	b := newBuilder(&r.FakeRunner)
+	b := newBuilder(withClone(&r.FakeRunner))
 	b.R = r
 	b.BuildTimeout = 50 * time.Millisecond
 	s := gitSpec("main")
 	s.WorkDir = t.TempDir() + "/w"
 	done := make(chan error, 1)
-	go func() { done <- b.BuildAndPush(context.Background(), s) }()
+	go func() { done <- pushErr(b, context.Background(), s) }()
 	select {
 	case err := <-done:
 		if !errors.Is(err, ErrBuildTimeout) || !strings.Contains(err.Error(), "docker buildx build: timed out after 50ms") {

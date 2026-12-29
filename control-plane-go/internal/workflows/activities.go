@@ -1,7 +1,9 @@
 package workflows
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -20,6 +22,7 @@ import (
 	"infrapilot/internal/runtime"
 	"infrapilot/internal/secrets"
 	"infrapilot/internal/store"
+	"infrapilot/internal/svcconfig"
 	"infrapilot/internal/worker/build"
 )
 
@@ -53,7 +56,7 @@ type Router interface {
 
 // ImageBuilder is implemented by build.Builder.
 type ImageBuilder interface {
-	BuildAndPush(ctx context.Context, s build.Spec) error
+	BuildAndPush(ctx context.Context, s build.Spec) (build.BuildResult, error)
 }
 
 // LogStarter is implemented by *runtime.Streamer.
@@ -99,7 +102,30 @@ type Activities struct {
 }
 
 type ClaimInput struct{ DeploymentID, From, To string }
-type MarkBuiltInput struct{ DeploymentID, Image string }
+
+// MarkBuiltInput: Builder ("dockerfile", "railpack", or "" for a legacy
+// build) and Info (the public build info JSON, nil for a legacy build) came
+// with Plan 4 Task 5; an older history's input has neither (stored as NULL).
+type MarkBuiltInput struct {
+	DeploymentID, Image string
+	Builder             string
+	Info                json.RawMessage `json:",omitempty"` // nil stays nil through history
+}
+
+// BuildOutput is BuildImage's result (Plan 4 Task 5; before it, a bare image
+// string, see deploy()'s "build-info" version). Info holds only the public,
+// scrubbed DetectResult (no env values, no worker paths). Providers and
+// Settings travel to the deploy phase through it: the job is loaded before
+// the build, so its providers are [] and its settings hold the dashboard
+// values only (Task 1 STAFF-1; decisions 2026-12-29). Settings carry the
+// owner's commands, so they sit in Temporal history.
+type BuildOutput struct {
+	Image     string
+	Builder   string
+	Info      json.RawMessage `json:",omitempty"` // nil (legacy build) stays nil through history
+	Providers []string
+	Settings  store.ServiceSettings
+}
 
 // BuildInput carries only the deployment ID: the repo URL may embed a token,
 // so BuildImage reads it from the store instead of workflow history.
@@ -149,6 +175,9 @@ func (a *Activities) LoadJob(ctx context.Context, deploymentID string) (store.Jo
 	// RepoURL may embed a token; it must never enter workflow history.
 	// BuildImage reads it from the store.
 	job.RepoURL = nil
+	// Node-era rows and direct store writes are not normalized; a run with
+	// no build (managed, image) uses these settings as they are.
+	svcconfig.Normalize(&job.Settings)
 	return job, err
 }
 
@@ -185,49 +214,101 @@ func (a *Activities) ClaimDeploy(ctx context.Context, deploymentID string) (bool
 	return res == store.ClaimWon, nil
 }
 
-func (a *Activities) BuildImage(ctx context.Context, in BuildInput) (string, error) {
+func (a *Activities) BuildImage(ctx context.Context, in BuildInput) (BuildOutput, error) {
 	job, err := a.Store.GetJob(ctx, in.DeploymentID)
 	if errors.Is(err, store.ErrNotFound) {
-		return "", notFound("deployment", err)
+		return BuildOutput{}, notFound("deployment", err)
 	}
 	if err != nil {
-		return "", err
+		return BuildOutput{}, err
 	}
 	if job.RepoURL == nil || *job.RepoURL == "" {
-		return "", temporal.NewNonRetryableApplicationError("repoUrl_required_for_build", "MissingRepo", nil)
+		return BuildOutput{}, temporal.NewNonRetryableApplicationError("repoUrl_required_for_build", "MissingRepo", nil)
+	}
+	svcconfig.Normalize(&job.Settings)
+	var env map[string]string
+	if build.UsesDetect(job.ServiceType) {
+		// Plaintext stays in this activity: Detect only scrubs these values
+		// from its output (Task 6 passes them to the build as secrets).
+		if env, err = a.decryptedEnv(ctx, job.ServiceID); err != nil {
+			return BuildOutput{}, err
+		}
 	}
 	stop := keepAlive(ctx, 20*time.Second, "building")
 	defer stop()
 
 	start := time.Now()
 	image := a.Cfg.RegistryHost + "/" + job.ServiceID + ":" + job.CommitSha
-	err = a.Builder.BuildAndPush(ctx, build.Spec{
+	res, err := a.Builder.BuildAndPush(ctx, build.Spec{
 		RepoURL: *job.RepoURL, Branch: job.Branch, CommitSha: job.CommitSha, ImageTag: image,
 		WorkDir: filepath.Join(a.Cfg.BuildWorkdir, job.DeploymentID), ServiceType: job.ServiceType,
+		ServiceID: job.ServiceID, DeploymentID: job.DeploymentID, Settings: job.Settings, BuildEnv: env,
 	})
-	if errors.Is(err, gitsrc.ErrInvalid) {
-		// No cause: the wrapped message must not carry anything from the source.
-		return "", temporal.NewNonRetryableApplicationError("invalid_build_source", "InvalidSource", nil)
-	}
-	if errors.Is(err, build.ErrBuildTimeout) {
-		// STAFF-2: a hung build would hang again; fail the deployment now.
-		// The message names only the step and the limit.
-		return "", temporal.NewNonRetryableApplicationError(err.Error(), "BuildTimeout", nil)
-	}
-	if tooLarge := (*build.RepoTooLargeError)(nil); errors.As(err, &tooLarge) {
-		// FS-2: the same source is as large on every retry.
-		return "", temporal.NewNonRetryableApplicationError(tooLarge.Error(), "RepoTooLarge", nil)
-	}
 	if err != nil {
-		return "", err // already scrubbed by the builder
+		return BuildOutput{}, buildError(err)
 	}
 	a.Metrics.ObserveBuild(time.Since(start))
-	return image, nil
+
+	out := BuildOutput{Image: image, Providers: []string{}, Settings: job.Settings}
+	if d := res.Detect; d.Builder != "" {
+		info, err := d.BuildInfo()
+		if err != nil {
+			return BuildOutput{}, temporal.NewNonRetryableApplicationError(err.Error(), "BuildInfo", nil)
+		}
+		out.Builder, out.Info, out.Settings = d.Builder, info, d.Effective.Settings
+		if d.Providers != nil {
+			out.Providers = d.Providers
+		}
+	}
+	return out, nil
+}
+
+// buildError maps BuildAndPush's errors. The non-retryable ones carry no
+// cause: a wrapped message could carry something from the source. Order
+// matters: ErrSymlinkEscape and ErrInvalidRoot wrap gitsrc.ErrInvalid.
+func buildError(err error) error {
+	var df *build.ErrDetectFailed
+	var tooLarge *build.RepoTooLargeError
+	switch {
+	case errors.Is(err, build.ErrSymlinkEscape):
+		return temporal.NewNonRetryableApplicationError("invalid_build_source: symlink points outside the repository", "InvalidSource", nil)
+	case errors.Is(err, build.ErrInvalidRoot):
+		msg := "invalid_root_directory"
+		var ire *build.InvalidRootError
+		if errors.As(err, &ire) && ire.Reason != "" {
+			msg += ": " + ire.Reason // Detect's own text: a reason, never the path
+		}
+		return temporal.NewNonRetryableApplicationError(msg, "InvalidRootDirectory", nil)
+	case errors.Is(err, gitsrc.ErrInvalid):
+		return temporal.NewNonRetryableApplicationError("invalid_build_source", "InvalidSource", nil)
+	case errors.As(err, &df):
+		// The scrubbed hints, one per line, without the "detect failed:" prefix.
+		msg := strings.Join(df.Hints, "\n")
+		if msg == "" {
+			msg = "detect_failed"
+		}
+		return temporal.NewNonRetryableApplicationError(msg, "DetectFailed", nil)
+	case errors.Is(err, build.ErrWorkerMisconfigured):
+		// Another attempt on this worker fails the same way (RAILPACK_VERBOSE
+		// set, no frontend); the message says nothing more (tenant-visible).
+		return temporal.NewNonRetryableApplicationError("worker_misconfigured", "WorkerMisconfigured", nil)
+	case errors.Is(err, build.ErrBuildTimeout):
+		// STAFF-2: a hung build would hang again; fail the deployment now.
+		// The message names only the step and the limit.
+		return temporal.NewNonRetryableApplicationError(err.Error(), "BuildTimeout", nil)
+	case errors.As(err, &tooLarge):
+		// FS-2: the same source is as large on every retry.
+		return temporal.NewNonRetryableApplicationError(tooLarge.Error(), "RepoTooLarge", nil)
+	}
+	return err // already scrubbed by the builder
 }
 
 func (a *Activities) MarkBuilt(ctx context.Context, in MarkBuiltInput) error {
-	// No builder or build info until Plan 4 Task 5 returns them from BuildImage.
-	err := a.Store.MarkBuilt(ctx, in.DeploymentID, in.Image, "", nil)
+	info := in.Info
+	if string(bytes.TrimSpace(info)) == "null" {
+		info = nil // a JSON null is no build info: store NULL
+	}
+	err := a.Store.MarkBuilt(ctx, in.DeploymentID, in.Image, in.Builder, info)
 	if errors.Is(err, store.ErrNotFound) {
 		return notFound("deployment", err)
 	}

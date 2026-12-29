@@ -710,3 +710,38 @@ func TestCheckRailpackVerbose(t *testing.T) {
 		}
 	}
 }
+
+// STAFF-4: every Builder field comes from the config, and the cache-key
+// secret is HKDF(ENV_ENCRYPTION_KEY, "build-cache-key").
+func TestNewImageBuilderWiresTheConfig(t *testing.T) {
+	key := bytes.Repeat([]byte{5}, 32)
+	cfg := config.Config{BuilderName: "b1", BuilderMemory: "3g", BuilderCPUs: 3, BuildTimeout: 7 * time.Minute,
+		MaxRepoBytes: 1 << 20, RailpackBin: "/opt/railpack", RailpackVersion: "0.46.2",
+		RailpackPrepareTimeout: 90 * time.Second, BuildWorkdir: "/tmp/w", EnvEncryptionKey: key}
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	r := runtime.ExecRunner{}
+	b, err := newImageBuilder(cfg, r, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := secrets.DeriveKey(key, "build-cache-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Name != "b1" || b.Memory != "3g" || b.CPUs != 3 || b.BuildTimeout != 7*time.Minute || b.MaxRepoBytes != 1<<20 ||
+		b.RailpackBin != "/opt/railpack" || b.RailpackFrontend != cfg.RailpackFrontend() || b.PrepareTimeout != 90*time.Second ||
+		b.WorkRoot != "/tmp/w" || b.Log != logger || b.R != r || !bytes.Equal(b.CacheKeySecret, want) {
+		t.Fatalf("builder %+v", b)
+	}
+	if !strings.Contains(b.RailpackFrontend, "@sha256:") {
+		t.Fatalf("frontend %q is not pinned by digest", b.RailpackFrontend)
+	}
+	if logs.Len() != 0 {
+		t.Fatalf("logged: %s", logs.String())
+	}
+	cfg.EnvEncryptionKey = nil
+	if _, err := newImageBuilder(cfg, r, logger); err == nil {
+		t.Fatal("a missing ENV_ENCRYPTION_KEY must refuse")
+	}
+}

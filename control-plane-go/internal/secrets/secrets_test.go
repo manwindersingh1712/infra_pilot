@@ -115,3 +115,49 @@ func TestFingerprint(t *testing.T) {
 		}
 	}
 }
+
+// CTO ruling 2026-12-30 (build cache isolation): DeriveKey is HKDF-SHA256,
+// empty salt, info = label, 32 bytes. The vectors were computed once and
+// pinned (cross-checked against an independent RFC 5869 implementation);
+// they must never change (every cache key and secrets-hash would).
+func TestDeriveKeyKnownAnswer(t *testing.T) {
+	master := make([]byte, 32)
+	for i := range master {
+		master[i] = byte(i + 1) // 0x01..0x20
+	}
+	for label, want := range map[string]string{
+		"build-cache-key":    "515eda8d05ae2373d76972697f63aa568cb138489cff910de77cb444ea3c3873",
+		"build-secrets-hash": "11464670db944732731c85496138e8efb011bbe2660f619b90acef4d77e9b994",
+	} {
+		got, err := DeriveKey(master, label)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hex.EncodeToString(got) != want {
+			t.Errorf("%s: %x, want %s", label, got, want)
+		}
+	}
+}
+
+func TestDeriveKeyLabelsDifferAndInputsAreChecked(t *testing.T) {
+	master := bytes.Repeat([]byte{7}, 32)
+	a, err := DeriveKey(master, "build-cache-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := DeriveKey(master, "build-secrets-hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a) != 32 || len(b) != 32 || bytes.Equal(a, b) || bytes.Equal(a, master) {
+		t.Fatalf("a %x b %x", a, b)
+	}
+	for _, m := range [][]byte{nil, make([]byte, 16), make([]byte, 31), make([]byte, 33)} {
+		if _, err := DeriveKey(m, "build-cache-key"); err == nil {
+			t.Errorf("master of %d bytes accepted", len(m))
+		}
+	}
+	if _, err := DeriveKey(master, ""); err == nil {
+		t.Error("empty label accepted")
+	}
+}

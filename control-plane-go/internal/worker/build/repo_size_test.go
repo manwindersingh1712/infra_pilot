@@ -39,26 +39,34 @@ func sizeSpec(t *testing.T) Spec {
 		ImageTag: "img:main", WorkDir: filepath.Join(t.TempDir(), "w"), ServiceType: "docker"}
 }
 
+// guardTypes cover both BuildAndPush branches: the legacy generated
+// Dockerfile (nodejs, its own checkRepoTree) and Detect (docker, app), whose
+// walk runs inside Detect (STAFF-7).
+var guardTypes = []string{"nodejs", "docker", "app"}
+
 // FS-2: a checkout over MAX_REPO_BYTES fails the build before buildx runs.
 func TestBuildAndPushRejectsOversizedRepo(t *testing.T) {
-	r := cloneRunner(func(repo string) {
-		_ = os.WriteFile(filepath.Join(repo, "Dockerfile"), []byte("FROM scratch\n"), 0o600)
-		_ = os.MkdirAll(filepath.Join(repo, "a", "b"), 0o750)
-		_ = os.WriteFile(filepath.Join(repo, "a", "b", "blob"), make([]byte, 100), 0o600)
-	})
-	b := newBuilder(r)
-	b.MaxRepoBytes = 64
-	s := sizeSpec(t)
-	err := b.BuildAndPush(context.Background(), s)
-	var tooLarge *RepoTooLargeError
-	if !errors.As(err, &tooLarge) || err.Error() != "repository checkout is larger than 64 bytes" {
-		t.Fatalf("err = %v", err)
-	}
-	if ranDocker(r) {
-		t.Fatalf("docker ran for an oversized repo:\n%s", strings.Join(r.Commands(), "\n"))
-	}
-	if _, err := os.Stat(s.WorkDir); !os.IsNotExist(err) {
-		t.Fatal("work dir should be removed")
+	for _, typ := range guardTypes {
+		r := cloneRunner(func(repo string) {
+			_ = os.WriteFile(filepath.Join(repo, "Dockerfile"), []byte("FROM scratch\n"), 0o600)
+			_ = os.MkdirAll(filepath.Join(repo, "a", "b"), 0o750)
+			_ = os.WriteFile(filepath.Join(repo, "a", "b", "blob"), make([]byte, 100), 0o600)
+		})
+		b := newBuilder(r)
+		b.MaxRepoBytes = 64
+		s := sizeSpec(t)
+		s.ServiceType = typ
+		err := pushErr(b, context.Background(), s)
+		var tooLarge *RepoTooLargeError
+		if !errors.As(err, &tooLarge) || err.Error() != "repository checkout is larger than 64 bytes" {
+			t.Fatalf("%s: err = %v", typ, err)
+		}
+		if ranDocker(r) {
+			t.Fatalf("%s: docker ran for an oversized repo:\n%s", typ, strings.Join(r.Commands(), "\n"))
+		}
+		if _, err := os.Stat(s.WorkDir); !os.IsNotExist(err) {
+			t.Fatalf("%s: work dir should be removed", typ)
+		}
 	}
 }
 
@@ -74,7 +82,7 @@ func TestRepoSizeDoesNotFollowSymlinks(t *testing.T) {
 	})
 	b := newBuilder(r)
 	b.MaxRepoBytes = 1024
-	if err := b.BuildAndPush(context.Background(), sizeSpec(t)); err != nil {
+	if err := pushErr(b, context.Background(), sizeSpec(t)); err != nil {
 		t.Fatalf("symlinked content must not count: %v", err)
 	}
 	if !ranDocker(r) {
@@ -96,25 +104,29 @@ func TestBuildAndPushRefusesEscapingSymlinks(t *testing.T) {
 		{{".", "s"}, {"s/s/../../victim/.nvmrc", ".nvmrc"}},
 		{{"../../..", "a/b/c/s"}, {"a/b/c/s/../outside", "Procfile"}},
 	}
-	for _, links := range layouts {
-		r := cloneRunner(func(repo string) {
-			_ = os.WriteFile(filepath.Join(repo, "Dockerfile"), []byte("FROM scratch\n"), 0o600)
+	for _, typ := range guardTypes {
+		for _, links := range layouts {
+			r := cloneRunner(func(repo string) {
+				_ = os.WriteFile(filepath.Join(repo, "Dockerfile"), []byte("FROM scratch\n"), 0o600)
+				for _, l := range links {
+					_ = os.MkdirAll(filepath.Dir(filepath.Join(repo, l[1])), 0o750)
+					_ = os.Symlink(l[0], filepath.Join(repo, l[1]))
+				}
+			})
+			s := sizeSpec(t)
+			s.ServiceType = typ
+			err := pushErr(newBuilder(r), context.Background(), s)
+			if !errors.Is(err, ErrSymlinkEscape) || !errors.Is(err, gitsrc.ErrInvalid) {
+				t.Fatalf("%s %q: err = %v", typ, links, err)
+			}
 			for _, l := range links {
-				_ = os.MkdirAll(filepath.Dir(filepath.Join(repo, l[1])), 0o750)
-				_ = os.Symlink(l[0], filepath.Join(repo, l[1]))
+				if strings.Contains(err.Error(), l[0]) {
+					t.Fatalf("error names the target: %v", err)
+				}
 			}
-		})
-		err := newBuilder(r).BuildAndPush(context.Background(), sizeSpec(t))
-		if !errors.Is(err, ErrSymlinkEscape) || !errors.Is(err, gitsrc.ErrInvalid) {
-			t.Fatalf("%q: err = %v", links, err)
-		}
-		for _, l := range links {
-			if strings.Contains(err.Error(), l[0]) {
-				t.Fatalf("error names the target: %v", err)
+			if ranDocker(r) {
+				t.Fatalf("%s: docker ran:\n%s", typ, strings.Join(r.Commands(), "\n"))
 			}
-		}
-		if ranDocker(r) {
-			t.Fatalf("docker ran:\n%s", strings.Join(r.Commands(), "\n"))
 		}
 	}
 }

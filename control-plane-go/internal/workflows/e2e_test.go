@@ -338,13 +338,15 @@ func TestE2EStarterRejectDuplicate(t *testing.T) {
 }
 
 // TestE2ERecordDeployHistory records a real DeployWorkflow history for
-// TestDeployWorkflowReplay. It runs only with RECORD_DEPLOY_HISTORY=1
-// (scripts/e2e-temporal.sh --record does that). Run it again whenever
-// DeployWorkflow changes in a way the replay test reports as nondeterministic.
+// TestDeployWorkflowReplay into recordedHistory. It runs only with
+// RECORD_DEPLOY_HISTORY=1 (scripts/e2e-temporal.sh --record does that). When
+// DeployWorkflow gets a new workflow.GetVersion, point recordedHistory at a
+// new file and record it, so the histories of every earlier version stay
+// replayed.
 func TestE2ERecordDeployHistory(t *testing.T) {
 	_ = e2eAddr(t)
 	if os.Getenv("RECORD_DEPLOY_HISTORY") != "1" {
-		t.Skip("set RECORD_DEPLOY_HISTORY=1 to rewrite testdata/deploy_history.json")
+		t.Skip("set RECORD_DEPLOY_HISTORY=1 to rewrite " + recordedHistory)
 	}
 	c := e2eClient(t)
 	tq, id := "e2e-record-"+rid(), "recordeddeploy000001"
@@ -362,7 +364,7 @@ func TestE2ERecordDeployHistory(t *testing.T) {
 	}
 	// The sticky task queue name carries this machine's host name.
 	b = stickyName.ReplaceAll(b, []byte(`"name": "sticky-queue"`))
-	if err := os.WriteFile("testdata/deploy_history.json", append(b, '\n'), 0o600); err != nil {
+	if err := os.WriteFile(recordedHistory, append(b, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }

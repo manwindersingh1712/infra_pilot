@@ -15,3 +15,10 @@
 - Dev stack runs from `control-plane-go/` (`cp_*` containers), Go API/worker via `go run` (pid files `~/cp-logs/go-{api,worker}.pid`), UI `~/cp-logs/cp-ui.pid`. Backups: `~/cp-backups/pre-cleanup-202612242226.dump`, `routes-pre-cleanup-202612242226/`, env key backup.
 - Subagents stall on the 10-minute watchdog: resume with SendMessage, split big rounds into smaller agents, tell them to background long commands and write records incrementally. zsh does not split `$VAR` (use bash for arrays). `caffeinate -i` keeps the Mac awake for long runs.
 - `go test -race ./...` combined runs linger ~16 min on `internal/runtime` (leaked child process, backlog OBS-1); run packages one by one if it stalls.
+
+## Update after the context save
+- Task 0 DONE: `e823d90` (plan refreshed, Railpack v0.46.2, frontend digest recorded; record `review/plan4/task-0.md` with 7 needs-CTO items CTO-1..7).
+- CTO rulings on CTO-1..7 dispatched to a CTO subagent: it appends "2026-12-29 Plan 4 Task 0 rulings (CTO)" to `review/decisions.md`, replaces the [CTO-n] markers in the plan, and commits ("docs: Plan 4 CTO rulings on Task 0 (CTO-1..7)"). If that commit is missing after a resume, re-dispatch it.
+- Then: Task 1 (migration `00005_railway.sql` + store for service settings) with the full review gate.
+- CTO rulings DONE: `d93c998` (decisions.md "2026-12-29 Plan 4 Task 0 rulings (CTO)"; plan updated; [CTO-n] markers replaced). Key: mise baked + checksum-pinned in the worker image and symlinked into /tmp/railpack (CTO-1); allow-listed env for every exec'd command, buildx secrets by worker-chosen ids, HMAC secrets-hash (CTO-2, Task 6); async detect via outbox + `DetectRun` table in migration 00005 (CTO-3); NEW Task 6a SSRF guard before Task 7 (CTO-4); `PATCH /services/:id` rename in P2-1 (CTO-5); PreDeploy 1 attempt/15 min, 4h window kept (CTO-6); railpack.json surfaced (CTO-7); NEW Task 4 guard: refuse absolute/out-of-repo symlinks (`invalid_build_source`). Mandatory Security review on Tasks 3, 4, 6, 6a, 11.
+- **Exact next step: Plan 4 Task 1** (migration `00005_railway.sql` incl. `DetectRun`, store for service settings) with the full gate. Nothing is running.

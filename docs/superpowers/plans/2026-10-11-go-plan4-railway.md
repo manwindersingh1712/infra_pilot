@@ -6,7 +6,9 @@
 
 **Architecture:** The worker's build step (`internal/worker/build`) gains `Detect` (builder choice and Railpack `prepare`) and builds either the repo Dockerfile or the Railpack plan in the existing isolated buildx builder (`cp-builder`). Service settings live in new `Service` columns, merged with an optional repo config file (repo wins, as on Railway). The deploy workflow gains a pre-deploy step, HTTP health checks and port discovery behind `workflow.GetVersion`. Variables are resolved inside the activities (`${{svc.VAR}}`, `${{shared.VAR}}`, `INFRAPILOT_*`), so plaintext never enters workflow history. The API and UI from Plan 2 get the new create flow, a Settings tab and the detect preview.
 
-**Tech Stack:** Go, Temporal Go SDK, Railpack CLI **v0.40.1** (MIT; BuildKit frontend `ghcr.io/railwayapp/railpack-frontend:v0.40.1`), docker buildx, `github.com/BurntSushi/toml`, Postgres 16 (goose), React 19 + Vite UI.
+**Tech Stack:** Go 1.27, Temporal Go SDK, Railpack CLI **v0.46.2** (MIT; BuildKit frontend `ghcr.io/railwayapp/railpack-frontend:v0.46.2`, index digest `sha256:89ecf01c32063c9b554e775e6dd47e35bc27f8645edb00350d6ed1caf0585a0a`), docker buildx, `github.com/BurntSushi/toml`, Postgres 16 (goose), React 19 + Vite UI.
+
+**Refreshed 2026-12-29 (Task 0)** against `go-migration` after Plans 2 and 3: paths, migration numbers (`00005`/`00006`), names and the Railpack pin are current. Every deviation is in `review/plan4/task-0.md`. The seven design questions the refresh found (CTO-1..7) were ruled on the same day (`review/decisions.md`, "2026-12-29 Plan 4 Task 0 rulings (CTO)"); each ruling is written into the task it affects (tagged "CTO-n ruling"), and Task 6a (SSRF guard) was inserted before Task 7.
 
 **Spec:** this document is the design record (no separate spec). Background: the 2026-10-11 discussion. Railway uses Railpack (successor of Nixpacks) when there is no Dockerfile, injects `PORT`, and supports config as code and reference variables. Sources: https://blog.railway.com/p/introducing-railpack, https://railpack.com/platforms/running-railpack-in-production, https://railpack.com/config/environment-variables, https://github.com/railwayapp/railpack.
 
@@ -14,25 +16,27 @@
 
 ## Prerequisites (do not start before all are true)
 
-- Plans 1, 2 and 3 are executed and their gates passed (START-HERE §5 tracker).
-- The Plan 1 rollback window is closed, the Go API serves the UI, and Node is frozen (`control-plane/FROZEN.md`).
-- A fresh DB backup exists (`pg_dump`), plus the `ENV_ENCRYPTION_KEY` backup.
-- Railpack installed locally at the pinned version (Task 3 adds the script).
+- Plans 1, 2 and 3 are executed and their gates passed (START-HERE §5 tracker). Met: Plan 3 final gate GO on 2026-12-23 (`review/decisions.md`), hand-off recorded in `db09e76`.
+- The Plan 1 rollback window is closed, the Go API serves the UI, and Node is frozen (`control-plane/FROZEN.md`). Met (decisions 2026-10-15).
+- A fresh DB backup exists (`pg_dump`), plus the `ENV_ENCRYPTION_KEY` backup. Take it right before Task 1 runs its migration on the dev DB.
+- Railpack installed locally at the pinned version (Task 3 adds the script). Not yet: `railpack` is not on this Mac's PATH (2026-12-29), Task 3 installs it.
 
 ## Task 0: Refresh this plan against the code as it is at pickup time
 
 This plan was written on 2026-10-11 while Plan 2 was at Task 3. Plans 2-3 will change files it touches.
 
-- [ ] Re-read: `control-plane-go/internal/api/services.go`, `internal/api/canvas.go` (or wherever Plan 2 put the canvas handlers), `internal/workflows/{activities.go,deploy.go,names.go}`, `internal/worker/build/builder.go`, `internal/runtime/{docker.go,exec.go}`, `internal/store/{models.go,services.go,deployments.go,envvars.go}`, `cp-ui/src/lib/api.ts`, `cp-ui/src/components/{CreateServiceModal.tsx,ServiceDetailsPanel.tsx}`, the worker Dockerfile and compose file Plan 3 created, and the latest migration number in `control-plane-go/migrations/`.
-- [ ] Check the latest Railpack release (`gh api repos/railwayapp/railpack/releases/latest --jq .tag_name`). If it's newer than v0.40.1, pin the newer one everywhere this plan says v0.40.1 and record why in `review/plan4/task-0.md`.
-- [ ] Update the file paths, migration numbers and function names in this plan to match, and record each deviation in `review/plan4/task-0.md`. A change of design goes to the CTO (`review/decisions.md`).
-- [ ] Commit the refreshed plan by explicit path.
+- [x] Re-read: `control-plane-go/internal/api/services.go`, `internal/api/canvas.go` (or wherever Plan 2 put the canvas handlers), `internal/workflows/{activities.go,deploy.go,names.go}`, `internal/worker/build/builder.go`, `internal/runtime/{docker.go,exec.go}`, `internal/store/{models.go,services.go,deployments.go,envvars.go}`, `cp-ui/src/lib/api.ts`, `cp-ui/src/components/{CreateServiceModal.tsx,ServiceDetailsPanel.tsx}`, the worker Dockerfile and compose file Plan 3 created, and the latest migration number in `control-plane-go/migrations/`. (Worker image: `control-plane-go/cmd/worker/Dockerfile`; compose: `control-plane-go/docker-compose.yml` + `docker-compose.prod.yml`; latest migration `00004_refresh_family.sql`.)
+- [x] Check the latest Railpack release (`gh api repos/railwayapp/railpack/releases/latest --jq .tag_name`). If it's newer than v0.40.1, pin the newer one everywhere this plan says v0.40.1 and record why in `review/plan4/task-0.md`. (v0.46.2.)
+- [x] Update the file paths, migration numbers and function names in this plan to match, and record each deviation in `review/plan4/task-0.md`. A change of design goes to the CTO (`review/decisions.md`).
+- [x] Commit the refreshed plan by explicit path.
 
 ## Global Constraints
 
 - Never edit or delete `control-plane/` (frozen Node reference).
 - Goose owns the schema. Never run `prisma migrate`.
-- Every new `docker run` keeps `--cap-drop ALL`, `--security-opt no-new-privileges`, the `Limits` (memory, CPUs, pids) and a project network, just like `runtime.Docker.runArgs` today.
+- Every new `docker run` keeps `--cap-drop ALL`, `--security-opt no-new-privileges`, the `Limits` (memory, CPUs, pids) and a project network, just like `runtime.Docker.runArgs` (and `Docker.limitArgs`) today.
+- Go code never runs a program through `sh`/`bash` (CI step "Forbid shell invocation" greps for `exec.Command*(…"sh"` and `.Run(ctx, dir, "sh"`; engineer brief rule 9). `sh -c` appears only as the command *inside* a container (`docker run … <image> sh -c …`), as the managed Redis `Cmd` already does. Run `gosec -quiet -exclude=G204 ./...` before every commit.
+- Build-step bounds from Plan 3 stay: git steps 5 min each (`defaultGitStepTimeout`), `BUILD_TIMEOUT` (default 20 min, max 25, non-retryable `BuildTimeout`), `MAX_REPO_BYTES` (default 500 MiB, non-retryable `RepoTooLarge`), push 10 min, all inside the `BuildImage` StartToClose of 30 min (ScheduleToClose 45 min). Railpack `prepare` runs inside the same activity, so its timeout comes out of that budget.
 - Plaintext secrets (env values, generated passwords, build secrets, repo tokens) never appear in workflow inputs/results/heartbeats, command arguments, logs or error messages. The existing rule: errors name keys, never values.
 - Untrusted repo content is only read by `railpack prepare` (static analysis, no repo code runs) and the config-file parser, and only built inside `cp-builder`. Repo files are opened through `os.Root` (no symlink escape). Config files are capped at 64 KiB.
 - The Railpack CLI version and frontend image tag are the same pinned version.
@@ -55,7 +59,7 @@ This plan was written on 2026-10-11 while Plan 2 was at Task 3. Plans 2-3 will c
 
 | Area | Railway | Infra Pilot after Plan 4 |
 |---|---|---|
-| Builder | Dockerfile if present, else Railpack | Same: explicit setting → Dockerfile at `dockerfilePath`/root → Railpack v0.40.1 |
+| Builder | Dockerfile if present, else Railpack | Same: explicit setting → Dockerfile at `dockerfilePath`/root → Railpack v0.46.2 |
 | Languages | Node, Bun, Deno, Python, Go, PHP, Ruby, Java, .NET, Rust, Elixir, static/SPA, shell | Same set (Railpack) |
 | Service kinds | Repo, Docker image, Database, Empty | `app`, `image`, `postgres`, `mysql`, `redis`, `mongodb` |
 | Overrides | Root dir, build/start cmd, Dockerfile path, pre-deploy, healthcheck, restart policy, target port | Same, Settings tab |
@@ -73,36 +77,43 @@ This plan was written on 2026-10-11 while Plan 2 was at Task 3. Plans 2-3 will c
 
 ## Existing code to reuse (do not rewrite)
 
-- `internal/worker/build/builder.go`: `BuildAndPush`, `checkoutRef`, `git`, `gitSafe`, `EnsureBuilder`, `fail` (scrubbing), `writeDockerfile`'s `os.Root` pattern.
-- `internal/workflows/activities.go`: `BuildImage`, `RunContainer`, `WaitHealthy`, `SwitchRoute`, `RevertRoute`, `EnsureCredentials`, `EnsureVolume`, `decryptedEnv`, `merge`, `keepAlive`.
-- `internal/workflows/names.go`: `Managed`, `ManagedImage`, `ServiceAlias`, `NetworkName`, `VolumeName`, `TenantCaps`.
-- `internal/runtime/docker.go`: `RunSpec`, `runArgs`, `Probe` (busybox `ProbeImage`), `DetectContainerPort` (kept as a hint), `checkImage`, `checkName`. `internal/runtime/exec.go`: `Runner`, `ExecRunner`, bounded `headBuffer`/`tailBuffer`.
-- `internal/store`: `Type*` consts, `IsManaged`, `NeedsRepo`, `ValidServiceType`, `Job`/`GetJob`, `MarkBuilt`, `EnvMap`, `InsertEnvVarIfAbsent`.
-- `internal/secrets`: `Box.Encrypt`, `Box.Decrypt`, `RandomPassword`. `internal/gitsrc`: `Validate`, `ValidImageTag`, `Scrub`, `RedactURL`.
-- `internal/logs/redis.go`: `Redis.Write(ctx, logs.Entry{DeploymentID, Source, Message, Timestamp})`.
-- `testutil.FakeRunner`, `testutil.Seed`, the Plan 2 API harness (`newHarness`, `hs.do`, `hs.token`, `expectStatus`).
+- `internal/worker/build/builder.go`: `Builder{R, Name, Memory, CPUs, Log, BuildTimeout, MaxRepoBytes}`, `BuildAndPush` (clone → `checkoutRef` → `checkRepoSize` → generated Dockerfile for legacy types → `EnsureBuilder` → `docker buildx build --builder <b.Name> --load -t <image> .` under `BUILD_TIMEOUT` → `docker push` under `pushTimeout`), `git` (per-step timeout), `gitSafe`/`gitArgs`, `fail` (scrubbing), `writeDockerfile`'s `os.Root` pattern, `checkRepoSize` (an `os.Root` walk that never follows symlinks), `ErrBuildTimeout`, `RepoTooLargeError`. Legacy generators: `GenerateDockerfile` in `dockerfile.go`.
+- `internal/workflows/activities.go`: `LoadJob` (nils `RepoURL`), `Claim`, `ClaimDeploy` (retryable `ServiceBusy`), `BuildImage` (returns the image string; maps `gitsrc.ErrInvalid` → `invalid_build_source`, `ErrBuildTimeout` → `BuildTimeout`, `RepoTooLargeError` → `RepoTooLarge`, all non-retryable), `MarkBuilt(MarkBuiltInput{DeploymentID, Image})`, `RunContainer`, `WaitHealthy`, `SwitchRoute`, `RevertRoute`, `RetirePrevious`, `EnsureCredentials`, `EnsureVolume`, `decryptedEnv`, `merge`, `keepAlive`; `ActivityConfig` (`DefaultContainerPort`, `HealthTimeout`, `HealthInterval`, `LegacyVolumeRoot`, …); interfaces `ContainerRuntime`, `Router`, `ImageBuilder`, `LogStarter`.
+- `internal/workflows/deploy.go`: `DeployWorkflow` → `deploy()` with the `stage` struct and the activity option helpers (`shortOptions`, `buildOptions`, `claimDeployOptions`, `runOptions`, `routeOptions`, `commitOptions`, `healthOptions`, `healthStartToClose` = 11 min). `staleness_test.go` (`TestDeployingStaleWindowExceedsDeployPhase`) sums every deploy-phase activity's worst case and must stay below `store.DeployingStaleAfter` (4 h, STAFF-3). `replay_test.go` replays `testdata/deploy_history.json`.
+- `internal/workflows/names.go`: `TaskQueue` (`"deployments"`), `DeployWorkflowID`, `ContainerName`, `ServiceAlias`, `NetworkName`, `VolumeName`, `TenantCaps`, `Managed`, `ManagedImage`.
+- `internal/runtime/docker.go`: `RunSpec`, `runArgs` (hard-codes `--restart unless-stopped` today), `limitArgs`, `Probe` (busybox `ProbeImage`, `nc -z`), `DetectContainerPort` (kept as a hint), `checkImage`, `checkName`, `ValidEnvKey`, `validateEnv`, `writeEnvFile`. `internal/runtime/exec.go`: `Runner`, `ExecRunner` (git only gets `gitEnv`: allow-listed variables, an empty private `HOME`, `GIT_CONFIG_NOSYSTEM`, PROD-F2; every other command inherits the worker's environment), bounded `headBuffer`/`tailBuffer`, `firstArg`. `internal/runtime/logstream.go`: `runtime.LogSink` (`Write(ctx, logs.Entry)`, implemented by `*logs.Redis`), `maxLogLine` (16 KiB), `sinkTimeout`.
+- `internal/store`: `Type*` consts, `IsManaged`, `NeedsRepo`, `ValidServiceType`, `ReservedEnvKey`, `Job`/`GetJob`, `MarkBuilt`, `ClaimDeploy`/`DeployingStaleAfter`, `InTx`, `CreateOutboxEvent`, `EnvMap`, `InsertEnvVarIfAbsent`, `ReplaceEnvVarIfEquals`.
+- `internal/secrets`: `Box.Encrypt`, `Box.Decrypt`, `RandomPassword`. `internal/gitsrc`: `Validate`, `ValidRepoURL`, `ValidBranch`, `ValidRef`, `ValidImageTag`, `Scrub`, `RedactURL`, `ErrInvalid`.
+- `internal/logs/redis.go`: `(*Redis).Write(ctx, logs.Entry{DeploymentID, Source, Message, Timestamp})`. `logs.Entry.Source` is `stdout | stderr | system` today; the API filters with `?sources=` against `validSources` in `internal/api/logs.go`.
+- `internal/config/config.go`: the `num`, `duration`, `size`, `bytesIn` parsers with bounds; `RequireWorker`. `cmd/worker/startup.go`: `checkGitVersion` (pattern for `CheckRailpack`), `registerWorkflowsAndActivities`, `newActivities`.
+- `testutil.FakeRunner` (`Handle func(Call) (string, error)`, `Commands()`), `testutil.Seed`, `testutil.RunWithPostgres`/`NeedDB`, the Plan 2 API harness (`newHarness`, `newHarnessWith`, `hs.do`, `hs.token`, `expectStatus`, `decode`).
 
 ## File structure (new or changed)
 
 ```
 control-plane-go/
-  migrations/00004_railway.sql               # Part 1 (renumber in Task 0 if needed)
-  migrations/00005_railway_data.sql          # Part 2
+  migrations/00005_railway.sql               # Part 1 (00004 is refresh_family, Plan 2)
+  migrations/00006_railway_data.sql          # Part 2
   internal/svcconfig/{settings.go, repoconfig.go, merge.go}      (+ _test.go)
-  internal/worker/build/{detect.go, railpack.go, hints.go, builder.go (changed), dockerfile.go (deleted in Task 13)}
-  internal/worker/build/testdata/repos/{express,nextjs,vite-spa,fastapi,gohttp,dockerfile,monorepo,ignores-port}/
-  internal/worker/build/testdata/railpack-info-*.json            # golden files captured from the real CLI
+  internal/worker/build/{detect.go, railpack.go, hints.go, logsink.go, builder.go (changed), dockerfile.go (deleted in Task 13)}
+  internal/worker/build/testdata/repos/{express,nextjs,vite-spa,fastapi,gohttp,dockerfile,monorepo,ignores-port,no-start,empty}/
+  internal/worker/build/testdata/railpack-{info,plan}-*.json     # golden files captured from the real CLI
   internal/runtime/{exec.go (RunEnv, RunStream), docker.go (ListeningPorts, HTTPProbe, RunOnce, restart)}
   internal/runtime/netstat.go                                     # /proc/net/tcp parser
-  internal/workflows/{activities.go, deploy.go, detect.go, names.go, vars.go}
-  internal/store/{models.go, services.go, deployments.go, projectvars.go}
-  internal/api/{services.go, settings.go, detect.go, variables.go}
-  cmd/migrate/convert.go                                          # convert-services
+  internal/workflows/{activities.go, deploy.go, detect.go, names.go, vars.go, staleness_test.go, testdata/*.json}
+  internal/store/{models.go, services.go, deployments.go, detectruns.go, events.go, projectvars.go}
+  internal/gitsrc/hostguard.go                                    # Task 6a SSRF guard
+  internal/api/{services.go, settings.go, detect.go, variables.go, deployments.go, logs.go (validSources), server.go (routes)}
+  internal/config/config.go                                       # RAILPACK_* settings
+  cmd/worker/{main.go, startup.go, Dockerfile}                    # CheckRailpack, DetectWorkflow registration, Railpack in the image
+  cmd/migrate/{main.go, convert.go}                               # convert-services
+  docker-compose.prod.yml, .env.production.example                # worker: RAILPACK_* vars (mise baked in the image, no mount; CTO-1)
   scripts/install-railpack.sh
 cp-ui/src/
   components/NewServiceMenu.tsx, DetectCard.tsx, ServiceSettingsTab.tsx, VariablesTab.tsx
-  components/{CreateServiceModal.tsx, ServiceDetailsPanel.tsx} (changed)
-  lib/api.ts (new calls)
+  components/{CreateServiceModal.tsx, ServiceDetailsPanel.tsx, LogViewer.tsx, ServiceNode.tsx, DeleteServiceDialog.tsx, DeploymentStageTracker.tsx} (changed)
+  lib/api.ts (new typed calls on top of apiFetch), lib/errors.ts (new error codes)
+cp-ui/scripts/check-api-logic.ts                                  # `npm run check:logic` (CI): cover new pure helpers
 ```
 
 ---
@@ -112,12 +123,15 @@ cp-ui/src/
 ### Task 1: Migration and store for service settings
 
 **Files:**
-- Create: `control-plane-go/migrations/00004_railway.sql`
-- Modify: `internal/store/models.go`, `internal/store/services.go`, `internal/store/deployments.go`
-- Test: `internal/store/services_test.go`, `internal/store/deployments_test.go`, `internal/db` migration test (expected goose rows come from the embedded migrations, so nothing to edit there)
+- Create: `control-plane-go/migrations/00005_railway.sql`
+- Modify: `internal/store/models.go`, `internal/store/services.go`, `internal/store/deployments.go`, `internal/api/services.go` (`deleteService`'s managed-type check), `internal/workflows/activities.go` (`MarkBuilt` caller)
+- Test: `internal/store/services_test.go` (new file; services tests live in `owner_test.go`/`teardown_test.go` today), `internal/store/deployments_test.go`, `internal/db/migrate_integration_test.go` (next to `TestMigration00004RefreshFamily`; expected goose rows come from the embedded migrations, so nothing else to edit there)
 
 **Interfaces:**
-- Produces: `store.TypeApp = "app"`, `store.TypeImage = "image"`, `store.TypePostgres = "postgres"`, `store.TypeMySQL = "mysql"`; `store.IsLegacyBuildType(t) bool` (nodejs/nextjs/react/docker); `store.ServiceSettings{RootDirectory, Builder, DockerfilePath, BuildCommand, StartCommand, PreDeployCommand, HealthcheckPath *string; HealthcheckTimeout, RestartMaxRetries, TargetPort *int; RestartPolicy string; Image *string}`; `Service.Settings ServiceSettings` (JSON `settings`); `(*Store).UpdateServiceSettings(ctx, id string, s ServiceSettings) error`; `Job.Settings ServiceSettings`, `Job.Image` for image services as `Job.SourceImage *string`; `Deployment.Builder *string`, `Deployment.BuildInfo json.RawMessage`, `Deployment.Warnings []string`; `(*Store).MarkBuilt(ctx, id, image string, builder string, info json.RawMessage) error` (signature change); `(*Store).AddDeploymentWarning(ctx, id, msg string) error`.
+- Produces: `store.TypeApp = "app"`, `store.TypeImage = "image"`, `store.TypePostgres = "postgres"`, `store.TypeMySQL = "mysql"`; `store.IsLegacyBuildType(t) bool` (nodejs/nextjs/react/docker); `store.ServiceSettings{RootDirectory, Builder, DockerfilePath, BuildCommand, StartCommand, PreDeployCommand, HealthcheckPath *string; HealthcheckTimeout, RestartMaxRetries, TargetPort *int; RestartPolicy string; Image *string}`; `Service.Settings ServiceSettings` (JSON `settings`); `(*Store).UpdateServiceSettings(ctx, id string, s ServiceSettings) error`; `Job.Settings ServiceSettings`, `Job.Image` for image services as `Job.SourceImage *string`, and `Job.Providers []string` (from the deployment's `buildInfo`, read by Task 8 for `NODE_ENV`); `Deployment.Builder *string`, `Deployment.BuildInfo json.RawMessage`, `Deployment.Warnings []string` (JSON `[]` when empty, never `null`); `(*Store).MarkBuilt(ctx, id, image string, builder string, info json.RawMessage) error` (signature change); `(*Store).AddDeploymentWarning(ctx, id, msg string) error`.
+- CTO-3 ruling (async detect): `00005` also creates `"DetectRun"("id" TEXT PK, "serviceId" FK → Service ON DELETE CASCADE, "status" TEXT NOT NULL DEFAULT 'queued' CHECK IN ('queued','running','done','failed'), "result" JSONB, "createdAt", "updatedAt")` with an index on `("serviceId","createdAt")`; Down drops it. Store: `CreateDetectRun(ctx, tx, serviceID) (id, error)` (deletes the service's older finished runs in the same tx), `PendingDetectRun(ctx, serviceID, maxAge)`, `GetDetectRunForOwner(ctx, userID, serviceID, runID)`, `StartDetectRun`, `FinishDetectRun(ctx, id, status, result json.RawMessage)`, and event `store.EventDetectRequested = "detect.requested"` in `store/events.go`. Tests: round trip, cascade on service delete, owner check.
+- `serviceCols`/`scanService` and `deploymentCols`/`scanDeployment` gain the new columns, so every list, owner and canvas query returns them (`publicService` still redacts the repo URL). `GetJob`'s join reads the settings, `image` and the deployment's `buildInfo` providers.
+- `internal/api/services.go` `deleteService` hard-codes `TypeMongoDB || TypeRedis` for `purge_choice_required`: switch it to `store.IsManaged`, so Postgres and MySQL need the explicit data choice too (test in `services_test.go` of the api package).
 
 Migration (`-- +goose NO TRANSACTION`, because `ALTER TYPE ... ADD VALUE` can't share a transaction with statements that use the new values):
 ```sql
@@ -154,18 +168,18 @@ ALTER TABLE "Service" DROP COLUMN "image", DROP COLUMN "targetPort", DROP COLUMN
 ```
 Today's `restart unless-stopped` corresponds to `always`. The `on_failure` default is Railway's. Note it as a behaviour change for Product, since existing services keep `unless-stopped` until Task 10 reads the column.
 
-- [ ] **Step 1: Failing tests.** `TestServiceSettingsRoundTrip`: create an `app` service, `UpdateServiceSettings` with every field set, and `GetService` returns them; JSON has `settings.rootDirectory` etc. and `null` for unset. `TestServiceSettingsCheckConstraints`: `targetPort` 0 / 70000, `healthcheckTimeout` 601, `builder` "nixpacks" → error. `TestMarkBuiltStoresBuildInfo`: `buildInfo` round-trips as JSON, `builder` set. `TestAddDeploymentWarning`: two warnings → `["a","b"]`. `TestEnumValuesAfterMigrate`: `INSERT ... 'app'`, `'image'`, `'postgres'`, `'mysql'` succeed. `TestMigrateDownUp00004`: goose down one + up one leaves the schema identical (compare `information_schema.columns`).
+- [ ] **Step 1: Failing tests.** `TestServiceSettingsRoundTrip`: create an `app` service, `UpdateServiceSettings` with every field set, and `GetService` returns them; JSON has `settings.rootDirectory` etc. and `null` for unset. `TestServiceSettingsCheckConstraints`: `targetPort` 0 / 70000, `healthcheckTimeout` 601, `builder` "nixpacks" → error. `TestMarkBuiltStoresBuildInfo`: `buildInfo` round-trips as JSON, `builder` set. `TestAddDeploymentWarning`: two warnings → `["a","b"]`. `TestEnumValuesAfterMigrate`: `INSERT ... 'app'`, `'image'`, `'postgres'`, `'mysql'` succeed. `TestMigration00005Railway` (in `internal/db/migrate_integration_test.go`): goose down one + up one leaves the schema identical (compare `information_schema.columns`), and existing `Service` rows get `builder='auto'`, `restartPolicy='on_failure'`, `restartMaxRetries=10`, `Deployment.warnings='[]'`. `deleteService` of a `postgres` service without `purgeData` → 400 `purge_choice_required`.
 - [ ] **Step 2:** Run `go test -race ./internal/store/ ./internal/db/` in the background with a log. Expected: FAIL (unknown columns).
-- [ ] **Step 3:** Write the migration, the struct fields, `serviceCols`/`scanService`, `GetJob` (join the settings and `image`), `UpdateServiceSettings`, the new `MarkBuilt`, and `AddDeploymentWarning` (`jsonb` append, `"warnings" || to_jsonb($2::text)`). Update `IsManaged` to include postgres/mysql, `NeedsRepo` to include `app` (plus legacy types), and `ValidServiceType`.
-- [ ] **Step 4:** Tests pass. Fix every `MarkBuilt` caller (`activities.go`): pass `""` and `nil` until Task 5.
-- [ ] **Step 5:** Commit `feat(go): service settings, new service types and build info columns (00004)`.
+- [ ] **Step 3:** Write the migration, the struct fields, `serviceCols`/`scanService`, `deploymentCols`/`scanDeployment`, `GetJob` (join the settings, `image` and providers), `UpdateServiceSettings`, the new `MarkBuilt`, and `AddDeploymentWarning` (`jsonb` append, `"warnings" || to_jsonb($2::text)`). Update `IsManaged` to include postgres/mysql, `NeedsRepo` to include `app` (plus legacy types), and `ValidServiceType`. Note: with postgres/mysql in `IsManaged` a deploy skips the build, but `workflows.Managed` has no entry for them until Part 2 Task 4, so `RunContainer` fails such a deploy with the existing non-retryable `image_not_built_yet`. Add a deploy_test case pinning that (no container started) until Part 2 Task 4 replaces it.
+- [ ] **Step 4:** Tests pass. Fix every `MarkBuilt` caller (`Activities.MarkBuilt` in `activities.go`, store tests): pass `""` and `nil` until Task 5.
+- [ ] **Step 5:** Commit `feat(go): service settings, new service types and build info columns (00005)`.
 - [ ] **Review gate.**
 
 ### Task 2: `internal/svcconfig`: settings validation, repo config files, merge
 
 **Files:**
 - Create: `internal/svcconfig/settings.go`, `repoconfig.go`, `merge.go` + tests
-- Modify: `go.mod` (`github.com/BurntSushi/toml`)
+- Modify: `go.mod` (`github.com/BurntSushi/toml`; not a dependency yet). Run `govulncheck` with the brief's `perl alarm` wrapper after adding it.
 
 **Interfaces:**
 - Consumes: `store.ServiceSettings`.
@@ -177,7 +191,8 @@ Rules:
 - `healthcheckPath`: starts with `/`, ≤ 512 bytes, printable ASCII.
 - `dockerfilePath`: same rule as `rootDirectory`, relative to the root directory.
 - Ports and timeouts are in the DB CHECK ranges. `restartPolicy` is one of the three values.
-- File lookup order: `infrapilot.json`, then `railway.json`, then `railway.toml`. The first one present wins, and only one is read. Size cap 64 KiB (`ErrInvalid`: "config file too large"). Opened with `root.Open` (no symlink escape); a symlinked config file is rejected.
+- File lookup order: `infrapilot.json`, then `railway.json`, then `railway.toml`. The first one present wins, and only one is read. Size cap 64 KiB (`ErrInvalid`: "config file too large"). Opened with `root.Open` (no symlink escape); a symlinked config file is rejected (`root.Lstat` first: `os.Root` still follows a symlink whose target stays inside the repo). Read through an `io.LimitReader` of 64 KiB + 1, never `root.ReadFile` on an unbounded file.
+- Railpack itself also reads `railpack.json` (or `--config-file`, or the app variable `RAILPACK_CONFIG_FILE`) from the build context. This plan does not parse it, so its settings have no `Origin` entry. CTO-7 ruling: honour it (Railway parity) and surface it; Task 4 reports it in `DetectResult` and refuses a symlinked one, and Task 6 never passes `RAILPACK_CONFIG_FILE` to `prepare`.
 - Railway mapping: `build.builder` (`DOCKERFILE`→dockerfile, `RAILPACK`→railpack, `NIXPACKS`→railpack, with a warning "NIXPACKS is treated as RAILPACK"), `build.buildCommand`, `build.dockerfilePath`, `deploy.startCommand`, `deploy.preDeployCommand` (string, or an array joined with ` && `, as Railway allows), `deploy.healthcheckPath`, `deploy.healthcheckTimeout`, `deploy.restartPolicyType` (`ON_FAILURE`/`ALWAYS`/`NEVER`), `deploy.restartPolicyMaxRetries`. Unknown keys are ignored but collected into `RepoConfig.Ignored []string`, so the UI can say "ignored: deploy.numReplicas". `infrapilot.json` uses the same shape (`build`, `deploy`), plus `rootDirectory` is *not* allowed in the file (Railway sets it outside the repo too).
 - Merge: a repo value overrides the dashboard (Railway behaviour). Every field records its origin.
 
@@ -189,24 +204,31 @@ Rules:
 
 **Files:**
 - Create: `control-plane-go/scripts/install-railpack.sh`
-- Modify: `internal/config/config.go` (+ test), `cmd/worker/main.go`, the worker Dockerfile from Plan 3, `.claude/CLAUDE.md` env-var list
+- Modify: `internal/config/config.go` (+ `config_test.go`), `cmd/worker/main.go` and `cmd/worker/startup.go` (+ `startup_test.go`; the check sits next to `checkGitVersion`), `cmd/worker/Dockerfile`, `docker-compose.prod.yml` (worker service: `RAILPACK_MISE_BIN`, optional `RAILPACK_GITHUB_TOKEN`; `/tmp` stays a `noexec` tmpfs, CTO-1 ruling), `.env.production.example` (commented `RAILPACK_*` lines with the defaults), `docs/superpowers/runbook/prod-compose.md`, `.claude/CLAUDE.md` env-var list
 
 **Interfaces:**
-- Produces: `config.Config.RailpackBin` (`RAILPACK_BIN` [railpack]), `config.Config.RailpackVersion` (`RAILPACK_VERSION` [0.40.1], `^\d+\.\d+\.\d+$`), `config.Config.RailpackFrontend()` → `"ghcr.io/railwayapp/railpack-frontend:v" + RailpackVersion`; `config.Config.RailpackPrepareTimeout` (`RAILPACK_PREPARE_TIMEOUT_SECONDS` [120, max 600]); `build.CheckRailpack(ctx, r runtime.Runner, bin, version string) error`.
+- Produces: `config.Config.RailpackBin` (`RAILPACK_BIN` [railpack]), `config.Config.RailpackVersion` (`RAILPACK_VERSION` [0.46.2], `^\d+\.\d+\.\d+$`), `config.Config.RailpackFrontend()` → `"ghcr.io/railwayapp/railpack-frontend:v" + RailpackVersion`; `config.Config.RailpackPrepareTimeout` (`RAILPACK_PREPARE_TIMEOUT_SECONDS` [120, max 600], parsed with the existing `num` helper like `HEALTH_TIMEOUT_SECONDS`); `build.CheckRailpack(ctx, r runtime.Runner, bin, version string) error`. The `Config.LogValue` output gains the three settings (no secrets among them).
 
-- `install-railpack.sh <version> <dest-dir>` downloads the release asset for the host OS/arch from `https://github.com/railwayapp/railpack/releases/download/v<version>/`, verifies its sha256 against the release's checksum file (aborts on mismatch or a missing checksum), and installs to `<dest-dir>/railpack`. No `curl | sh`. It uses `set -euo pipefail` and works on macOS (no `timeout`; use `curl --max-time`).
-- The worker Dockerfile runs the same script at the pinned version and fails the image build if the checksum fails.
-- `CheckRailpack` runs `railpack --version` and requires the version string to contain the pinned version. The worker exits at startup with a clear message otherwise ("railpack 0.39.0 found, 0.40.1 required: run scripts/install-railpack.sh 0.40.1 ~/bin").
+- `install-railpack.sh <version> <dest-dir>` downloads the release asset for the host OS/arch from `https://github.com/railwayapp/railpack/releases/download/v<version>/`, verifies its sha256 against the release's `checksums.txt` (aborts on mismatch or a missing line), and installs to `<dest-dir>/railpack`. No `curl | sh`. It uses `set -euo pipefail` and works on macOS (no `timeout`, no `sha256sum`: use `curl --max-time` and `shasum -a 256`, falling back to `sha256sum` on Linux). Asset names at v0.46.2: `railpack-v<version>-<arch>-<triple>.tar.gz` with `<arch>` = `arm64` | `x86_64` (map `uname -m` `aarch64`/`arm64` → `arm64`, `x86_64`/`amd64` → `x86_64`) and `<triple>` = `apple-darwin` | `unknown-linux-musl`. Any other OS/arch aborts. The script is an operator tool, run by hand or in the Dockerfile; Go code never calls it.
+- `cmd/worker/Dockerfile` (alpine 3.23 + tini, Plan 3) installs Railpack in its own build stage so the final image gains only the binary: `FROM alpine:3.23 AS railpack`, `apk add --no-cache bash curl`, `COPY scripts/install-railpack.sh`, `ARG RAILPACK_VERSION=0.46.2`, run the script into `/out`, then `COPY --from=railpack /out/railpack /usr/local/bin/railpack` in the final stage. The script picks the musl asset for the build platform (`TARGETARCH` amd64/arm64), and the image build fails if the checksum fails. The `ARG` default and `RAILPACK_VERSION`'s config default must be the same value; a test in `config_test.go` reads the Dockerfile and compares them.
+- `railpack prepare` downloads mise (the version Railpack pins, `2026.12.12` at v0.46.2) on first use into `/tmp/railpack/mise` and executes it to resolve versions (in mise safe mode; no repo code runs). In the prod compose the worker's `/tmp` is a tmpfs, and Docker mounts tmpfs `noexec` by default (checked on this Mac: `rw,nosuid,nodev,noexec`), so prepare would fail there. Railpack also does not verify the mise download against a checksum. CTO-1 ruling: Railpack uses an existing `/tmp/railpack/mise/mise-<ver>` (`os.Stat` in `core/mise/install.go`, so a symlink counts) and only downloads when it is missing. So:
+  - The Dockerfile's railpack stage also downloads `mise-v<ver>-linux-<x64|arm64>-musl.tar.gz` for `ARG MISE_VERSION=2026.12.12` (Railpack v0.46.2's `core/mise/version.txt`) and verifies it against `ARG MISE_SHA256_AMD64`/`MISE_SHA256_ARM64`, pinned in the Dockerfile (copied once from that mise release's `SHASUMS256.txt`, recorded in `review/plan4/task-3.md`; a mismatch fails the image build). The final image gets `/opt/railpack/mise-<ver>` (root-owned, 0755) and `ENV RAILPACK_MISE_BIN=/opt/railpack/mise-<ver>`.
+  - Config `RAILPACK_MISE_BIN` [empty]. When set, worker startup (`cmd/worker/startup.go`, next to `CheckRailpack`) requires the file to exist with basename `mise-<build.RailpackMiseVersion>`, creates `/tmp/railpack/mise` (0700) and symlinks `mise-<ver>` to it (an existing correct link is fine; anything else at that path is an error). Exec happens on the image's root fs, so `/tmp` stays a `noexec` tmpfs and no volume is added; anything else mise tried to fetch and run there fails closed.
+  - Go constant `build.RailpackMiseVersion = "2026.12.12"`; `config_test.go` checks it equals the Dockerfile `ARG MISE_VERSION`. Bumping Railpack means re-reading its `core/mise/version.txt` and updating both plus the hashes.
+  - Optional `RAILPACK_GITHUB_TOKEN` (a token with no scopes; secret, never logged, not in `LogValue`): passed as `GITHUB_TOKEN` to `railpack prepare` only (mise's GitHub version lookups are rate limited without it). Never passed to buildx.
+  - The dev Mac (host worker, no `RAILPACK_MISE_BIN`) keeps Railpack's own mise download.
+- Worker egress: `prepare` (mise) needs HTTPS to GitHub and the language version indexes; the BuildKit container needs `ghcr.io` for the frontend image and the package registries of each language. The prod worker already has default egress; document the list in `runbook/prod-compose.md`, as input to the FS-6 host egress firewall (a deny of private ranges and metadata, not an allow-list, "before first VM deploy").
+- `CheckRailpack` runs `railpack --version` and requires the version string to contain the pinned version. The worker exits at startup with a clear message otherwise ("railpack 0.39.0 found, 0.46.2 required: run scripts/install-railpack.sh 0.46.2 ~/bin"). Consequence: every place that starts the real worker needs Railpack on its `PATH` or `RAILPACK_BIN`: `scripts/smoke-worker.sh` (runs the worker with `env -i PATH="$PATH"`, so a `~/bin` install on the host PATH works), `scripts/smoke-prod.sh` (uses the image), and the dev runbook. `scripts/e2e-temporal.sh` and CI only run `go test`, so they are unaffected.
 
-- [ ] **Step 1: Failing tests.** Config defaults and bounds; `RAILPACK_VERSION=latest` → config error; `RailpackFrontend()` value. `CheckRailpack` with `FakeRunner`: matching output → nil; other version → error naming both; binary missing → error naming `RAILPACK_BIN`.
-- [ ] **Step 2-4:** FAIL → implement → pass. Run the script locally (`scripts/install-railpack.sh 0.40.1 "$HOME/bin"`), then `railpack --version`.
+- [ ] **Step 1: Failing tests.** Config defaults and bounds; `RAILPACK_VERSION=latest` → config error; `RailpackFrontend()` value; Dockerfile `ARG RAILPACK_VERSION` equals the config default and `ARG MISE_VERSION` equals `build.RailpackMiseVersion`. Mise link (on `t.TempDir()` paths): creates the link, accepts an existing correct link, refuses a wrong basename or a regular file at the link path; `RAILPACK_GITHUB_TOKEN` absent from `LogValue`. `CheckRailpack` with `FakeRunner`: matching output → nil; other version → error naming both; binary missing → error naming `RAILPACK_BIN`.
+- [ ] **Step 2-4:** FAIL → implement → pass. Run the script locally (`scripts/install-railpack.sh 0.46.2 "$HOME/bin"`), then `railpack --version`. Build the worker image (`docker build -f cmd/worker/Dockerfile .` with a throwaway tag, in the background with a log; never `compose up` on the dev stack) and run `docker run --rm --entrypoint railpack <tag> --version` and `docker run --rm --entrypoint /opt/railpack/mise-2026.12.12 <tag> --version`.
 - [ ] **Step 5:** Commit `feat(go): pinned railpack CLI and frontend`.
-- [ ] **Review gate** (Security: the script's checksum handling).
+- [ ] **Review gate** (Security: the script's checksum handling, the Dockerfile stage, the mise hash pins and the startup link).
 
 ### Task 4: `build.Detect`: builder choice and Railpack prepare
 
 **Files:**
-- Create: `internal/worker/build/detect.go`, `railpack.go`, `hints.go` + tests; `testdata/repos/*` fixtures; `testdata/railpack-info-*.json` golden files
+- Create: `internal/worker/build/detect.go`, `railpack.go`, `hints.go` + tests; `testdata/repos/*` fixtures; `testdata/railpack-info-*.json` and `testdata/railpack-plan-*.json` golden files
 - Test: `detect_test.go` (unit, FakeRunner), `detect_integration_test.go` (`//go:build integration`, real CLI, skipped when `railpack` is not on PATH)
 
 **Interfaces:**
@@ -232,17 +254,21 @@ type DetectResult struct {
     Hints       []string          `json:"hints"`
     Effective   svcconfig.Effective `json:"settings"`
     ConfigFile  string            `json:"configFile,omitempty"`
+    RailpackConfig string         `json:"railpackConfig,omitempty"` // "railpack.json" when present (CTO-7)
 }
 func (b Builder) Detect(ctx context.Context, in DetectInput) (DetectResult, error)
 ```
-- Errors: `ErrInvalidRoot` (wraps `gitsrc.ErrInvalid`, so `BuildImage` maps it to non-retryable `invalid_build_source`) and `ErrDetectFailed{Hints []string}` (non-retryable `detect_failed`, with hints as the message).
+- Errors: `ErrInvalidRoot` (wraps `gitsrc.ErrInvalid`, so `BuildImage` would map it to non-retryable `invalid_build_source`; Review Focus 2 names it `invalid_root_directory`, so `BuildImage` checks `ErrInvalidRoot` *before* its existing `gitsrc.ErrInvalid` branch and uses that message, still with no cause) and `ErrDetectFailed{Hints []string}` (non-retryable `detect_failed`, with hints as the message). Task 5 adds both mappings to `BuildImage` next to `BuildTimeout` and `RepoTooLarge`.
 
 Logic:
 1. `os.OpenRoot(RepoDir)`. Resolve `rootDirectory` with `root.OpenRoot(dir)`. A failure (missing, outside, symlink escape) → `ErrInvalidRoot`.
+   Symlink guard (CTO-7 ruling): Railpack reads repo files with a plain `os.ReadFile` on the worker host, so it follows symlinks out of the repo (the worker's files, another tenant's clone under `BUILD_WORKDIR`) and can echo what it read into the plan, the detect card or the build log. Before `prepare` (and for both builders), refuse with non-retryable `invalid_build_source: symlink points outside the repository` (wraps `gitsrc.ErrInvalid`, no path in the message) when any symlink in the repo has an absolute target or a target that, joined to the link's directory and cleaned, leaves the repo root. Checked lexically per link (a chain is caught at the link that escapes) inside the existing `checkRepoSize` `os.Root` walk, which already sees every entry without following links.
+   `railpack.json` (CTO-7 ruling): `Lstat` it in the context dir through `os.Root`. A regular file → `RailpackConfig = "railpack.json"` and the hint "railpack.json found: Railpack applies it on top of these settings." A symlink → `ErrDetectFailed{"railpack.json must be a regular file"}`.
 2. `LoadRepoConfig` from the *root directory* (as Railway does), then `Merge` and `Validate`.
 3. Builder: `Effective.Builder == "dockerfile"` → requires the Dockerfile (`dockerfilePath` or `Dockerfile`) to exist as a regular file (`Lstat`), else `ErrDetectFailed{"builder is dockerfile but <path> was not found"}`. `"railpack"` → Railpack. `"auto"` → Dockerfile if one is present, else Railpack.
-4. Railpack: run `railpack prepare <ContextDir> --plan-out <WorkDir>/railpack-plan.json --info-out <WorkDir>/railpack-info.json` with `RAILPACK_BUILD_CMD` / `RAILPACK_START_CMD` from `Effective` passed as `--env K=V` (commands aren't secret). User build vars are passed through `RunEnv` as process env, never args (Task 6 adds `RunEnv`; until then, pass none). Timeout `RailpackPrepareTimeout`.
-5. Parse `railpack-info.json` (cap 4 MiB): `success`, `detectedProviders`, `resolvedPackages` (name → resolved version), `metadata`, `logs` (level + msg), and the plan's deploy `startCommand`. `success == false` or an empty start command → `ErrDetectFailed` with hints.
+4. Railpack: run `railpack prepare <ContextDir> --plan-out <WorkDir>/railpack-plan.json --info-out <WorkDir>/railpack-info.json` with `RAILPACK_BUILD_CMD` / `RAILPACK_START_CMD` from `Effective` passed as `--env K=V` (commands aren't secret; v0.46.2 also has `--build-cmd`/`--start-cmd` flags with the same effect, either is fine). User build vars: Railpack's `prepare` does not read its process environment by itself. A bare `--env NAME` (no `=`) makes it inherit `NAME`'s value from the process environment (`core/app/environment.go` `FromEnvs`, unchanged since v0.40.1), so the argv carries only names and the values go through `RunEnv` as process env (Task 6 adds `RunEnv`; until then, pass none). CTO-2 ruling: names that `railpack` itself would read from its process environment are not passed (Task 6 `prepareDenied`, skipped with a warning naming the key); with `RAILPACK_GITHUB_TOKEN` set, the worker adds `GITHUB_TOKEN` to `prepare`'s env (Task 3). Timeout `RailpackPrepareTimeout`, under the `BuildImage` budget (see Global Constraints).
+   Exit codes (documented in "Running Railpack in Production", v0.46.2): `1` = the app cannot be planned (no provider, no start command, invalid config): non-retryable `ErrDetectFailed`. `75` = transient (for example a network error downloading mise): a plain retryable error. The info file is written even when `success` is false, so read it after a non-zero exit before deciding; a missing info file after exit 1 is `ErrDetectFailed` with the scrubbed stderr tail as the hint.
+5. Parse `railpack-info.json` (cap 4 MiB): `success`, `detectedProviders`, `resolvedPackages` (name → resolved version), `metadata`, `logs` (level + msg), `railpackVersion`. The info file omits the plan (`prepare` nils it), so the start command comes from `railpack-plan.json` `deploy.startCommand` (same 4 MiB cap). Unknown fields are ignored (v0.44.0 added static-site output to `metadata`). `success == false` or an empty start command → `ErrDetectFailed` with hints.
 6. `hints.go`: maps Railpack log messages and conditions to one-liners. Golden-test each rule:
    - no start command → "No start command found. Add a `start` script to package.json, a Procfile, or set Start Command in Settings."
    - no lockfile for node → "No lockfile found; installs are slower and not reproducible. Commit package-lock.json, pnpm-lock.yaml or yarn.lock."
@@ -250,63 +276,88 @@ Logic:
    - nothing detected → "Could not detect a language. Add a Dockerfile, or see the supported languages: https://railpack.com."
    Unknown messages pass through unchanged (truncated to 300 chars).
 
-- [ ] **Step 1: Capture golden files.** Run the real CLI over each fixture (`railpack prepare testdata/repos/<x> --plan-out /tmp/p.json --info-out testdata/railpack-info-<x>.json`) and commit the info files. Fixtures: `express` (package.json with a start script + lockfile), `nextjs`, `vite-spa`, `fastapi` (requirements.txt + main.py), `gohttp` (go.mod + main.go), `dockerfile` (Dockerfile only), `monorepo` (`apps/api/package.json`, `apps/web/...`), `ignores-port` (listens on 3000 regardless of PORT), `no-start` (package.json without a start script), `empty` (README only).
-- [ ] **Step 2: Failing unit tests (FakeRunner returns the golden files).** Builder choice table: auto+Dockerfile → dockerfile; auto+none → railpack; dockerfile+missing → `ErrDetectFailed`; railpack+Dockerfile present → railpack; repo `railway.json` `builder: DOCKERFILE` overrides dashboard `railpack`. Root dir: `apps/api` → `ContextDir` ends in `apps/api`; `../x`, `/etc`, and a symlink `apps/evil -> /` → `ErrInvalidRoot`. Parse: express → providers `["node"]`, a node version, a start cmd; `no-start` → `ErrDetectFailed` with the start hint; `empty` → the could-not-detect hint. Args: prepare is called with `--env RAILPACK_START_CMD=...` only when set, and no user var values appear in args (sentinel check). Info file > 4 MiB → error.
+- [ ] **Step 1: Capture golden files.** Run the real v0.46.2 CLI over each fixture (`railpack prepare testdata/repos/<x> --plan-out testdata/railpack-plan-<x>.json --info-out testdata/railpack-info-<x>.json`) and commit both files. Fixtures: `express` (package.json with a start script + lockfile), `nextjs`, `vite-spa`, `fastapi` (requirements.txt listing `fastapi[standard]` or `uvicorn` as a production dependency, + main.py: since v0.46.0 FastAPI start-command detection ignores comments and dev-only deps), `gohttp` (go.mod + main.go; since v0.43.1 a bare `go 1.xx` line no longer pins the Go version, and v0.45.0 defaults unpinned Go to 1.26, so either add a `toolchain` line or let the golden file record 1.26), `dockerfile` (Dockerfile only), `monorepo` (`apps/api/package.json`, `apps/web/...`), `ignores-port` (listens on 3000 regardless of PORT), `no-start` (package.json without a start script), `empty` (README only). No fixture ships `node_modules`/`.venv` (v0.43.0 excludes them by default anyway).
+- [ ] **Step 2: Failing unit tests (FakeRunner returns the golden files).** `prepare` writes files, not stdout, so the `FakeRunner.Handle` for `railpack prepare` copies the golden plan/info files to the `--plan-out`/`--info-out` paths it finds in `c.Args`, and returns the exit behaviour under test (nil, an exit-1 error, an exit-75 error). Builder choice table: auto+Dockerfile → dockerfile; auto+none → railpack; dockerfile+missing → `ErrDetectFailed`; railpack+Dockerfile present → railpack; repo `railway.json` `builder: DOCKERFILE` overrides dashboard `railpack`. Root dir: `apps/api` → `ContextDir` ends in `apps/api`; `../x`, `/etc`, and a symlink `apps/evil -> /` → `ErrInvalidRoot`. Symlink guard: `.nvmrc -> /etc/hostname`, `a -> ../../x`, and a chain `a -> b`, `b -> ../..` → `invalid_build_source`, and `prepare` is never called; an in-repo link `docs -> ./README.md` is fine. `railpack.json` present → `railpackConfig` and the hint; symlinked → `ErrDetectFailed`. Parse: express → providers `["node"]`, a node version, a start cmd; `no-start` → `ErrDetectFailed` with the start hint; `empty` → the could-not-detect hint. Args: prepare is called with `--env RAILPACK_START_CMD=...` only when set, and no user var values appear in args (sentinel check). Info or plan file > 4 MiB → error. Exit 1 with `success:false` info → `ErrDetectFailed` with the info's hints; exit 75 → retryable, not `ErrDetectFailed`.
 - [ ] **Step 3: Integration test** (`go test -tags integration -race ./internal/worker/build/ -run TestDetectReal`, background + log): every fixture gives the expected builder and provider with the real CLI.
 - [ ] **Step 4:** Implement. **Step 5:** Unit and integration pass. **Step 6:** Commit `feat(go): build.Detect picks Dockerfile or Railpack and explains failures`.
-- [ ] **Review gate** (Security: os.Root use, args, size caps).
+- [ ] **Review gate** (Security, mandatory: os.Root use, the symlink guard, args, size caps).
 
 ### Task 5: Build with Railpack in the isolated builder; store build info
 
 **Files:**
-- Modify: `internal/worker/build/builder.go` (+ tests), `internal/workflows/activities.go` (`BuildImage`, `ImageBuilder` interface) (+ tests)
+- Modify: `internal/worker/build/builder.go` (+ `builder_test.go`), `internal/workflows/activities.go` (`BuildImage`, `MarkBuilt`, `ImageBuilder` interface) (+ `activities_test.go`), `internal/workflows/deploy.go` (+ `deploy_test.go`, `replay_test.go`, `testdata/`), `cmd/worker/main.go` (pass `RailpackBin`, `RailpackFrontend()`, `RailpackPrepareTimeout` into `build.Builder`)
 
 **Interfaces:**
 - Consumes: `Detect`, `store.MarkBuilt(ctx, id, image, builder, info)`.
-- Produces: `build.Spec` gains `Settings store.ServiceSettings`, `ServiceID string`, `BuildEnv map[string]string`; `func (b Builder) BuildAndPush(ctx context.Context, s Spec) (BuildResult, error)`; `type BuildResult struct { Detect DetectResult }`; `ImageBuilder.BuildAndPush` returns `(build.BuildResult, error)`; `BuildImage` returns `BuildOutput{Image string; Builder string; Info json.RawMessage}`, and the workflow passes it to `MarkBuilt` (the info holds only the public `DetectResult` JSON: no env, no paths).
+- Produces: `build.Builder` gains `RailpackBin`, `RailpackFrontend string` and `PrepareTimeout time.Duration`; `build.Spec` gains `Settings store.ServiceSettings`, `ServiceID string`, `BuildEnv map[string]string`; `func (b Builder) BuildAndPush(ctx context.Context, s Spec) (BuildResult, error)`; `type BuildResult struct { Detect DetectResult }`; `ImageBuilder.BuildAndPush` returns `(build.BuildResult, error)`; `BuildImage` returns `BuildOutput{Image string; Builder string; Info json.RawMessage}`, and the workflow passes it to `MarkBuilt` through `MarkBuiltInput{DeploymentID, Image, Builder, Info}` (the info holds only the public `DetectResult` JSON: no env, no paths).
 
-Build commands (always `--builder <b.Name> --load -t <image>`):
+Build commands (always `--builder <b.Name> --load -t <image>`, run under `BUILD_TIMEOUT` exactly as today, then the existing `docker push` under `pushTimeout`; the clone, `checkoutRef` and `checkRepoSize` steps stay in front):
 - dockerfile: `docker buildx build --builder cp-builder -f <ContextDir>/<Dockerfile> --load -t <image> <ContextDir>`
 - railpack: `docker buildx build --builder cp-builder --build-arg BUILDKIT_SYNTAX=<RailpackFrontend> -f <PlanPath> --build-arg cache-key=<serviceId> --load -t <image> <ContextDir>`
 
+The Railpack frontend image is pulled by BuildKit inside `cp-builder` (needs `ghcr.io` egress, see Task 3). `ErrInvalidRoot` → non-retryable `invalid_root_directory` and `ErrDetectFailed` → non-retryable `detect_failed` join the existing `BuildImage` mappings (`invalid_build_source`, `BuildTimeout`, `RepoTooLarge`), all without a cause.
+
 Legacy types (`nodejs`/`nextjs`/`react`) keep today's `GenerateDockerfile` path unchanged until Task 13 converts them. `docker` behaves like `app` with `builder=dockerfile`.
 
-Workflow change: `MarkBuilt` now takes the builder and info. This changes activity input shapes, so use `workflow.GetVersion(ctx, "build-info", workflow.DefaultVersion, 1)` and add a replay history (`testdata/`) recorded with the new code. The existing replay test must still pass.
+Workflow change: `BuildImage`'s result changes from `string` to `BuildOutput`, and `MarkBuilt` now takes the builder and info. An old history's `string` result cannot decode into the struct, so use `workflow.GetVersion(ctx, "build-info", workflow.DefaultVersion, 1)` in `deploy()` (the build block) and add a replay history recorded with the new code next to `testdata/deploy_history.json`. The existing replay test must still pass, and CI's `workflowcheck` step must stay clean.
 
-- [ ] **Step 1: Failing tests.** FakeRunner sees the exact argv for both paths (frontend tag from config, `cache-key=<serviceId>`, context = root dir). Legacy `react` still writes the generated Dockerfile. `BuildImage` stores the builder and info. The info JSON contains no `BuildEnv` sentinel and no absolute work-dir path. Replay test with the old and new histories.
+- [ ] **Step 1: Failing tests.** FakeRunner sees the exact argv for both paths (frontend tag from config, `cache-key=<serviceId>`, context = root dir). Legacy `react` still writes the generated Dockerfile. `BuildImage` stores the builder and info. The info JSON contains no `BuildEnv` sentinel and no absolute work-dir path. `BUILD_TIMEOUT` and `MAX_REPO_BYTES` behave as before on both paths. Replay test with the old and new histories.
 - [ ] **Step 2-4:** FAIL → implement → pass (`go test -race ./internal/worker/build/ ./internal/workflows/`, background).
-- [ ] **Step 5:** Real run: `scripts/e2e-temporal.sh` plus a manual deploy of the `fastapi` fixture pushed to a throwaway public repo, or a local bare repo served over https by the e2e helper if Plan 1's e2e already has one (check in Task 0). Expect `deployed`.
+- [ ] **Step 5:** Real run: `scripts/e2e-temporal.sh` plus a manual deploy of the `fastapi` fixture. Checked in Task 0: Plan 1's e2e has **no** local https git server (the hardened `gitSafe` flags refuse `file://`, and `realgit_test.go` only clones `file://` with an explicit override), so the fixture goes to a throwaway public repo. Creating that repo on GitHub is an external action: ask the user first. Expect `deployed`.
 - [ ] **Step 6:** Commit `feat(go): build any language with Railpack in the isolated builder`.
 - [ ] **Review gate.**
 
 ### Task 6: Service variables at build time (BuildKit secrets)
 
 **Files:**
-- Modify: `internal/runtime/exec.go` (+ test), `internal/worker/build/{builder.go,detect.go}`, `internal/workflows/activities.go` (`BuildImage` loads decrypted env through `decryptedEnv`), `testutil.FakeRunner` (record env)
+- Modify: `internal/runtime/exec.go` (+ `exec_test.go`), `internal/worker/build/{builder.go,detect.go}`, `internal/workflows/activities.go` (`BuildImage` loads decrypted env through `decryptedEnv`), `internal/testutil/fakes.go` (`FakeRunner` records env per call: `Call.Env map[string]string`, so `Commands()` still never prints values)
 
 **Interfaces:**
-- Produces: `runtime.EnvRunner` interface `RunEnv(ctx, dir string, env map[string]string, name string, args ...string) (string, error)`; `ExecRunner.RunEnv` sets `cmd.Env = append(os.Environ(), K=V...)`.
-- Build: for each var `K` (keys validated by the existing env-key rule), add `--secret id=K,env=K` and pass the value in env only. Add `--build-arg secrets-hash=<hex sha256 over the sorted K=V pairs>` (Railpack's documented cache invalidation). Railpack `prepare` gets the same env.
+- Produces: `runtime.EnvRunner` interface `RunEnv(ctx, dir string, env map[string]string, name string, args ...string) (string, error)`; `ExecRunner.RunEnv` sets `cmd.Env = append(baseEnv(os.Environ()), K=V...)`, with the same bounded buffers, `WaitDelay` and error shape as `Run`. `RunEnv` refuses `name == "git"` (git keeps its allow-listed `gitEnv`, PROD-F2).
+- CTO-2 ruling, base env: every non-git command (`Run`, `RunEnv`, Task 7's `RunStream`) gets `baseEnv`, an allow-list like `gitPassEnv`: `PATH`, `TMPDIR`, `LANG`, `LC_ALL`, the proxy variables, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `HOME`, and the operator's `DOCKER_HOST`, `DOCKER_CONFIG`, `DOCKER_CONTEXT`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY`, `BUILDX_CONFIG` (buildx keeps the `cp-builder` instance under the docker config dir, so check `EnsureBuilder` still finds it). Nothing else from the worker's environment (`DATABASE_URL`, `ENV_ENCRYPTION_KEY`, `JWT_SECRET`, `CLICKHOUSE_PASSWORD`, `RAILPACK_GITHUB_TOKEN`, …) reaches any exec'd command.
+- Build (CTO-2 ruling, indirection): for each var `K` (keys validated by `runtime.ValidEnvKey`), in sorted key order `n = 0, 1, …`, add `--secret id=K,env=CP_BUILD_SECRET_<n>` and put the value only in `CP_BUILD_SECRET_<n>`; the user's key is only a secret id (Railpack mounts secrets by id), never a process variable of `docker`. Add `--build-arg secrets-hash=<hex HMAC-SHA256>` keyed by `HKDF(ENV_ENCRYPTION_KEY, "build-secrets-hash")` over the service ID and the sorted `K=V` pairs (Railpack's documented cache invalidation; the key stops offline guessing of short secrets from recorded build args; v0.46.1 made Railpack's own secret ordering stable).
+- Railpack `prepare` (CTO-2 ruling, deny-list): gets the user values as process env plus the bare `--env K` names (Task 4), except names `prepareDenied(K)` reports, which are skipped with a warning naming the key (they still reach buildx as secrets and the container at run time): `PATH`, `HOME`, `TMPDIR`, `GITHUB_TOKEN`, `LD_*`, `DYLD_*`, `SSL_*`, `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`/`ALL_PROXY` in either case, `DOCKER_*`, `BUILDKIT_*`, `BUILDX_*`, `XDG_*`, `GODEBUG`, `GOMAXPROCS`, `GOMEMLIMIT`, `GOTRACEBACK`, `RAILPACK_CONFIG_FILE` (CTO-7), and `RAILPACK_BUILD_CMD`/`RAILPACK_START_CMD` (the worker sets those from `Effective`).
 - Dockerfile builds also get the secrets (Railway exposes variables to Dockerfile builds too). Document that a Dockerfile must use `RUN --mount=type=secret,id=K` to read one, and say so in the UI help text.
 
-- [ ] **Step 1: Failing tests.** The sentinel value `s3ntinel-VALUE-9f` appears in `FakeRunner`'s env record only: not in any arg, error, log line or the stored build info. `secrets-hash` changes when a value changes and is stable across map orders. A key that is invalid for env → skipped with a warning naming the key.
+- [ ] **Step 1: Failing tests.** The sentinel value `s3ntinel-VALUE-9f` appears in `FakeRunner`'s env record only: not in any arg, error, log line or the stored build info. `secrets-hash` changes when a value changes, is stable across map orders, and differs between two services with the same vars. A key that is invalid for env → skipped with a warning naming the key. A user var `DOCKER_HOST` appears only as `--secret id=DOCKER_HOST,env=CP_BUILD_SECRET_<n>` and is absent from `prepare`'s env and args (warning); table test for every `prepareDenied` pattern. `baseEnv` with `DATABASE_URL`, `ENV_ENCRYPTION_KEY`, `JWT_SECRET` in the parent keeps none of them and keeps `PATH` and `DOCKER_CONFIG` (`Run` included, real `ExecRunner` running `env`).
 - [ ] **Step 2-4:** FAIL → implement → pass. **Step 5:** Commit `feat(go): pass service variables to builds as BuildKit secrets`.
-- [ ] **Review gate** (Security focus).
+- [ ] **Review gate** (Security, mandatory).
+
+### Task 6a: SSRF guard for repo hosts (CTO-4 ruling; backlog FS-6, SSRF part)
+
+Must land before Task 7 makes clone errors user-visible (final gate 2026-12-23: build output and failure reasons ship with or after this check).
+
+**Files:**
+- Create: `internal/gitsrc/hostguard.go` (+ test)
+- Modify: `internal/worker/build/builder.go` (clone path, shared by build and detect), `internal/api/services.go` (create, and any route that sets `repoUrl`) (+ tests)
+
+**Interfaces:**
+- Produces: `gitsrc.ForbiddenAddr(ip netip.Addr) bool`; `gitsrc.ResolveRepoHost(ctx, r Resolver, rawURL string) (host string, port int, ip netip.Addr, err error)` with `ErrHostForbidden`; `gitsrc.LiteralHostForbidden(rawURL string) bool` (API side, no DNS).
+- Forbidden: loopback, unspecified, `0.0.0.0/8`, RFC 1918, CGNAT `100.64.0.0/10`, link-local `169.254.0.0/16` (metadata included) and `fe80::/10`, ULA `fc00::/7`, multicast, broadcast, and the IPv4-mapped/compatible IPv6 forms of all of them (`Unmap` first).
+- Worker: before every clone, resolve the host (bounded 5 s). If any returned address is forbidden, or none is returned, fail non-retryable `repo_host_forbidden` ("repository host is not allowed"; never the resolved address). Otherwise run git with `-c http.curloptResolve=<host>:<port>:<ip>` (the first allowed address; brackets for IPv6) and `-c http.followRedirects=false`, so git connects to the address that was checked (no DNS-rebinding window) and cannot be redirected elsewhere. A DNS failure is retryable.
+- API: `POST /services` (and Task 11's create bodies) refuses a repo URL whose host is a literal IP or `localhost` (400 `invalid_repo_url`); no DNS lookups in the API.
+- The host egress firewall (FS-6's other half: builder and tenant containers to private ranges and `169.254.169.254`) stays a VM provisioning item, "before first VM deploy".
+
+- [ ] **Step 1: Failing tests.** Table for `ForbiddenAddr` (every range above, `::ffff:127.0.0.1`, `::ffff:169.254.169.254`, a public v4 and v6 → allowed). Fake resolver: `github.com` → public → git argv carries the pin and `followRedirects=false`; a host resolving to `10.0.0.5` or to one public plus one private address → `repo_host_forbidden`, git never called, the address not in the error; resolver error → retryable. API: `https://127.0.0.1/x.git`, `https://[::1]/x.git`, `https://localhost/x.git` → 400.
+- [ ] **Step 2-4:** FAIL → implement → pass. Real run: a deploy of a public fixture repo still clones (the pin works with the installed git), and a repo URL on a host that resolves to `127.0.0.1` fails with `repo_host_forbidden`.
+- [ ] **Step 5:** Commit `feat(go): refuse repo hosts that resolve to private or metadata addresses`. Mark FS-6 (SSRF part) done in `backlog.md` with the SHA.
+- [ ] **Review gate** (Security, mandatory).
 
 ### Task 7: Live build logs
 
 **Files:**
-- Modify: `internal/runtime/exec.go` (`RunStream`), `internal/worker/build/builder.go`, `internal/workflows/activities.go` (pass a log sink), `cmd/worker/main.go`
+- Modify: `internal/runtime/exec.go` (`RunStream`), `internal/worker/build/builder.go`, `internal/workflows/activities.go` (pass a log sink), `cmd/worker/main.go`, `internal/logs/entry.go` (document the new sources), `internal/api/logs.go` (`validSources` gains `build`; Task 10 adds `predeploy`) (+ `logs_test.go`)
 - Create: `internal/worker/build/logsink.go` + test
 
 **Interfaces:**
-- Produces: `runtime.StreamRunner` interface `RunStream(ctx, dir string, env map[string]string, out io.Writer, name string, args ...string) error`. The bounded stderr tail is still used for the error message. `build.LogSink` interface `Line(source, msg string)`; `build.NewRedisSink(r *logs.Redis, deploymentID string, scrub []string) *RedisSink` writes `logs.Entry{Source: "build"}`. It caps at 10,000 lines (then one "build log truncated" line), truncates each line at 8 KiB, and replaces every scrub value of 8+ bytes with `****`, including the repo URL credentials via `gitsrc.Scrub`. Writes are async through a buffered channel (1,024 slots); when it's full, lines are dropped and counted, and a "N lines dropped" line follows. A Redis failure never fails the build.
-- Clone, prepare and buildx output all go to the sink with prefixes `[clone]`, `[detect]`, `[build]`, `[push]`. Detect hints are written as `[hint] ...` lines.
-- The UI already shows deployment logs by source. It needs no change beyond Task 12 (the build/deploy toggle).
+- Produces: `runtime.StreamRunner` interface `RunStream(ctx, dir string, env map[string]string, out io.Writer, name string, args ...string) error`. The bounded stderr tail is still used for the error message. `build.LogSink` interface `Line(source, msg string)` (distinct from the existing `runtime.LogSink`, which is the `Write(ctx, logs.Entry)` side; `RedisSink` writes through a `runtime.LogSink`, so tests reuse a fake of it); `build.NewRedisSink(w runtime.LogSink, deploymentID string, scrub []string) *RedisSink` writes `logs.Entry{Source: "build"}` (`*logs.Redis` is passed in `cmd/worker/main.go`). It caps at 10,000 lines (then one "build log truncated" line), truncates each line at 8 KiB, and replaces every scrub value of 8+ bytes with `****`, including the repo URL credentials via `gitsrc.Scrub`. Writes are async through a buffered channel (1,024 slots); when it's full, lines are dropped and counted, and a "N lines dropped" line follows. Each Redis write is bounded like `runtime.sinkTimeout` (2 s). A Redis failure never fails the build.
+- Clone, prepare and buildx output all go to the sink with prefixes `[clone]`, `[detect]`, `[build]`, `[push]`. buildx runs with `--progress plain` so its output is line-oriented. Detect hints are written as `[hint] ...` lines. CTO-4 ruling: this task takes the rest of backlog PROD-F1. On failure, the scrubbed error the activity returns is written as a last `[error] ...` line. git's "Repository not found", "Authentication failed" and "could not read Username" map to non-retryable `repo_unreachable` ("repository not found or not public"), so a missing or private repo no longer retries for ~6 min. (Task 12 adds the failed-deployment Logs empty state.)
+- The API's log route filters with `?sources=` (plural) against `validSources` (`stdout`, `stderr`, `system` today), so `build` must be added there; ClickHouse stores `source` as `LowCardinality(String)`, so no schema change. The UI needs the `build` source in `LogViewer.tsx`'s colour/label maps (Task 12) and the build/deploy toggle.
+- Showing clone errors to users would turn the backlog's SSRF-lite (FS-6) into a readable probe; Task 6a (CTO-4 ruling) closes it first. Do not start this task before Task 6a is committed.
 
-- [ ] **Step 1: Failing tests.** 12,000 lines → 10,000 kept plus a truncation line. A secret of 8+ bytes is masked; the value `true` (4 bytes) is not masked and the word "true" survives (Review Focus 4). A repo token in a git error line is masked. A full channel drops lines and reports the count, and `Line` never blocks (test with a stalled fake Redis). A Redis error doesn't change the build result.
-- [ ] **Step 2-4:** FAIL → implement → pass. **Step 5:** Real run: deploy a fixture and `GET /logs/deployments/<id>?source=build` (or the Plan 2 route) shows the build lines live over SSE.
-- [ ] **Step 6:** Commit `feat(go): stream build output to the live logs`.
+- [ ] **Step 1: Failing tests.** 12,000 lines → 10,000 kept plus a truncation line. A secret of 8+ bytes is masked; the value `true` (4 bytes) is not masked and the word "true" survives (Review Focus 4). A repo token in a git error line is masked. A full channel drops lines and reports the count, and `Line` never blocks (test with a stalled fake Redis). A Redis error doesn't change the build result. `GET /logs/deployments/<id>?sources=build` → 200 (was 400). A failed build ends with one scrubbed `[error]` line; fake git stderr "remote: Repository not found." → non-retryable `repo_unreachable` (one attempt).
+- [ ] **Step 2-4:** FAIL → implement → pass. **Step 5:** Real run: deploy a fixture and `GET /logs/deployments/<id>?sources=build` shows the build lines, and the SSE stream (`POST /logs/deployments/<id>/stream-ticket`, then `GET /logs/deployments/<id>/stream?ticket=`) shows them live.
+- [ ] **Step 6:** Commit `feat(go): stream build output to the live logs`. Mark STAFF-4 done in `backlog.md` (PROD-F1 closes with Task 12's empty state).
 - [ ] **Review gate.**
 
 ### Task 8: `PORT` injection and target port
@@ -315,8 +366,8 @@ Workflow change: `MarkBuilt` now takes the builder and info. This changes activi
 - Modify: `internal/workflows/activities.go` (`RunContainer`) (+ tests)
 
 **Interfaces:**
-- Produces: `workflows.DefaultAppPort = 8080`. In `RunContainer`, non-managed services: `port := targetPort ?? (user env PORT parsed 1-65535) ?? 8080`; env `PORT` is set to `port` unless the user set `PORT`; `spec.ContainerPort = port`. `DetectContainerPort` is still called, and when the image `EXPOSE`s a different single port and no target port is set, `AddDeploymentWarning` records "Image exposes 80 but the app was told PORT=8080." `NODE_ENV=production` is added only when the build info providers include `node`, or for legacy JS types.
-- Legacy types keep today's behaviour (EXPOSE, then the default) until conversion, so existing services don't move.
+- Produces: `workflows.DefaultAppPort = 8080`. In `RunContainer`, non-managed services: `port := targetPort ?? (user env PORT parsed 1-65535) ?? 8080`; env `PORT` is set to `port` unless the user set `PORT`; `spec.ContainerPort = port`. `DetectContainerPort` is still called, and when the image `EXPOSE`s a different single port and no target port is set, `AddDeploymentWarning` records "Image exposes 80 but the app was told PORT=8080." `NODE_ENV=production` (today merged into every non-managed service's env) is added only when `Job.Providers` (Task 1) include `node`, or for legacy JS types.
+- Legacy types keep today's behaviour (EXPOSE, then `ActivityConfig.DefaultContainerPort` from `DEFAULT_CONTAINER_PORT` [3080]) until conversion, so existing services don't move. `DefaultAppPort` (8080) applies to `app`/`image` only; `DEFAULT_CONTAINER_PORT` keeps its meaning for legacy types.
 
 - [ ] **Step 1: Failing tests (table).** app, no settings → `PORT=8080`, container port 8080. `targetPort` 3000 → `PORT=3000`, port 3000. User env `PORT=5000` → port 5000, env unchanged. User `PORT=abc` → non-retryable `invalid_port_variable`. python app → no `NODE_ENV`. Legacy react → EXPOSE 80 used, no `PORT` injected.
 - [ ] **Step 2-4:** FAIL → implement → pass. **Step 5:** Commit `feat(go): inject PORT and honour the target port`.
@@ -332,6 +383,8 @@ Workflow change: `MarkBuilt` now takes the builder and info. This changes activi
 - Produces: `runtime.ParseProcNetTCP(content string) []int` (LISTEN state `0A`; v4 and v6; dedup; sorted); `(Docker) ListeningPorts(ctx, containerName string) ([]int, error)` = `docker run --rm --network container:<name> <limits> --cap-drop ALL --security-opt no-new-privileges <ProbeImage> cat /proc/net/tcp /proc/net/tcp6` (`tcp6` may be missing: run `sh -c 'cat /proc/net/tcp; cat /proc/net/tcp6 2>/dev/null; true'`); `ContainerRuntime` interface gains `ListeningPorts`; `WaitHealthy` returns `WaitResult{Port int; Warning string}`.
 - Algorithm per poll: probe the expected port and return it on success. Otherwise, after 10 s of failures, call `ListeningPorts`. Exactly one listening port `p != expected` that also passes `Probe` → return `p` with the warning "App listens on <p>, not $PORT (<expected>); routed to <p>. Set a target port in Settings to silence this." No ports → keep waiting. At the timeout, the error includes "listening ports: [..]" (or "none").
 - Only for `app`/`image` services without an explicit `targetPort`. An explicit target port means no discovery (the user asked for that port).
+- The discovered port must reach `MarkDeployed` as `DeployedInput.ContainerPort`: `RevertRoute` re-points nginx from the stored `Deployment.containerPort` of the previous live deployment, so a wrong stored port would break a later rollback. `WaitHealthy` today returns only `error`; its result type changes, which is why the call sits behind `GetVersion("port-discovery", …)` (replay history added). `healthOptions()` (one attempt, `healthStartToClose` 11 min) is unchanged, so the staleness sum does not move.
+- `ListeningPorts` passes `sh -c '…'` as the probe container's command (an argument to `docker run`), which the CI "Forbid shell invocation" grep allows; the Go code never runs `sh` itself.
 
 - [ ] **Step 1: Failing tests.** Parser golden cases: a real `/proc/net/tcp` sample with LISTEN on `0BB8` (3000) and ESTABLISHED sockets → `[3000]`; tcp6 `:::8080` → 8080; garbage lines are ignored. `WaitHealthy` with a fake runtime: expected closed, one other open → port and warning; two others → timeout error listing both; explicit target port → no `ListeningPorts` call. Integration (`-tags integration`, real Docker, background): run `busybox nc -lk -p 3000` as the "app" and `ListeningPorts` → `[3000]`.
 - [ ] **Step 2-4:** FAIL → implement → pass. **Step 5:** Real run: deploy the `ignores-port` fixture; it reaches `deployed`, the URL works, and the warning shows in the deployment.
@@ -341,15 +394,17 @@ Workflow change: `MarkBuilt` now takes the builder and info. This changes activi
 ### Task 10: HTTP healthcheck, restart policy, pre-deploy command
 
 **Files:**
-- Modify: `internal/runtime/docker.go` (`HTTPProbe`, `RunOnce`, restart flag) (+ tests), `internal/workflows/{activities.go,deploy.go}` (+ tests, replay history)
+- Modify: `internal/runtime/docker.go` (`HTTPProbe`, `RunOnce`, restart flag in `runArgs`, which hard-codes `--restart unless-stopped` today) (+ tests), `internal/workflows/{activities.go,deploy.go}` (+ tests, replay history), `internal/workflows/staleness_test.go` (add `PreDeploy`), `internal/api/logs.go` (`validSources` gains `predeploy`)
 
 **Interfaces:**
 - Produces: `(Docker) HTTPProbe(ctx, network, host string, port int, path string) error` = probe image `wget -q -T 2 --spider http://host:port/path`; `RunSpec.Restart string` (`"unless-stopped"`, `"on-failure:N"`, `"no"`; validated); `(Docker) RunOnce(ctx, spec RunSpec, cmd []string, timeout time.Duration) (exitCode int, err error)` (`--rm`, no `-d`, same limits/caps/network/env file; output goes to the log sink with source `predeploy`); a new activity `PreDeploy(ctx, PreDeployInput{Job store.Job; Network string}) error`; `WaitInput` gains `Path string`, `Timeout time.Duration`.
 - Restart mapping: `always` → `unless-stopped` (today's), `on_failure` → `on-failure:<restartMaxRetries>`, `never` → `no`. Managed DBs keep `unless-stopped`.
 - Health timeout: the service's `healthcheckTimeout` if set, else the global `HEALTH_TIMEOUT_SECONDS`, never above 600.
-- Pre-deploy: runs after `RunContainer`'s pull and before starting the new container. It uses the new image and the same env (decrypted inside the activity), `sh -c <cmd>`, a 10-minute cap, and the same project network (so it can reach the DB). A non-zero exit is non-retryable `predeploy_failed: exit <n>`, logged. The old container keeps serving because nothing was switched yet. Workflow order: `Build → MarkBuilt → EnsureNetwork → PreDeploy (if set) → RunContainer → WaitHealthy → SwitchRoute → …`, guarded by `GetVersion("predeploy", …)`.
+- Pre-deploy: runs after the image pull and before starting the new container. (Task 0: the workflow order below puts `PreDeploy` before `RunContainer`, which is where the pull happens today, so `PreDeploy` calls `Docker.Pull` itself first; `RunContainer`'s pull is then a cache hit.) It uses the new image and the same env (decrypted inside the activity), `sh -c <cmd>`, a 10-minute cap, and the same project network (so it can reach the DB). A non-zero exit is non-retryable `predeploy_failed: exit <n>`, logged. The old container keeps serving because nothing was switched yet. Workflow order: `Build → MarkBuilt → ClaimDeploy → EnsureNetwork → PreDeploy (if set) → RunContainer → WaitHealthy → SwitchRoute → …`, guarded by `GetVersion("predeploy", …)`. (Today's code claims `queued → deploying` with `ClaimDeploy` between `MarkBuilt` and `EnsureNetwork`; PreDeploy therefore runs while the row is `deploying` and holds the service's deploy lock.)
+- CTO-6 ruling: `preDeployOptions()` = one attempt (`MaximumAttempts: 1`; a pre-deploy command is usually a migration and must not be re-run blindly, and Railway does not retry it either) and StartToClose 15 min (its own `Pull` plus the 10-min command cap `RunOnce` enforces). Add it to `TestDeployingStaleWindowExceedsDeployPhase`: 3h28m50s (measured 2026-12-29) + 15m = 3h43m50s < `DeployingStaleAfter` = 4 h, which stays unchanged. Any later deploy-phase addition that breaks the sum goes back to the CTO. A failed PreDeploy goes through the existing `default:` cleanup branch (MarkFailed, RemoveContainer); no route was attempted.
+- `HTTPProbe` runs `wget` in the probe image as a `docker run` argument list (no `sh`); the busybox `PROBE_IMAGE` has `wget`.
 
-- [ ] **Step 1: Failing tests.** `runArgs` restart flag per policy. HTTP probe argv; healthcheck path used when set, TCP otherwise. A service timeout of 30 s is honoured; 900 is clamped to 600. PreDeploy: exit 0 → continue; exit 3 → deploy failed, `RevertRoute` not needed, old deployment untouched (deploy_test with the Temporal test env). Secrets are not in argv (sentinel). Replay test with the old histories plus a new one.
+- [ ] **Step 1: Failing tests.** `runArgs` restart flag per policy. HTTP probe argv; healthcheck path used when set, TCP otherwise. A service timeout of 30 s is honoured; 900 is clamped to 600. PreDeploy: exit 0 → continue; exit 3 → deploy failed, `RevertRoute` not needed, old deployment untouched (deploy_test with the Temporal test env). Secrets are not in argv (sentinel). The staleness test includes PreDeploy and still passes. Replay test with the old histories plus a new one.
 - [ ] **Step 2-4:** FAIL → implement → pass. **Step 5:** Real run: the express fixture with `healthcheckPath=/health` and `preDeployCommand="node migrate.js"`, where the fixture's migrate script exits 1 when `FAIL_MIGRATE` is set: verify both paths.
 - [ ] **Step 6:** Commit `feat(go): http health checks, restart policies and pre-deploy commands`.
 - [ ] **Review gate.**
@@ -358,7 +413,13 @@ Workflow change: `MarkBuilt` now takes the builder and info. This changes activi
 
 **Files:**
 - Create: `internal/api/settings.go`, `internal/api/detect.go`, `internal/workflows/detect.go` (+ tests)
-- Modify: `internal/api/services.go`, `internal/api/server.go` (routes), deployment list/get handlers, `cmd/worker/main.go` (register `DetectWorkflow`)
+- Modify: `internal/api/services.go` (`createService`), `internal/api/server.go` (routes, `Deps`), `internal/api/deployments.go` (`listDeployments`; there is no single-deployment GET route today, only `GET /deployments?serviceId=`), `cmd/worker/startup.go` (`registerWorkflowsAndActivities` registers `DetectWorkflow` and its activities), `internal/workflows/starter.go` (`detect.requested`), `scripts/compare-api.sh`. No Temporal client in `cmd/api` (CTO-3 ruling).
+
+Task 0 notes (current code):
+- The API holds **no Temporal client** today (`services.go` `deleteService` comment; every workflow start goes through the outbox: `EventBuildRequested`/`EventDeployRequested`/`EventTeardownRequested`). The API server's `WriteTimeout` is 30 s (`NewHTTPServer`), and the UI's `apiFetch` gives up after `REQUEST_TIMEOUT_MS` = 30 s. CTO-3 ruling: detect is asynchronous through the outbox (the `DetectRun` table from Task 1); the API never gets a Temporal client and no timeout changes.
+- Rate limiting: the Plan 2 limiter is `ipLimiter`, keyed by client IP (`TRUSTED_PROXIES`-aware). "6 per minute per user" means a new `ipLimiter` instance keyed by `userID(r)` (its `take(key)` takes any string key).
+- `createService` today defaults a missing `serviceType` to `docker`, requires `name` (`cleanName`), and validates `branch` with `gitsrc.ValidBranch` (default `main`). The new bodies keep the branch rule; `name` becomes optional.
+- Today's `CreateServiceModal.tsx` sends `serviceType` (`docker`/`nodejs`/`nextjs`/`react`/`mongodb`/`redis`). Once `service_type_retired` ships, the current UI can no longer create app services, so Tasks 11 and 12 reach the dev stack together (the running API is restarted only after Task 12 is committed).
 
 **Interfaces:**
 - `POST /services` bodies:
@@ -367,19 +428,27 @@ Workflow change: `MarkBuilt` now takes the builder and info. This changes activi
   - `{projectId, database: "postgres"|"mysql"|"redis"|"mongodb", name?}` → that type.
   - Legacy `{serviceType: "nodejs"|…}` → 400 `service_type_retired` (new services only).
 - `PATCH /services/:id/settings` body = a partial `ServiceSettings` (JSON null clears a field) → `svcconfig.Validate` → 200 with the service. Errors: 400 `invalid_settings` + `field`.
-- `POST /services/:id/detect` → starts `DetectWorkflow(serviceID, branch)` (ID `detect-<serviceId>-<unix>`, task queue `deployments`, run timeout 3 min). The workflow runs one activity `Detect` (clone like `BuildAndPush` into `<BUILD_WORKDIR>/detect-<id>`, then `Builder.Detect`, remove the work dir). The API waits up to 120 s → 200 `DetectResult` (with `settings` origins and `configFile`), 422 `detect_failed` + `hints`, or 504 `detect_timeout`. Rate limit: 6 per minute per user (Plan 2 limiter). The workflow input holds the service ID only; the repo URL is read from the store.
+- `POST /services/:id/detect` (CTO-3 ruling) → in one transaction `CreateDetectRun` + a `detect.requested` outbox event (payload: run ID) → 202 `{id, status: "queued"}`. If the service has an unfinished run younger than 3 min, that run is returned instead (no new event). Rate limit: 6 per minute per user (a new `ipLimiter` keyed by `userID(r)`). The worker's outbox starter (`internal/workflows/starter.go`) maps the event to `DetectWorkflow(runID)` (ID `detect-<runId>`, task queue `deployments`, run timeout 3 min). The workflow runs activities `StartDetect` (status `running`), `Detect` (reads the service from the store, clones like `BuildAndPush` through the Task 6a guard into `<BUILD_WORKDIR>/detect-<runId>`, then `Builder.Detect`, removes the work dir) and `FinishDetect` (stores the public `DetectResult` JSON, or `{hints}` with status `failed`). The workflow input holds the run ID only.
+- `GET /services/:id/detect/:runId` → 200 `{id, status, result?, hints?}` (owner check through the service, else 404). `done` carries the `DetectResult` (with `settings` origins, `configFile`, `railpackConfig`); `failed` carries `detect_failed` + `hints`; a run still `queued` after 5 min (dead outbox event, worker down) is answered as `failed` with code `detect_timeout`.
 - Deployment JSON gains `builder`, `buildInfo` (`providers`, `versions`, `startCommand`, `hints`) and `warnings`.
 
-- [ ] **Step 1: Failing tests (harness).** Create by repo → `serviceType: "app"`, name `y` for `https://github.com/x/y.git`. Create by database → its type. Legacy type → 400 `service_type_retired`. Intruder project → 404. PATCH validates each bad field (table from Task 2) and clears with null. Detect: fake Temporal client returns a result, an error with hints → 422, a slow one → 504. Ownership → 404. Deployment responses include the new fields, and `buildInfo` has no absolute paths.
-- [ ] **Step 2-4:** FAIL → implement → pass. **Step 5:** `scripts/compare-api.sh` (Plan 2) updated for the new fields. Real detect call against the `fastapi` fixture repo.
+- [ ] **Step 1: Failing tests (harness).** Create by repo → `serviceType: "app"`, name `y` for `https://github.com/x/y.git`. Create by database → its type. Legacy type → 400 `service_type_retired`. Intruder project → 404. PATCH validates each bad field (table from Task 2) and clears with null. Detect: POST → 202, one `DetectRun` row and one `detect.requested` outbox row in the same tx; a second POST within 3 min returns the same id and no new event; GET of a `done` row → the result, of a `failed` row → `detect_failed` + hints, of a `queued` row older than 5 min → `detect_timeout`; `DetectWorkflow` in the Temporal test env writes the row (fake builder). Ownership (service or run of another user) → 404. Deployment responses include the new fields, and `buildInfo` has no absolute paths.
+- [ ] **Step 2-4:** FAIL → implement → pass. **Step 5:** `scripts/compare-api.sh` (Plan 2) updated for the new fields. Real detect call against the `fastapi` fixture repo. `.claude/CLAUDE.md` "API Endpoints" lists the new routes.
 - [ ] **Step 6:** Commit `feat(go): create services from a repo, edit settings and preview detection`.
-- [ ] **Review gate** (Product).
+- [ ] **Review gate** (Product; Security mandatory: detect run ownership, rate limit, outbox payload).
 
 ### Task 12: UI: New menu, detect card, Settings tab, build logs
 
 **Files:**
 - Create: `cp-ui/src/components/NewServiceMenu.tsx`, `DetectCard.tsx`, `ServiceSettingsTab.tsx`
-- Modify: `cp-ui/src/components/CreateServiceModal.tsx` (replaced by the menu flow, or reduced to the repo form), `ServiceDetailsPanel.tsx` (tabs: Deployments, Variables, Settings, plus Connect for databases), `cp-ui/src/lib/api.ts` (`createService`, `updateSettings`, `detectService`), the deployment view (builder badge, warnings, hints, Build/Deploy log toggle)
+- Modify: `cp-ui/src/components/CreateServiceModal.tsx` (replaced by the menu flow, or reduced to the repo form), `ServiceDetailsPanel.tsx` (tabs: Deployments, Variables, Settings, plus Connect for databases), `cp-ui/src/lib/api.ts` (`createService`, `updateSettings`, `detectService`), the deployment view (builder badge, warnings, hints, Build/Deploy log toggle), `LogViewer.tsx`, `ServiceNode.tsx`, `DeleteServiceDialog.tsx`, `lib/errors.ts`, `cp-ui/scripts/check-api-logic.ts`
+
+Task 0 notes (current UI):
+- `ServiceDetailsPanel.tsx` already has four tabs, `activeTab: "deployments" | "logs" | "env" | "connection"`: "env" becomes Variables, and the existing "connection" tab (Plan 2 Task 17: the managed Redis/Mongo host and a filtered password reveal via `?reveal=true&keys=`) is the Connect tab. Settings is the new one; Logs stays.
+- `lib/api.ts` exports only the generic `apiFetch` (plus session helpers); components call it directly. Add the typed wrappers there on top of `apiFetch` (`createService`, `updateSettings`, `startDetect`, `getDetect`). CTO-3 ruling: detect is async, so `apiFetch`'s 30 s `REQUEST_TIMEOUT_MS` stays; the DetectCard calls `startDetect`, then polls `getDetect` every 2 s, stops on `done`/`failed` or after 3 min (then shows `detect_timeout`), and stops polling on unmount. The polling loop is a pure helper with `check:logic` cases.
+- Failed deployments (CTO-4 ruling, rest of PROD-F1): the Logs view of a `failed` deployment shows the last `[error]` line as its summary instead of an empty state, and `repo_unreachable`/`repo_host_forbidden` get texts in `lib/errors.ts`. Mark PROD-F1 done in `backlog.md` with the commit.
+- `lib/errors.ts` maps API error codes to text (`humanizeApiError`): add `service_type_retired`, `invalid_settings`, `detect_failed`, `detect_timeout`, `invalid_root_directory`, `predeploy_failed`, `invalid_port_variable`. `LogViewer.tsx`'s `LogEntry["source"]` colour/label maps know only `stdout`/`stderr`/`system`: add `build` and `predeploy`. `ServiceNode.tsx` picks an icon by `serviceType` (falls back to the nodejs icon): add `app`, `image`, `postgres`, `mysql`. `DeleteServiceDialog.tsx` must treat every managed type (not just Redis/Mongo) as having data to keep or purge. `DeploymentStageTracker.tsx` is the existing deployment status view.
+- Pure helpers (detect-card text, origin badges, settings diff) get cases in `cp-ui/scripts/check-api-logic.ts` (`npm run check:logic`, a CI step).
 
 Behaviour:
 - **New** menu (Railway-like): *GitHub repo* (URL + branch), *Docker image* (Part 2), *Database* (Postgres, MySQL, Redis, MongoDB), *Empty service* (an app without a repo, deployable after a repo is set).
@@ -394,7 +463,7 @@ Behaviour:
 - Legacy services show a banner "Built with the old Node/Next/React builder. Switch to auto-detect" that calls `PATCH settings` + a type switch endpoint added in Task 13 (until then, hidden).
 
 - [ ] **Step 1:** `npm run lint` and `npm run build` pass before the change (baseline).
-- [ ] **Step 2:** Implement. **Step 3:** `npm run lint && npm run build` pass.
+- [ ] **Step 2:** Implement. **Step 3:** `npm run lint && npm run build && npm run check:logic` pass, and `npm audit --omit=dev --audit-level=high` reports 0 (CI's ui job).
 - [ ] **Step 4: Product walk-through** (Verifier drives it in a browser): create from the `vite-spa` fixture, see the detect card, deploy, watch build logs, open the URL; change the start command, redeploy; add `railway.json` to a fixture and see the badge.
 - [ ] **Step 5:** Commit `feat(ui): railway-style new-service flow, detect preview and settings`.
 - [ ] **Review gate** (Product).
@@ -403,7 +472,9 @@ Behaviour:
 
 **Files:**
 - Create: `cmd/migrate/convert.go` (+ test)
-- Modify: `cmd/migrate/main.go`, `internal/api/services.go` (`POST /services/:id/convert`), `internal/worker/build/builder.go`
+- Modify: `cmd/migrate/main.go` (its usage line lists `up|status|baseline` and `encrypt-env`; add `convert-services`), `internal/api/services.go` (`POST /services/:id/convert`), `internal/worker/build/builder.go`, `.claude/CLAUDE.md` ("Service Types" and "Auto-Generated Dockerfiles" describe the Node-era types)
+
+Task 0 notes: `cmd/migrate` has no Temporal client and keeps none (CTO-3 ruling): `convert-services` creates a `DetectRun` + `detect.requested` outbox event per service (the same store calls as the API) and polls the rows, so it needs only Postgres plus a running Go worker. In the prod compose the `migrate` binary lives in the API image and runs as a one-shot service (`read_only`, `cap_drop: [ALL]`): `docker compose run --rm migrate convert-services …`; on the dev Mac `go run ./cmd/migrate convert-services`. `POST /services/:id/convert` takes `{detectRunId}`: a `done` run of that service, at most 1 h old (else 409 `detect_stale`), whose proposed settings are applied in one transaction; the UI banner runs a detect first and shows the card before Convert.
 - Delete (after a successful conversion only): the JS generators in `internal/worker/build/dockerfile.go` and their tests, plus the legacy branches added in Tasks 5 and 8
 
 **Interfaces:**
@@ -419,24 +490,24 @@ Runbook (needs the user's approval before `--apply`):
 - [ ] **Step 3:** Dry run and paste the table into `review/plan4/task-13.md`. **Ask the user to approve the list.**
 - [ ] **Step 4:** Apply the approved IDs. Redeploy each converted service through the API, and check its URL returns the same status and content type as before (record before/after with `curl -sI`).
 - [ ] **Step 5:** Once every live service is converted (or the user accepts the leftovers), delete the generators and legacy branches. `go test -race ./...` passes. Commit `refactor(go): remove the old JS Dockerfile generators`.
-- [ ] **Part 1 gate:** Security and Staff review the whole Part 1 diff. The Verifier deploys every fixture (express, nextjs, vite-spa, fastapi, gohttp, dockerfile, monorepo with `rootDirectory=apps/api`, ignores-port). Each reaches `deployed` with a working URL, live build logs and the right detect card, and ignores-port shows the warning. Then `go test -race ./...`, `scripts/e2e-temporal.sh` (with the new replay histories) and cp-ui lint/build. Product walks the checklist, and the CTO gives a go/no-go in `review/decisions.md`.
+- [ ] **Part 1 gate:** Security and Staff review the whole Part 1 diff. The Verifier deploys every fixture (express, nextjs, vite-spa, fastapi, gohttp, dockerfile, monorepo with `rootDirectory=apps/api`, ignores-port). Each reaches `deployed` with a working URL, live build logs and the right detect card, and ignores-port shows the warning. Then `go test -race ./...` (`internal/runtime` alone, in the background: it reports ok and then holds the run open for ~16 min, backlog OBS-1), `go vet`, golangci-lint, `gosec -quiet -exclude=G204 ./...`, govulncheck (brief's `perl alarm` wrapper), `scripts/e2e-temporal.sh` (with the new replay histories) and cp-ui lint/build/`check:logic`. A worker image build with Railpack plus `scripts/smoke-prod.sh` (isolated compose project, never the dev stack) proves the prod image, including a detect and a Railpack build inside the image with the baked mise and `/tmp` still `noexec` (CTO-1 ruling). Product walks the checklist, and the CTO gives a go/no-go in `review/decisions.md`.
 
 ---
 
 # Part 2: Railway-style data and networking
 
-### Task 1 (P2-1): Shared variables and unique service slugs (migration `00005`)
+### Task 1 (P2-1): Shared variables and unique service slugs (migration `00006`)
 
-**Files:** `migrations/00005_railway_data.sql`, `internal/store/projectvars.go` (+ test), `internal/store/services.go` (slug)
+**Files:** `migrations/00006_railway_data.sql`, `internal/store/projectvars.go` (+ test), `internal/store/services.go` (slug, rename), `internal/api/services.go` + `server.go` (`PATCH /services/{id}`), `cp-ui` Settings tab (name field), `internal/db/migrate_integration_test.go` (`TestMigration00006RailwayData`)
 
-- `ProjectVariable("id", "projectId" FK cascade, "key", "value" encrypted, "createdAt", UNIQUE(projectId,key))`.
-- `Service."slug" TEXT`: backfilled from `name` (lowercase, `[a-z0-9-]`, ≤ 40, trimmed `-`, empty → `svc`). Duplicates in a project get `-2`, `-3`, and so on, ordered by `createdAt`. Then `NOT NULL` and a partial unique index `(projectId, slug) WHERE "deletedAt" IS NULL`. Renaming a service recomputes the slug, and a clash returns 409 `name_taken`.
+- `ProjectVariable("id", "projectId" FK cascade, "key", "value" encrypted, "createdAt", UNIQUE(projectId,key))`. Values use the `enc:v1:` format from `secrets.Box`; `cmd/migrate encrypt-env` only scans `EnvVar`, which is fine because project variables are encrypted from their first write.
+- `Service."slug" TEXT`: backfilled from `name` (lowercase, `[a-z0-9-]`, ≤ 40, trimmed `-`, empty → `svc`). Duplicates in a project get `-2`, `-3`, and so on, ordered by `createdAt`. Then `NOT NULL` and a partial unique index `(projectId, slug) WHERE "deletedAt" IS NULL`. Renaming a service recomputes the slug, and a clash returns 409 `name_taken`. CTO-5 ruling: renames go through a new `PATCH /services/:id` with body `{name}` only (not the settings PATCH: a name is not a build setting and has its own 409), owner-checked (404), name validated by `cleanName`; the slug is recomputed in the same transaction; the Settings tab gets a name field that says the private domain changes on the next deploy (P2-3). Tests: rename → new slug; clash → 409 `name_taken`; intruder → 404. `CreateService` computes the slug for new services (and a clash on create also answers 409 `name_taken`).
 - Store: `SetProjectVar`, `DeleteProjectVar`, `ProjectVarMap` (encrypted values), `ListProjectVarsForOwner` (masked).
 - Tests: backfill with duplicates and unicode names; the unique index ignores soft-deleted services; encrypted round trip. Commit. **Review gate.**
 
 ### Task 2 (P2-2): System variables
 
-**Files:** `internal/workflows/vars.go` (+ test), `activities.go`, `internal/api/services.go` (env key validation)
+**Files:** `internal/workflows/vars.go` (+ test), `activities.go`, `internal/api/services.go` (env key validation in `setServiceEnv`, next to the `ReservedEnvKey` check that answers `reserved_env_var`)
 
 - `SystemVars(job, publicURL, privateDomain) map[string]string`: `INFRAPILOT_SERVICE_ID`, `INFRAPILOT_SERVICE_NAME`, `INFRAPILOT_PROJECT_ID`, `INFRAPILOT_DEPLOYMENT_ID`, `INFRAPILOT_GIT_COMMIT_SHA`, `INFRAPILOT_GIT_BRANCH`, `INFRAPILOT_PUBLIC_DOMAIN`, `INFRAPILOT_PRIVATE_DOMAIN`. They're set at run time and build time and override user values. The API rejects user keys with the `INFRAPILOT_` prefix (400 `reserved_variable`).
 - Tests: every var present; a user `INFRAPILOT_X` is rejected by the API; a Node-era row with the prefix is overridden at run time. Commit. **Review gate.**
@@ -450,7 +521,9 @@ Runbook (needs the user's approval before `--apply`):
 
 ### Task 4 (P2-4): Managed Postgres and MySQL
 
-**Files:** `internal/workflows/names.go` (`Managed`), `activities.go` (health by command), `internal/runtime/docker_managed_integration_test.go`
+**Files:** `internal/workflows/names.go` (`Managed`), `activities.go` (health by command), `internal/store/models.go` (`PostgresPasswordEnv`, `MySQLPasswordEnv` next to `RedisPasswordEnv`/`MongoPasswordEnv`, and `ReservedEnvKey` cases so the env API refuses to write or delete them), `internal/runtime/docker_managed_integration_test.go`
+
+- Task 0: `EnsureCredentials` and `RunContainer`'s "never start a managed DB without auth" guard key off `Managed[job.ServiceType].PasswordEnv`, so they cover the new types once the map entries exist. `EnsureVolume`'s legacy copy is Redis-only and `LEGACY_VOLUME_ROOT=off` in prod; nothing to add there. Part 1 Task 1 already switched `deleteService`'s purge check to `IsManaged`.
 
 - `postgres`: image `postgres:16`, port 5432, `PasswordEnv: "POSTGRES_PASSWORD"`, env `POSTGRES_USER=postgres`, `POSTGRES_DB=app`. `DataDir: "/var/lib/postgresql/data"`, `PGDATA=/var/lib/postgresql/data/pgdata` (so the volume root's lost+found doesn't break initdb), and caps verified against the real image (start from `CHOWN, SETUID, SETGID, DAC_READ_SEARCH, FOWNER` and remove what the test proves unneeded).
 - `mysql`: image `mysql:8.4`, port 3306, `PasswordEnv: "MYSQL_ROOT_PASSWORD"`, env `MYSQL_DATABASE=app`, `DataDir: "/var/lib/mysql"`, caps verified the same way.
@@ -467,8 +540,8 @@ Runbook (needs the user's approval before `--apply`):
   - Redis: `REDIS_URL=redis://default:<pw>@<slug>.internal:6379`, `REDISHOST`, `REDISPORT`, `REDISPASSWORD`.
   - Mongo: `MONGO_URL=mongodb://admin:<pw>@<slug>.internal:27017`, `MONGOHOST`, `MONGOPORT`, `MONGOUSER`, `MONGOPASSWORD`.
   - Passwords are URL-escaped in URLs.
-- `GET /services/:id/connect` (owner only) returns them masked; `?reveal=true` returns plaintext (Plan 2's env reveal rule). When `EXPOSE_MANAGED_PORTS` is on, it also returns a localhost URL with the published port.
-- UI Connect tab: the variables with copy buttons, plus a `psql`/`mysql`/`redis-cli`/`mongosh` command.
+- `GET /services/:id/connect` (owner only) returns them masked; `?reveal=true` returns plaintext (Plan 2's env reveal rule, including the audit log line `getServiceEnv` writes: no keys, no values). When `EXPOSE_MANAGED_PORTS` is on, it also returns a localhost URL with the published port.
+- UI Connect tab: extends the existing "connection" tab of `ServiceDetailsPanel.tsx` (today: host plus a filtered password reveal through `GET /services/:id/env?reveal=true&keys=<passwordKey>`), with the variables, copy buttons and a `psql`/`mysql`/`redis-cli`/`mongosh` command. The Redis URL form `redis://default:<pw>@` is the one the Plan 2 cutover verification proved (`redis://:<pw>@` gives WRONGPASS on redis-cli 7.4).
 - Tests: URL escaping of a password with `@:/?#`; masked vs revealed; 404 for intruders. Commit. **Review gate** (Product).
 
 ### Task 6 (P2-6): Reference variables and canvas suggestions
@@ -477,7 +550,7 @@ Runbook (needs the user's approval before `--apply`):
 
 - Syntax: `${{<slug>.<VAR>}}` and `${{shared.<VAR>}}`, with optional spaces inside the braces. Multiple references per value and literal text around them are allowed (`postgres://${{db.PGUSER}}@...`).
 - Resolution happens inside the activity: own vars → system vars → for each reference, the target service in the **same project** (by slug, live), whose value comes from its user vars, published vars or system vars, plus shared vars. One level only: a referenced value that itself contains `${{` is used literally, with a warning. An unknown service or variable → non-retryable `unknown_reference: <KEY> -> <slug>.<VAR>` before the image pull (Review Focus 5). Values never leave the activity.
-- Canvas: `POST /canvas/connections` from an app to a database responds with `suggestions: [{key: "DATABASE_URL", value: "${{db.DATABASE_URL}}"}]`. The UI shows "Add DATABASE_URL to api?" and one click sets it.
+- Canvas: `POST /services/connections` (the route Plan 2 kept; `createConnection` in `internal/api/canvas.go` returns the connection object today) from an app to a database responds with the connection plus `suggestions: [{key: "DATABASE_URL", value: "${{db.DATABASE_URL}}"}]` (an added field; `[]` when there is nothing to suggest). The UI (`ProjectCanvasPage.tsx`'s connect handler) shows "Add DATABASE_URL to api?" and one click sets it.
 - Variables tab: a table plus a raw `.env` editor (Railway has one), `${{` autocomplete over slugs and their variable names, and a shared-variables screen at the project level.
 - Tests: resolution table (simple, multiple, spaces, shared, unknown service, unknown var, cross-project slug → unknown, nested reference → literal + warning, a deleted service → unknown); the sentinel is never in errors; suggestions per DB type. Commit. **Review gate** (Product, Security).
 
@@ -485,14 +558,14 @@ Runbook (needs the user's approval before `--apply`):
 
 **Files:** `internal/workflows/{deploy.go,activities.go}`, `internal/runtime/docker.go`, UI New menu → Docker image
 
-- `image` services skip the build. `RunContainer` uses `Service.image` (validated with `checkImage`, registry and tag allowed, digest allowed), with the same PORT, discovery, health, restart and pre-deploy handling. `GetVersion("image-service", …)`. A private registry is out of scope (later plan).
+- `image` services skip the build. `RunContainer` uses `Service.image` (validated with `checkImage`, registry and tag allowed, digest allowed), with the same PORT, discovery, health, restart and pre-deploy handling. `GetVersion("image-service", …)`. A private registry is out of scope (later plan). Task 0: `deploy()` skips the build today when `IsManaged` or `job.Image != nil`, and `deployService` picks `EventBuildRequested` unless `IsManaged`; an `image` service needs `EventDeployRequested` and a `commitSha` that `gitsrc.ValidRef` accepts (managed services use `latest`). Running tag-addressed public images overlaps backlog "P3 Task 2 SEC-2 registry image swap (run by digest)", owner "before multi-host".
 - Tests: the workflow skips the build activities for `image`; an invalid image → 400 at create and non-retryable at deploy; real run of `nginx:alpine` with `targetPort=80`, and `traefik/whoami` without a target port (discovery finds its port).
-- **Part 2 gate:** an app with `DATABASE_URL=${{db.DATABASE_URL}}` connects to managed Postgres and reads a row; the same against MySQL; an image service; two apps where one calls the other at `http://<slug>.internal:<port>`; shared variables visible in both. Then `go test -race ./...`, `scripts/e2e-temporal.sh` with the new replay histories, and cp-ui lint/build. Security and Staff review the whole Part 2 diff, Product walks the checklist, and the CTO gives a go/no-go. User approval before the dev stack runs it.
+- **Part 2 gate:** an app with `DATABASE_URL=${{db.DATABASE_URL}}` connects to managed Postgres and reads a row; the same against MySQL; an image service; two apps where one calls the other at `http://<slug>.internal:<port>`; shared variables visible in both. Then `go test -race ./...`, gosec, govulncheck, `scripts/e2e-temporal.sh` with the new replay histories, and cp-ui lint/build/`check:logic`. Security and Staff review the whole Part 2 diff, Product walks the checklist, and the CTO gives a go/no-go. User approval before the dev stack runs it.
 
 ---
 
 ## Self-review notes (for the executor)
 
-- Type names used across tasks: `store.ServiceSettings`, `svcconfig.Effective`, `svcconfig.RepoConfig`, `build.DetectInput`, `build.DetectResult`, `build.BuildResult`, `build.LogSink`, `runtime.EnvRunner`, `runtime.StreamRunner`, `Docker.ListeningPorts`, `Docker.HTTPProbe`, `Docker.RunOnce`, `workflows.WaitResult`, `workflows.SystemVars`, `workflows.PublishedVars`. Keep them; rename only through the CTO.
+- Type names used across tasks: `store.ServiceSettings`, `svcconfig.Effective`, `svcconfig.RepoConfig`, `build.DetectInput`, `build.DetectResult`, `build.BuildResult`, `build.LogSink`, `runtime.EnvRunner`, `runtime.StreamRunner`, `Docker.ListeningPorts`, `Docker.HTTPProbe`, `Docker.RunOnce`, `workflows.WaitResult`, `workflows.SystemVars`, `workflows.PublishedVars`. Keep them; rename only through the CTO. Task 0 added only plumbing names, no new types: `store.Job.Providers`, `testutil.Call.Env`, `build.Builder.{RailpackBin, RailpackFrontend, PrepareTimeout}`, `MarkBuiltInput.{Builder, Info}`, `store.{PostgresPasswordEnv, MySQLPasswordEnv}`. The CTO rulings (2026-12-29) added: `store.DetectRun` and its store calls, `store.EventDetectRequested`, `build.RailpackMiseVersion`, `DetectResult.RailpackConfig`, `runtime.baseEnv`, `prepareDenied`, `gitsrc.{ForbiddenAddr, ResolveRepoHost, LiteralHostForbidden, ErrHostForbidden}`, `preDeployOptions`.
 - Every workflow-shape change uses `workflow.GetVersion` and adds a replay history. Plan 1's replay test must keep passing.
 - One open choice is left to the integration tests: the final capability sets for Postgres and MySQL (Part 2 Task 4). The Engineer records the result in the task file.

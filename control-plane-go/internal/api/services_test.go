@@ -98,6 +98,38 @@ func TestCreateAndListServices(t *testing.T) {
 	expectStatus(t, hs.do("GET", "/services", "", nil), 401)
 }
 
+// STAFF-2 / PROD-1: image, postgres and mysql are refused at create until
+// the tasks that make them deployable (image: P2-7; postgres/mysql: P2-4).
+// app builds like docker and is accepted.
+func TestCreateServiceRefusesUnavailableTypes(t *testing.T) {
+	hs := newHarness(t)
+	ctx := context.Background()
+	f := testutil.Seed(t, hs.st, store.TypeNodejs)
+	tok := hs.token(f.UserID)
+	for _, typ := range []string{store.TypeImage, store.TypePostgres, store.TypeMySQL} {
+		for _, body := range []map[string]any{
+			{"projectId": f.ProjectID, "name": "new-" + typ, "serviceType": typ},
+			{"projectId": f.ProjectID, "name": "new-" + typ, "serviceType": typ, "repoUrl": "https://github.com/x/y"},
+		} {
+			rec := hs.do("POST", "/services", tok, body)
+			expectStatus(t, rec, 400)
+			expectBody(t, rec, `{"error":"service_type_not_available"}`)
+		}
+	}
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM "Service" WHERE "name" LIKE 'new-%'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("refused types created %d rows, err %v", n, err)
+	}
+
+	rec := hs.do("POST", "/services", tok, map[string]any{
+		"projectId": f.ProjectID, "name": "app", "serviceType": "app", "repoUrl": "https://github.com/x/y",
+	})
+	expectStatus(t, rec, 200)
+	if got := decode[map[string]any](t, rec)["serviceType"]; got != "app" {
+		t.Fatalf("app serviceType %v", got)
+	}
+}
+
 func TestCreateServiceBodyErrors(t *testing.T) {
 	hs := newHarness(t)
 	f := testutil.Seed(t, hs.st, store.TypeRedis)
@@ -475,7 +507,8 @@ func TestDeleteServiceRejectsInvalidPurgeData(t *testing.T) {
 func TestDeleteManagedServiceRequiresExplicitPurgeChoice(t *testing.T) {
 	hs := newHarness(t)
 	ctx := context.Background()
-	for _, typ := range []string{store.TypeRedis, store.TypeMongoDB} {
+	// Plan 4 Task 1: every managed type (store.IsManaged), Postgres and MySQL included.
+	for _, typ := range []string{store.TypeRedis, store.TypeMongoDB, store.TypePostgres, store.TypeMySQL} {
 		f := testutil.Seed(t, hs.st, typ)
 		tok := hs.token(f.UserID)
 		for _, q := range []string{"", "?purgeData=", "?other=1"} {
@@ -498,6 +531,7 @@ func TestDeleteManagedServiceRequiresExplicitPurgeChoice(t *testing.T) {
 	for _, c := range []struct{ typ, q, want string }{
 		{store.TypeRedis, "?purgeData=false", "false"}, {store.TypeRedis, "?purgeData=true", "true"},
 		{store.TypeMongoDB, "?purgeData=false", "false"}, {store.TypeMongoDB, "?purgeData=true", "true"},
+		{store.TypePostgres, "?purgeData=false", "false"}, {store.TypeMySQL, "?purgeData=true", "true"},
 	} {
 		f := testutil.Seed(t, hs.st, c.typ)
 		expectStatus(t, hs.do("DELETE", "/services/"+f.ServiceID+c.q, hs.token(f.UserID), nil), 202)

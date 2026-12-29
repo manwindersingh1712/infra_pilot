@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -9,15 +10,23 @@ import (
 	"github.com/lucsky/cuid"
 )
 
-const deploymentCols = `"id", "serviceId", "commitSha", "image", "status"::text, "containerId", "hostPort", "containerPort", "runtimeUrl", "volumePath", "createdAt", "updatedAt", "stoppedAt"`
+const deploymentCols = `"id", "serviceId", "commitSha", "image", "status"::text, "containerId", "hostPort", "containerPort", "runtimeUrl", "volumePath", "createdAt", "updatedAt", "stoppedAt", "builder", "buildInfo", "warnings"`
 
 func scanDeployment(row pgx.Row) (Deployment, error) {
 	var d Deployment
 	var stopped *time.Time
+	var info []byte
 	err := row.Scan(&d.ID, &d.ServiceID, &d.CommitSha, &d.Image, &d.Status, &d.ContainerID,
-		&d.HostPort, &d.ContainerPort, &d.RuntimeURL, &d.VolumePath, &d.CreatedAt.Time, &d.UpdatedAt.Time, &stopped)
+		&d.HostPort, &d.ContainerPort, &d.RuntimeURL, &d.VolumePath, &d.CreatedAt.Time, &d.UpdatedAt.Time, &stopped,
+		&d.Builder, &info, &d.Warnings)
 	if stopped != nil {
 		d.StoppedAt = &Timestamp{*stopped}
+	}
+	if info != nil {
+		d.BuildInfo = json.RawMessage(info)
+	}
+	if d.Warnings == nil {
+		d.Warnings = []string{}
 	}
 	return d, noRows(err)
 }
@@ -156,12 +165,30 @@ func (s *Store) SetDeploymentStatus(ctx context.Context, id, status string) erro
 	return nil
 }
 
-// MarkBuilt stores the pushed image and returns the deployment to queued for
-// the deploy step (the same transition the Node worker used).
-func (s *Store) MarkBuilt(ctx context.Context, id, image string) error {
+// MarkBuilt stores the pushed image, the builder ("dockerfile" or
+// "railpack"; "" stores NULL) and the build info JSON (nil stores NULL), and
+// returns the deployment to queued for the deploy step (the same transition
+// the Node worker used).
+func (s *Store) MarkBuilt(ctx context.Context, id, image string, builder string, info json.RawMessage) error {
+	var infoArg *string
+	if info != nil {
+		v := string(info)
+		infoArg = &v
+	}
 	tag, err := s.db.Exec(ctx,
-		`UPDATE "Deployment" SET "image" = $2, "status" = 'queued', "updatedAt" = now() WHERE "id" = $1`,
-		id, image)
+		`UPDATE "Deployment" SET "image" = $2, "builder" = NULLIF($3, ''), "buildInfo" = $4::jsonb,
+		        "status" = 'queued', "updatedAt" = now()
+		 WHERE "id" = $1`,
+		id, image, builder, infoArg)
+	return rowRequired(tag, err)
+}
+
+// AddDeploymentWarning appends msg to the deployment's warnings (a JSON
+// array of strings).
+func (s *Store) AddDeploymentWarning(ctx context.Context, id, msg string) error {
+	tag, err := s.db.Exec(ctx,
+		`UPDATE "Deployment" SET "warnings" = "warnings" || to_jsonb($2::text), "updatedAt" = now() WHERE "id" = $1`,
+		id, msg)
 	return rowRequired(tag, err)
 }
 
@@ -269,26 +296,41 @@ type Job struct {
 	DeploymentID string
 	Status       string
 	CommitSha    string
-	Image        *string
+	Image        *string // the built (or pulled) image of this deployment
 	VolumePath   *string
 	ServiceID    string
 	ServiceType  string
 	RepoURL      *string
 	Branch       string
 	ProjectID    string
+	Settings     ServiceSettings
+	SourceImage  *string  // the service's "image" setting (TypeImage services)
+	Providers    []string // string elements of buildInfo.providers, in order; [] when none
 }
 
 // GetJob returns ErrNotFound for a deployment whose service is soft-deleted, so
 // no build or deploy step acts on it.
 func (s *Store) GetJob(ctx context.Context, id string) (Job, error) {
 	var j Job
+	dest := append([]any{&j.DeploymentID, &j.Status, &j.CommitSha, &j.Image, &j.VolumePath,
+		&j.ServiceID, &j.ServiceType, &j.RepoURL, &j.Branch, &j.ProjectID, &j.Providers},
+		settingsDest(&j.Settings)...)
 	err := s.db.QueryRow(ctx,
 		`SELECT d."id", d."status"::text, d."commitSha", d."image", d."volumePath",
-		        s."id", s."serviceType"::text, s."repoUrl", s."branch", s."projectId"
+		        s."id", s."serviceType"::text, s."repoUrl", s."branch", s."projectId",
+		        CASE WHEN jsonb_typeof(d."buildInfo"->'providers') = 'array'
+		             THEN ARRAY(SELECT e #>> '{}'
+		                        FROM jsonb_array_elements(d."buildInfo"->'providers') WITH ORDINALITY AS p(e, n)
+		                        WHERE jsonb_typeof(e) = 'string' ORDER BY n)
+		             ELSE '{}'::text[] END,
+		        `+settingsColsOf("s")+`
 		 FROM "Deployment" d JOIN "Service" s ON s."id" = d."serviceId"
 		 WHERE d."id" = $1 AND s."deletedAt" IS NULL`, id).
-		Scan(&j.DeploymentID, &j.Status, &j.CommitSha, &j.Image, &j.VolumePath,
-			&j.ServiceID, &j.ServiceType, &j.RepoURL, &j.Branch, &j.ProjectID)
+		Scan(dest...)
+	if j.Providers == nil {
+		j.Providers = []string{}
+	}
+	j.SourceImage = j.Settings.Image
 	return j, noRows(err)
 }
 

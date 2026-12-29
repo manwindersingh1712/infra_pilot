@@ -2,18 +2,43 @@ package store
 
 import (
 	"context"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/lucsky/cuid"
 )
 
 // Every query below hides soft-deleted services ("deletedAt" IS NOT NULL).
-const serviceCols = `"id", "projectId", "name", "serviceType"::text, "repoUrl", "branch", "createdAt", "positionX", "positionY"`
+const serviceCols = `"id", "projectId", "name", "serviceType"::text, "repoUrl", "branch", "createdAt", "positionX", "positionY", ` + settingsCols
+
+// settingsCols are the ServiceSettings columns, in scanSettings order.
+const settingsCols = `"rootDirectory", "builder", "dockerfilePath", "buildCommand", "startCommand", "preDeployCommand", ` +
+	`"healthcheckPath", "healthcheckTimeout", "restartPolicy", "restartMaxRetries", "targetPort", "image"`
+
+// settingsColsOf qualifies settingsCols with a table alias.
+func settingsColsOf(alias string) string {
+	cols := strings.Split(settingsCols, ", ")
+	for i, c := range cols {
+		cols[i] = alias + "." + c
+	}
+	return strings.Join(cols, ", ")
+}
+
+// settingsDest returns the scan destinations for settingsCols.
+func settingsDest(v *ServiceSettings) []any {
+	return []any{&v.RootDirectory, &v.Builder, &v.DockerfilePath, &v.BuildCommand, &v.StartCommand, &v.PreDeployCommand,
+		&v.HealthcheckPath, &v.HealthcheckTimeout, &v.RestartPolicy, &v.RestartMaxRetries, &v.TargetPort, &v.Image}
+}
+
+// serviceDest returns the scan destinations for serviceCols.
+func serviceDest(v *Service) []any {
+	return append([]any{&v.ID, &v.ProjectID, &v.Name, &v.ServiceType, &v.RepoURL, &v.Branch,
+		&v.CreatedAt.Time, &v.PositionX, &v.PositionY}, settingsDest(&v.Settings)...)
+}
 
 func scanService(row pgx.Row) (Service, error) {
 	var v Service
-	err := row.Scan(&v.ID, &v.ProjectID, &v.Name, &v.ServiceType, &v.RepoURL, &v.Branch,
-		&v.CreatedAt.Time, &v.PositionX, &v.PositionY)
+	err := row.Scan(serviceDest(&v)...)
 	return v, noRows(err)
 }
 
@@ -75,6 +100,23 @@ func (s *Store) SoftDeleteService(ctx context.Context, id string) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// UpdateServiceSettings replaces all of a live service's settings. Nil
+// optional fields are stored as NULL; a nil Builder, empty RestartPolicy and
+// nil RestartMaxRetries store the column defaults. The table's CHECK
+// constraints reject out-of-range values (the API validates first, Task 2).
+// A missing or soft-deleted service yields ErrNotFound.
+func (s *Store) UpdateServiceSettings(ctx context.Context, id string, v ServiceSettings) error {
+	tag, err := s.db.Exec(ctx,
+		`UPDATE "Service" SET "rootDirectory" = $2, "builder" = COALESCE($3, 'auto'), "dockerfilePath" = $4,
+		        "buildCommand" = $5, "startCommand" = $6, "preDeployCommand" = $7, "healthcheckPath" = $8,
+		        "healthcheckTimeout" = $9, "restartPolicy" = COALESCE(NULLIF($10, ''), 'on_failure'),
+		        "restartMaxRetries" = COALESCE($11, 10), "targetPort" = $12, "image" = $13
+		 WHERE "id" = $1 AND "deletedAt" IS NULL`,
+		id, v.RootDirectory, v.Builder, v.DockerfilePath, v.BuildCommand, v.StartCommand, v.PreDeployCommand,
+		v.HealthcheckPath, v.HealthcheckTimeout, v.RestartPolicy, v.RestartMaxRetries, v.TargetPort, v.Image)
+	return rowRequired(tag, err)
 }
 
 func (s *Store) UpdateServicePosition(ctx context.Context, id string, x, y float64) error {

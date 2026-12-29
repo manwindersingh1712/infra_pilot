@@ -1,6 +1,9 @@
 package store
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // Timestamp marshals like JavaScript's Date.toISOString(), which is how Prisma
 // returned dates: millisecond precision, UTC, "Z" suffix.
@@ -19,21 +22,33 @@ const (
 )
 
 const (
-	TypeDocker  = "docker"
-	TypeNodejs  = "nodejs"
-	TypeNextjs  = "nextjs"
-	TypeReact   = "react"
-	TypeMongoDB = "mongodb"
-	TypeRedis   = "redis"
+	// Legacy build types (Node era). Task 13 converts them to TypeApp.
+	TypeDocker = "docker"
+	TypeNodejs = "nodejs"
+	TypeNextjs = "nextjs"
+	TypeReact  = "react"
+	// Plan 4: a repo built with its Dockerfile or Railpack, and a public image.
+	TypeApp   = "app"
+	TypeImage = "image"
+	// Managed databases.
+	TypeMongoDB  = "mongodb"
+	TypeRedis    = "redis"
+	TypePostgres = "postgres"
+	TypeMySQL    = "mysql"
 )
 
 // IsManaged reports whether the service type runs a stock image and skips the build.
 func IsManaged(serviceType string) bool {
-	return serviceType == TypeMongoDB || serviceType == TypeRedis
+	switch serviceType {
+	case TypeMongoDB, TypeRedis, TypePostgres, TypeMySQL:
+		return true
+	}
+	return false
 }
 
-// NeedsRepo reports whether the service type is built from a git repository.
-func NeedsRepo(serviceType string) bool {
+// IsLegacyBuildType reports whether the service type is one of the Node-era
+// JS/Docker types that Plan 4 Task 13 converts to TypeApp.
+func IsLegacyBuildType(serviceType string) bool {
 	switch serviceType {
 	case TypeDocker, TypeNodejs, TypeNextjs, TypeReact:
 		return true
@@ -41,7 +56,12 @@ func NeedsRepo(serviceType string) bool {
 	return false
 }
 
-func ValidServiceType(t string) bool { return NeedsRepo(t) || IsManaged(t) }
+// NeedsRepo reports whether the service type is built from a git repository.
+func NeedsRepo(serviceType string) bool {
+	return serviceType == TypeApp || IsLegacyBuildType(serviceType)
+}
+
+func ValidServiceType(t string) bool { return NeedsRepo(t) || IsManaged(t) || t == TypeImage }
 
 type User struct {
 	ID        string    `json:"id"`
@@ -60,15 +80,37 @@ type Project struct {
 }
 
 type Service struct {
-	ID          string    `json:"id"`
-	ProjectID   string    `json:"projectId"`
-	Name        string    `json:"name"`
-	ServiceType string    `json:"serviceType"`
-	RepoURL     *string   `json:"repoUrl"`
-	Branch      string    `json:"branch"`
-	CreatedAt   Timestamp `json:"createdAt"`
-	PositionX   float64   `json:"positionX"`
-	PositionY   float64   `json:"positionY"`
+	ID          string          `json:"id"`
+	ProjectID   string          `json:"projectId"`
+	Name        string          `json:"name"`
+	ServiceType string          `json:"serviceType"`
+	RepoURL     *string         `json:"repoUrl"`
+	Branch      string          `json:"branch"`
+	CreatedAt   Timestamp       `json:"createdAt"`
+	PositionX   float64         `json:"positionX"`
+	PositionY   float64         `json:"positionY"`
+	Settings    ServiceSettings `json:"settings"`
+}
+
+// ServiceSettings are the per-service build and deploy settings (Railway's
+// service settings). A nil pointer is "not set" (JSON null). Builder,
+// RestartPolicy and RestartMaxRetries always have a value when read from the
+// store (column defaults "auto", "on_failure", 10); UpdateServiceSettings
+// writes those defaults for nil/empty. Image is the source image of a
+// TypeImage service.
+type ServiceSettings struct {
+	RootDirectory      *string `json:"rootDirectory"`
+	Builder            *string `json:"builder"`
+	DockerfilePath     *string `json:"dockerfilePath"`
+	BuildCommand       *string `json:"buildCommand"`
+	StartCommand       *string `json:"startCommand"`
+	PreDeployCommand   *string `json:"preDeployCommand"`
+	HealthcheckPath    *string `json:"healthcheckPath"`
+	HealthcheckTimeout *int    `json:"healthcheckTimeout"`
+	RestartPolicy      string  `json:"restartPolicy"`
+	RestartMaxRetries  *int    `json:"restartMaxRetries"`
+	TargetPort         *int    `json:"targetPort"`
+	Image              *string `json:"image"`
 }
 
 type EnvVar struct {
@@ -100,6 +142,11 @@ type Deployment struct {
 	CreatedAt     Timestamp  `json:"createdAt"`
 	UpdatedAt     Timestamp  `json:"updatedAt"`
 	StoppedAt     *Timestamp `json:"stoppedAt"`
+	// Builder is "dockerfile" or "railpack" once built (nil for legacy builds).
+	Builder   *string         `json:"builder"`
+	BuildInfo json.RawMessage `json:"buildInfo"` // nil encodes as null
+	// Warnings is never nil when scanned (column default '[]'), so it encodes as [].
+	Warnings []string `json:"warnings"`
 }
 
 type ServiceConnection struct {

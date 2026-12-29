@@ -226,7 +226,8 @@ func (a *Activities) BuildImage(ctx context.Context, in BuildInput) (string, err
 }
 
 func (a *Activities) MarkBuilt(ctx context.Context, in MarkBuiltInput) error {
-	err := a.Store.MarkBuilt(ctx, in.DeploymentID, in.Image)
+	// No builder or build info until Plan 4 Task 5 returns them from BuildImage.
+	err := a.Store.MarkBuilt(ctx, in.DeploymentID, in.Image, "", nil)
 	if errors.Is(err, store.ErrNotFound) {
 		return notFound("deployment", err)
 	}

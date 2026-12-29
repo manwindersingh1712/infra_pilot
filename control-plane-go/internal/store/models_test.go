@@ -39,3 +39,30 @@ func TestServiceTypeHelpers(t *testing.T) {
 		t.Fatal("service type helpers wrong")
 	}
 }
+
+func TestServiceTypeHelpersPlan4(t *testing.T) {
+	for typ, want := range map[string]struct{ managed, repo, legacy bool }{
+		TypeApp:      {repo: true},
+		TypeImage:    {},
+		TypePostgres: {managed: true},
+		TypeMySQL:    {managed: true},
+		TypeRedis:    {managed: true},
+		TypeMongoDB:  {managed: true},
+		TypeDocker:   {repo: true, legacy: true},
+		TypeNodejs:   {repo: true, legacy: true},
+		TypeNextjs:   {repo: true, legacy: true},
+		TypeReact:    {repo: true, legacy: true},
+	} {
+		if IsManaged(typ) != want.managed || NeedsRepo(typ) != want.repo || IsLegacyBuildType(typ) != want.legacy || !ValidServiceType(typ) {
+			t.Errorf("%s: managed=%v repo=%v legacy=%v valid=%v", typ, IsManaged(typ), NeedsRepo(typ), IsLegacyBuildType(typ), ValidServiceType(typ))
+		}
+	}
+	if TypeApp != "app" || TypeImage != "image" || TypePostgres != "postgres" || TypeMySQL != "mysql" {
+		t.Fatal("type names changed")
+	}
+	for _, bad := range []string{"", "php", "APP", "postgresql"} {
+		if ValidServiceType(bad) || IsLegacyBuildType(bad) {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

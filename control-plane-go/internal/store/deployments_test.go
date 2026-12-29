@@ -52,7 +52,7 @@ func TestCreateAndListDeployments(t *testing.T) {
 	b, _ := json.Marshal(first)
 	var m map[string]any
 	json.Unmarshal(b, &m)
-	if _, has := m["stoppedAt"]; !has || len(m) != 13 {
+	if _, has := m["stoppedAt"]; !has || len(m) != 16 {
 		t.Fatalf("JSON keys: %v", m)
 	}
 }
@@ -112,7 +112,7 @@ func TestBuildAndDeployLifecycle(t *testing.T) {
 	old, _ := st.CreateDeployment(ctx, f.ServiceID, "v1")
 	cur, _ := st.CreateDeployment(ctx, f.ServiceID, "v2")
 
-	if err := st.MarkBuilt(ctx, cur.ID, "reg/svc:v2"); err != nil {
+	if err := st.MarkBuilt(ctx, cur.ID, "reg/svc:v2", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, d := range []store.Deployment{old, cur} {
@@ -215,7 +215,7 @@ func TestMarkFailedNeverOverwritesDeployed(t *testing.T) {
 
 func TestMarkBuiltAndMarkDeployedReportMissingRows(t *testing.T) {
 	st, ctx := newStore(t), context.Background()
-	if err := st.MarkBuilt(ctx, "missing", "img"); !errors.Is(err, store.ErrNotFound) {
+	if err := st.MarkBuilt(ctx, "missing", "img", "", nil); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("MarkBuilt err = %v", err)
 	}
 	err := st.MarkDeployed(ctx, "missing", store.DeployedInfo{ContainerID: "c", ContainerPort: 1})
@@ -471,5 +471,166 @@ func TestListRunningProjectIDs(t *testing.T) {
 	}
 	if !slices.Equal(ids, []string{running.ProjectID}) {
 		t.Fatalf("ids = %v, want [%s]", ids, running.ProjectID)
+	}
+}
+
+func TestNewDeploymentHasEmptyBuildFields(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	d, err := st.CreateDeployment(ctx, f.ServiceID, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Builder != nil || d.BuildInfo != nil || d.Warnings == nil || len(d.Warnings) != 0 {
+		t.Fatalf("new deployment: builder=%v buildInfo=%s warnings=%#v", d.Builder, d.BuildInfo, d.Warnings)
+	}
+	b, _ := json.Marshal(d)
+	var m map[string]json.RawMessage
+	_ = json.Unmarshal(b, &m)
+	if string(m["warnings"]) != "[]" || string(m["buildInfo"]) != "null" || string(m["builder"]) != "null" {
+		t.Fatalf("JSON: %s", b)
+	}
+}
+
+func TestMarkBuiltStoresBuildInfo(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	d, _ := st.CreateDeployment(ctx, f.ServiceID, "main")
+	if !mustClaim(t, st, d.ID, store.StatusQueued, store.StatusBuilding) {
+		t.Fatal("claim lost")
+	}
+	info := json.RawMessage(`{"providers":["node"],"versions":{"node":"22.11.0"},"startCommand":"npm start","hints":[]}`)
+	if err := st.MarkBuilt(ctx, d.ID, "reg/app:main", "railpack", info); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetDeployment(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != store.StatusQueued || got.Image == nil || *got.Image != "reg/app:main" ||
+		got.Builder == nil || *got.Builder != "railpack" {
+		t.Fatalf("got %+v", got)
+	}
+	var want, have any
+	_ = json.Unmarshal(info, &want)
+	if err := json.Unmarshal(got.BuildInfo, &have); err != nil {
+		t.Fatalf("buildInfo %s: %v", got.BuildInfo, err)
+	}
+	wb, _ := json.Marshal(want)
+	hb, _ := json.Marshal(have)
+	if string(wb) != string(hb) {
+		t.Fatalf("buildInfo:\n got %s\nwant %s", hb, wb)
+	}
+	j, err := st.GetJob(ctx, d.ID)
+	if err != nil || !slices.Equal(j.Providers, []string{"node"}) {
+		t.Fatalf("job providers %v, err %v", j.Providers, err)
+	}
+
+	// Legacy callers (no builder, no info) store NULLs.
+	d2, _ := st.CreateDeployment(ctx, f.ServiceID, "main")
+	if err := st.MarkBuilt(ctx, d2.ID, "reg/app:v2", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = st.GetDeployment(ctx, d2.ID)
+	if got.Builder != nil || got.BuildInfo != nil {
+		t.Fatalf("legacy MarkBuilt: builder=%v info=%s", got.Builder, got.BuildInfo)
+	}
+	j, err = st.GetJob(ctx, d2.ID)
+	if err != nil || j.Providers == nil || len(j.Providers) != 0 {
+		t.Fatalf("job providers without build info: %#v, err %v", j.Providers, err)
+	}
+	if err := st.MarkBuilt(ctx, d2.ID, "reg/app:v2", "railpack", json.RawMessage(`not json`)); err == nil {
+		t.Fatal("MarkBuilt accepted invalid JSON")
+	}
+}
+
+func mustClaim(t *testing.T, st *store.Store, id, from, to string) bool {
+	t.Helper()
+	won, err := st.ClaimDeployment(context.Background(), id, from, to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return won
+}
+
+// Providers that are not a string array (a malformed or future buildInfo)
+// read as none instead of failing the job.
+func TestGetJobProvidersToleratesOddBuildInfo(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	for _, info := range []string{`{}`, `{"providers":null}`, `{"providers":"node"}`, `[]`, `{"providers":{"a":1}}`} {
+		d, _ := st.CreateDeployment(ctx, f.ServiceID, "main")
+		if err := st.MarkBuilt(ctx, d.ID, "img", "railpack", json.RawMessage(info)); err != nil {
+			t.Fatalf("%s: %v", info, err)
+		}
+		j, err := st.GetJob(ctx, d.ID)
+		if err != nil || j.Providers == nil || len(j.Providers) != 0 {
+			t.Fatalf("%s: providers %#v err %v", info, j.Providers, err)
+		}
+	}
+	// STAFF-5: only string elements count; null, numbers and objects are skipped.
+	d, _ := st.CreateDeployment(ctx, f.ServiceID, "main")
+	if err := st.MarkBuilt(ctx, d.ID, "img", "railpack", json.RawMessage(`{"providers":[null,1,{"a":1},"node",["x"],true]}`)); err != nil {
+		t.Fatal(err)
+	}
+	j, err := st.GetJob(ctx, d.ID)
+	if err != nil || !slices.Equal(j.Providers, []string{"node"}) {
+		t.Fatalf("mixed array: providers %#v err %v", j.Providers, err)
+	}
+}
+
+func TestGetJobReadsSettingsAndSourceImage(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypeImage)
+	settings := store.ServiceSettings{
+		StartCommand: ptr("serve"), TargetPort: ptr(9000), RestartPolicy: "never", Image: ptr("nginx:1.27"),
+	}
+	if err := st.UpdateServiceSettings(ctx, f.ServiceID, settings); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := st.CreateDeployment(ctx, f.ServiceID, "latest")
+	j, err := st.GetJob(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.SourceImage == nil || *j.SourceImage != "nginx:1.27" || j.Image != nil ||
+		j.Settings.StartCommand == nil || *j.Settings.StartCommand != "serve" ||
+		j.Settings.TargetPort == nil || *j.Settings.TargetPort != 9000 || j.Settings.RestartPolicy != "never" ||
+		j.Settings.Image == nil || *j.Settings.Image != "nginx:1.27" ||
+		j.Settings.Builder == nil || *j.Settings.Builder != "auto" || *j.Settings.RestartMaxRetries != 10 {
+		t.Fatalf("job %+v settings %+v", j, j.Settings)
+	}
+}
+
+func TestAddDeploymentWarning(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	d, _ := st.CreateDeployment(ctx, f.ServiceID, "main")
+	for _, w := range []string{"a", "b"} {
+		if err := st.AddDeploymentWarning(ctx, d.ID, w); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, _ := st.GetDeployment(ctx, d.ID)
+	if !slices.Equal(got.Warnings, []string{"a", "b"}) {
+		t.Fatalf("warnings %#v", got.Warnings)
+	}
+	b, _ := json.Marshal(got)
+	var m map[string]json.RawMessage
+	_ = json.Unmarshal(b, &m)
+	if string(m["warnings"]) != `["a","b"]` {
+		t.Fatalf("JSON warnings %s", m["warnings"])
+	}
+	// A value with quotes or a backslash is stored as a JSON string, not spliced.
+	odd := `port "80" \ said`
+	if err := st.AddDeploymentWarning(ctx, d.ID, odd); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = st.GetDeployment(ctx, d.ID)
+	if len(got.Warnings) != 3 || got.Warnings[2] != odd {
+		t.Fatalf("warnings %#v", got.Warnings)
+	}
+	if err := st.AddDeploymentWarning(ctx, "missing", "x"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("missing: %v", err)
 	}
 }

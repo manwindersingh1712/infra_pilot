@@ -22,8 +22,7 @@ func (s *Store) GetServiceAnyState(ctx context.Context, id string) (ServiceAnySt
 	var v ServiceAnyState
 	err := s.db.QueryRow(ctx,
 		`SELECT `+serviceCols+`, "deletedAt" FROM "Service" WHERE "id" = $1`, id).
-		Scan(&v.ID, &v.ProjectID, &v.Name, &v.ServiceType, &v.RepoURL, &v.Branch,
-			&v.CreatedAt.Time, &v.PositionX, &v.PositionY, &v.DeletedAt)
+		Scan(append(serviceDest(&v.Service), &v.DeletedAt)...)
 	return v, noRows(err)
 }
 

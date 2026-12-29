@@ -816,6 +816,22 @@ func TestRunContainerWithoutImageIsNonRetryable(t *testing.T) {
 	}
 }
 
+// Plan 4 Task 1: postgres/mysql are managed (no build) but have no Managed
+// entry until Part 2 Task 4, so RunContainer refuses them with the existing
+// non-retryable image_not_built_yet and starts nothing.
+func TestRunContainerPostgresMySQLWithoutManagedEntryFailImageMissing(t *testing.T) {
+	for _, typ := range []string{store.TypePostgres, store.TypeMySQL} {
+		e := newEnv(t)
+		j := e.job(t, typ)
+		if _, err := e.run(t, e.acts.RunContainer, RunInput{Job: j, Network: "n", Volume: "v"}); !isNonRetryableType(err, "ImageMissing") {
+			t.Fatalf("%s: err = %v", typ, err)
+		}
+		if len(e.docker.specs) != 0 {
+			t.Fatalf("%s: container started: %+v", typ, e.docker.specs)
+		}
+	}
+}
+
 func TestRunContainerInvalidSpecIsNonRetryableAndHidesValues(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()

@@ -659,3 +659,165 @@ func TestMigration00004RefreshFamily(t *testing.T) {
 	}
 	check()
 }
+
+// describeAll snapshots columns, indexes, constraints and enums.
+func describeAll(t *testing.T, pool *pgxpool.Pool) map[string][]string {
+	t.Helper()
+	out := map[string][]string{}
+	for _, kind := range []string{"columns", "indexes", "constraints", "enums"} {
+		out[kind] = describeSchema(t, pool, schemaQueries[kind])
+	}
+	return out
+}
+
+// 00005 adds the service settings, the deployment build fields, the new
+// service types and the DetectRun table. Rows that exist before it get the
+// defaults, the migration reverses (enum values stay) and re-applies to the
+// identical schema, and the rows keep working throughout.
+func TestMigration00005Railway(t *testing.T) {
+	ctx := t.Context()
+	_, pool := testutil.FreshDB(t, adminURL)
+	if err := db.MigrateTo(ctx, pool, 4); err != nil {
+		t.Fatal(err)
+	}
+	before := describeAll(t, pool)
+	for _, q := range []string{
+		`INSERT INTO "User" ("id","email","password","updatedAt") VALUES ('u1','m@x.co','h', now())`,
+		`INSERT INTO "Project" ("id","name","ownerUserId") VALUES ('p1','proj','u1')`,
+		`INSERT INTO "Service" ("id","projectId","name","serviceType","repoUrl") VALUES ('s1','p1','web','nodejs','https://github.com/x/y')`,
+		`INSERT INTO "Deployment" ("id","serviceId","commitSha","status","image","updatedAt") VALUES ('d1','s1','main','deployed','reg/s1:main', now())`,
+	} {
+		if _, err := pool.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	if err := db.MigrateTo(ctx, pool, 5); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		var builder, policy, warnings string
+		var retries int
+		var root, buildInfo, depBuilder *string
+		if err := pool.QueryRow(ctx, `SELECT s."builder", s."restartPolicy", s."restartMaxRetries", s."rootDirectory",
+				d."warnings"::text, d."buildInfo"::text, d."builder"
+			FROM "Service" s JOIN "Deployment" d ON d."serviceId" = s."id" WHERE s."id" = 's1'`).
+			Scan(&builder, &policy, &retries, &root, &warnings, &buildInfo, &depBuilder); err != nil {
+			t.Fatal(err)
+		}
+		if builder != "auto" || policy != "on_failure" || retries != 10 || root != nil ||
+			warnings != "[]" || buildInfo != nil || depBuilder != nil {
+			t.Fatalf("existing rows: builder=%s policy=%s retries=%d root=%v warnings=%s buildInfo=%v depBuilder=%v",
+				builder, policy, retries, root, warnings, buildInfo, depBuilder)
+		}
+		for _, typ := range []string{"app", "image", "postgres", "mysql"} {
+			if _, err := pool.Exec(ctx, `INSERT INTO "Service" ("id","projectId","name","serviceType") VALUES ($1,'p1',$2,$2::text::"ServiceType")`,
+				"new-"+typ, typ); err != nil {
+				t.Fatalf("insert %s service: %v", typ, err)
+			}
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO "DetectRun" ("id","serviceId","updatedAt") VALUES ('r1','s1', now())`); err != nil {
+			t.Fatalf("insert DetectRun: %v", err)
+		}
+		var status string
+		if err := pool.QueryRow(ctx, `SELECT "status" FROM "DetectRun" WHERE "id" = 'r1'`).Scan(&status); err != nil || status != "queued" {
+			t.Fatalf("DetectRun default status %q, err %v", status, err)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE "DetectRun" SET "status" = 'bogus' WHERE "id" = 'r1'`); err == nil {
+			t.Fatal("DetectRun accepted status 'bogus'")
+		}
+		var idx int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_indexes WHERE indexname = 'DetectRun_serviceId_createdAt_idx'`).Scan(&idx); err != nil || idx != 1 {
+			t.Fatalf("DetectRun index count %d, err %v", idx, err)
+		}
+		// Clean up the rows this check added so the next round starts the same.
+		if _, err := pool.Exec(ctx, `DELETE FROM "Service" WHERE "id" LIKE 'new-%'`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `DELETE FROM "DetectRun"`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check()
+	after := describeAll(t, pool)
+
+	if err := db.MigrateDownTo(ctx, pool, 4); err != nil {
+		t.Fatal(err)
+	}
+	down := describeAll(t, pool)
+	// Enum values cannot be dropped: everything else is back to 00004.
+	for _, kind := range []string{"columns", "indexes", "constraints"} {
+		if !slices.Equal(down[kind], before[kind]) {
+			t.Errorf("%s after down differ from 00004:\n got %v\nwant %v", kind, down[kind], before[kind])
+		}
+	}
+	var image string
+	if err := pool.QueryRow(ctx, `SELECT "image" FROM "Deployment" WHERE "id" = 'd1'`).Scan(&image); err != nil || image != "reg/s1:main" {
+		t.Fatalf("deployment row after down: %q %v", image, err)
+	}
+
+	if err := db.MigrateTo(ctx, pool, 5); err != nil {
+		t.Fatalf("up again: %v", err)
+	}
+	check()
+	again := describeAll(t, pool)
+	for kind := range after {
+		if !slices.Equal(again[kind], after[kind]) {
+			t.Errorf("%s differ after down+up:\n got %v\nwant %v", kind, again[kind], after[kind])
+		}
+	}
+}
+
+// STAFF-3: 00005 Down refuses while a service of a type 00004 does not know
+// (app, image, postgres, mysql) exists, and changes nothing; without such a
+// row it goes down.
+func TestMigration00005DownRefusesNewTypeRows(t *testing.T) {
+	ctx := t.Context()
+	_, pool := testutil.FreshDB(t, adminURL)
+	if err := db.MigrateTo(ctx, pool, 5); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO "User" ("id","email","password","updatedAt") VALUES ('u1','m@x.co','h', now())`,
+		`INSERT INTO "Project" ("id","name","ownerUserId") VALUES ('p1','proj','u1')`,
+		`INSERT INTO "Service" ("id","projectId","name","serviceType","repoUrl") VALUES ('s1','p1','web','nodejs','https://github.com/x/y')`,
+	} {
+		if _, err := pool.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	for _, typ := range []string{"app", "image", "postgres", "mysql"} {
+		if _, err := pool.Exec(ctx, `INSERT INTO "Service" ("id","projectId","name","serviceType","startCommand")
+			VALUES ('new','p1','new',$1::text::"ServiceType",'node x.js')`, typ); err != nil {
+			t.Fatalf("insert %s: %v", typ, err)
+		}
+		err := db.MigrateDownTo(ctx, pool, 4)
+		assertErrContains(t, err, "00005 down")
+		if v := maxVersion(t, pool); v != 5 {
+			t.Fatalf("%s: version %d after refused down, want 5", typ, v)
+		}
+		var cmd string
+		if err := pool.QueryRow(ctx, `SELECT "startCommand" FROM "Service" WHERE "id" = 'new'`).Scan(&cmd); err != nil || cmd != "node x.js" {
+			t.Fatalf("%s: settings after refused down: %q %v", typ, cmd, err)
+		}
+		if _, err := pool.Exec(ctx, `DELETE FROM "Service" WHERE "id" = 'new'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A soft-deleted row of a new type still blocks: the row stays after Down.
+	if _, err := pool.Exec(ctx, `INSERT INTO "Service" ("id","projectId","name","serviceType","deletedAt")
+		VALUES ('gone','p1','gone','postgres', now())`); err != nil {
+		t.Fatal(err)
+	}
+	assertErrContains(t, db.MigrateDownTo(ctx, pool, 4), "00005 down")
+	if _, err := pool.Exec(ctx, `DELETE FROM "Service" WHERE "id" = 'gone'`); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.MigrateDownTo(ctx, pool, 4); err != nil {
+		t.Fatalf("down without new-type rows: %v", err)
+	}
+	if v := maxVersion(t, pool); v != 4 {
+		t.Fatalf("version %d after down, want 4", v)
+	}
+}

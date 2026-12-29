@@ -69,6 +69,17 @@ func (s *Server) ownsProject(w http.ResponseWriter, r *http.Request, projectID s
 	return true
 }
 
+// createAvailable reports whether POST /services may create a service of a
+// valid type today (STAFF-2 / PROD-1). image waits for Plan 4 Part 2 P2-7,
+// postgres and mysql for P2-4; until then they could only fail at deploy.
+func createAvailable(typ string) bool {
+	switch typ {
+	case store.TypeImage, store.TypePostgres, store.TypeMySQL:
+		return false
+	}
+	return true
+}
+
 func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ProjectID   string  `json:"projectId"`
@@ -94,6 +105,9 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 	case body.ProjectID == "" || !nameOK || !store.ValidServiceType(typ) ||
 		gitsrc.ValidBranch(branch) != nil:
 		writeError(w, http.StatusBadRequest, "invalid_request")
+		return
+	case !createAvailable(typ):
+		writeError(w, http.StatusBadRequest, "service_type_not_available")
 		return
 	case body.RepoURL != nil && gitsrc.ValidRepoURL(*body.RepoURL) != nil:
 		writeError(w, http.StatusBadRequest, "invalid_repo_url")
@@ -356,7 +370,7 @@ func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) {
 	}
 	// A managed database is only deleted on an explicit choice: a bare DELETE
 	// must never destroy data, and "keep" must be a deliberate answer.
-	if !set && (svc.ServiceType == store.TypeMongoDB || svc.ServiceType == store.TypeRedis) {
+	if !set && store.IsManaged(svc.ServiceType) {
 		writeError(w, http.StatusBadRequest, "purge_choice_required")
 		return
 	}

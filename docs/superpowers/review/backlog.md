@@ -471,3 +471,7 @@ CTO, Plan 3 Task 5 (decisions.md "2026-12-23 Plan 3 final gate (CTO)"). Owners: 
 
 ### Reconciler bundle (next maintenance batch)
 One worker loop covering: orphan `cp-*` containers whose deployment is neither live nor routed (P1 T8 STAFF-4, P1 T24 STAFF-6); `deploying` rows whose workflow is closed (now block a service up to 4 h after `282b10e`); stuck `queued` rows and `dead` outbox rows after a Temporal outage (P1 T25); Node-era rows still `deployed` with networks gone (P3 T2 STAFF-R2-3); containers/routes of soft-deleted services, orphan `cp-vol-*` with kept password rows, registry and `cp-builder` cache GC (P2 Task 12 Plan 3 reconciler).
+
+## Plan 4 Task 2
+- gosec: the installed binary cannot type-check go1.27 (Security, 2026-12-29); `go run github.com/securego/gosec/v2/cmd/gosec@latest -exclude=G204` reports G104 (unchecked errors) at `internal/runtime/docker.go:296,300`. Pin a working gosec in CI and locally (FS-5) and fix or justify the two G104s.
+- TOML decode residual cost at the 512 caps ≈ 45 ms / 177 MB allocated; lower the caps to 256 if a worker memory limit is introduced.

@@ -495,8 +495,8 @@ func TestBuildImageDetectErrors(t *testing.T) {
 		typ, msg string
 	}{
 		{"symlink escape", build.ErrSymlinkEscape, "InvalidSource", "invalid_build_source: symlink points outside the repository"},
-		{"invalid root", &build.InvalidRootError{Reason: "it does not exist, is not a directory or is outside the repository"},
-			"InvalidRootDirectory", "invalid_root_directory: it does not exist, is not a directory or is outside the repository"},
+		{"invalid root", &build.InvalidRootError{Reason: "does not exist, is not a directory or is outside the repository"},
+			"InvalidRootDirectory", "invalid_root_directory: does not exist, is not a directory or is outside the repository"},
 		// STAFF-5: the reason is read through errors.As, so another wrap
 		// layer keeps it.
 		{"invalid root, wrapped", fmt.Errorf("build: %w", &build.InvalidRootError{Reason: "must be relative"}),
@@ -2185,6 +2185,8 @@ func TestBuildImageWritesBuildLog(t *testing.T) {
 		{"symlink", false, build.ErrSymlinkEscape, []string{"[info] " + msgSummaryMode, "[error] " + msgSymlink}},
 		{"repo not found", false, &build.RepoUnreachableError{Reason: build.ReasonRepoNotFound}, []string{"[info] " + msgSummaryMode, "[error] " + msgRepoNotFound}},
 		{"repo redirects", false, &build.RepoUnreachableError{Reason: build.ReasonRepoRedirect}, []string{"[info] " + msgSummaryMode, "[error] " + msgRepoRedirect}},
+		{"branch not found", false, &build.RepoUnreachableError{Reason: build.ReasonBranchNotFound},
+			[]string{"[info] " + msgSummaryMode, "[error] Branch not found in the repository. Check the branch name in Settings. [repo_unreachable]"}},
 		{"host forbidden", false, gitsrc.ErrHostForbidden, []string{"[info] " + msgSummaryMode, "[error] " + msgRepoHost}},
 		{"host nxdomain", false, &gitsrc.ResolveError{Err: errors.New("lookup h on 10.9.8.7:53: no such host"), NotFound: true},
 			[]string{"[info] " + msgSummaryMode, "[error] " + msgRepoHost}},

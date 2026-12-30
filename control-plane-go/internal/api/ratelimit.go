@@ -212,11 +212,16 @@ func inPrefixes(ps []netip.Prefix, a netip.Addr) bool {
 func (l *ipLimiter) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if ok, wait := l.take(requestClientKey(r, l.trusted)); !ok {
-			secs := max(1, int(math.Ceil(wait.Seconds())))
-			w.Header().Set("Retry-After", strconv.Itoa(secs))
-			writeError(w, http.StatusTooManyRequests, "too_many_requests")
+			writeRetryAfter(w, wait)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// writeRetryAfter answers 429 with Retry-After (whole seconds, at least 1).
+func writeRetryAfter(w http.ResponseWriter, wait time.Duration) {
+	secs := max(1, int(math.Ceil(wait.Seconds())))
+	w.Header().Set("Retry-After", strconv.Itoa(secs))
+	writeError(w, http.StatusTooManyRequests, "too_many_requests")
 }

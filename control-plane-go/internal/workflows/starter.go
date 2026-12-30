@@ -87,6 +87,32 @@ func (s Starter) Start(ctx context.Context, eventType string, payload []byte) er
 			return fmt.Errorf("outbox %s: start workflow for deployment %s: %w", eventType, msg.DeploymentID, err)
 		}
 		return nil
+	case store.EventDetectRequested:
+		// Plan 4 Task 11 (CTO-3): payload {detectRunId}, written by the
+		// ownership-checked API with the DetectRun row. The workflow reads the
+		// run's service itself; nothing else from the payload is used.
+		var msg struct {
+			DetectRunID string `json:"detectRunId"`
+		}
+		if err := json.Unmarshal(payload, &msg); err != nil || msg.DetectRunID == "" {
+			return fmt.Errorf("outbox %s: payload has no detectRunId: %w", eventType, store.ErrOutboxPermanent)
+		}
+		if !deploymentIDPattern.MatchString(msg.DetectRunID) {
+			return fmt.Errorf("outbox %s: detectRunId %q is not a cuid: %w", eventType, clip(msg.DetectRunID, 40), store.ErrOutboxPermanent)
+		}
+		// A run's ID is used once: a duplicate start (a retried event) is
+		// success. The run timeout keeps the workflow inside the API's 5 min
+		// window (store.DetectRunStale).
+		_, err := s.Client.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
+			ID:                    DetectWorkflowID(msg.DetectRunID),
+			TaskQueue:             s.taskQueue(),
+			WorkflowIDReusePolicy: enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
+			WorkflowRunTimeout:    DetectRunTimeout,
+		}, DetectWorkflow, msg.DetectRunID)
+		if err = ignoreAlreadyStarted(err); err != nil {
+			return fmt.Errorf("outbox %s: start workflow for detect run %s: %w", eventType, msg.DetectRunID, err)
+		}
+		return nil
 	case store.EventTeardownRequested:
 		in, err := s.parseTeardown(payload)
 		if err != nil {

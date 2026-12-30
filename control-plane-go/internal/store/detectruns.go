@@ -28,14 +28,39 @@ type DetectRun struct {
 	Result    json.RawMessage `json:"result"` // nil encodes as null
 	CreatedAt Timestamp       `json:"createdAt"`
 	UpdatedAt Timestamp       `json:"updatedAt"`
+	// Stale: the run is unfinished and older than DetectRunStale (database
+	// clock). The API answers it as failed / detect_timeout.
+	Stale bool `json:"-"`
 }
 
-const detectRunCols = `"id", "serviceId", "status", "result", "createdAt", "updatedAt"`
+// DetectFailure is the result of a failed run: a code (detect_failed,
+// invalid_root_directory, invalid_build_source, repo_unreachable,
+// repo_too_large, worker_misconfigured, detect_unavailable, detect_timeout)
+// and the user-facing hints (Infra Pilot's own sentences, or detect hints
+// that are already scrubbed). Hints is [] when there are none.
+type DetectFailure struct {
+	Code  string   `json:"code"`
+	Hints []string `json:"hints"`
+}
+
+// detectRunCols ends with the stale flag, computed with the database's
+// clock (STAFF-5): the same clock CreateDetectRun, StartDetectRun and
+// FinishDetectRun judge staleness with.
+var detectRunCols = `"id", "serviceId", "status", "result", "createdAt", "updatedAt", ` +
+	`("status" IN ('queued', 'running') AND "createdAt" <= now() - ` + staleInterval + `)`
+
+// staleInterval is DetectRunStale as an SQL interval literal.
+var staleInterval = fmt.Sprintf("interval '%d milliseconds'", DetectRunStale.Milliseconds())
+
+// DetectTimeoutResult is the result a run gets when it is finished as
+// detect_timeout by the store (too old to start, or finished after the stale
+// window): a DetectFailure.
+var DetectTimeoutResult = json.RawMessage(`{"code":"detect_timeout","hints":[]}`)
 
 func scanDetectRun(row pgx.Row) (DetectRun, error) {
 	var r DetectRun
 	var result []byte
-	err := row.Scan(&r.ID, &r.ServiceID, &r.Status, &result, &r.CreatedAt.Time, &r.UpdatedAt.Time)
+	err := row.Scan(&r.ID, &r.ServiceID, &r.Status, &result, &r.CreatedAt.Time, &r.UpdatedAt.Time, &r.Stale)
 	if result != nil {
 		r.Result = json.RawMessage(result)
 	}
@@ -121,20 +146,49 @@ func (s *Store) GetDetectRunForOwner(ctx context.Context, userID, serviceID, run
 		runID, serviceID, userID))
 }
 
-// StartDetectRun moves a run to running. It returns true for a queued or
-// already running run (a retried activity continues it) and false for a
-// finished or missing one.
-func (s *Store) StartDetectRun(ctx context.Context, id string) (bool, error) {
-	tag, err := s.db.Exec(ctx,
-		`UPDATE "DetectRun" SET "status" = 'running', "updatedAt" = now()
-		 WHERE "id" = $1 AND "status" IN ('queued', 'running')`, id)
-	if err != nil {
-		return false, err
-	}
-	return tag.RowsAffected() == 1, nil
+// DeleteUnfinishedDetectRuns deletes the service's queued or running run, so
+// a settings change supersedes a preview of the old settings (Task 11 fix
+// round 2, R2-1); its workflow treats the missing row as superseded.
+func (s *Store) DeleteUnfinishedDetectRuns(ctx context.Context, serviceID string) error {
+	_, err := s.db.Exec(ctx,
+		`DELETE FROM "DetectRun" WHERE "serviceId" = $1 AND "status" IN ('queued', 'running')`, serviceID)
+	return err
 }
 
-// FinishDetectRun records the final status (done or failed) and its result.
+// GetDetectRun returns run id (the worker's DetectWorkflow; no owner check:
+// the run id comes from an outbox event the API wrote), or ErrNotFound.
+func (s *Store) GetDetectRun(ctx context.Context, id string) (DetectRun, error) {
+	return scanDetectRun(s.db.QueryRow(ctx, `SELECT `+detectRunCols+` FROM "DetectRun" WHERE "id" = $1`, id))
+}
+
+// StartDetectRun moves a run to running. It returns true for a queued or
+// already running run (a retried activity continues it) created less than
+// maxAge ago, and false for a finished or missing one. An unfinished run
+// older than maxAge is finished as failed / detect_timeout in the same
+// statement (STAFF-1: it could not end inside the API's stale window, which
+// already answers it as detect_timeout), so the worker never clones for it.
+func (s *Store) StartDetectRun(ctx context.Context, id string, maxAge time.Duration) (bool, error) {
+	var started bool
+	err := s.db.QueryRow(ctx,
+		`WITH expired AS (
+		     UPDATE "DetectRun" SET "status" = 'failed', "result" = $3::jsonb, "updatedAt" = now()
+		     WHERE "id" = $1 AND "status" IN ('queued', 'running')
+		       AND "createdAt" <= now() - $2::bigint * interval '1 millisecond'
+		     RETURNING 1
+		 ), started AS (
+		     UPDATE "DetectRun" SET "status" = 'running', "updatedAt" = now()
+		     WHERE "id" = $1 AND "status" IN ('queued', 'running')
+		       AND "createdAt" > now() - $2::bigint * interval '1 millisecond'
+		     RETURNING 1
+		 )
+		 SELECT EXISTS (SELECT 1 FROM started) AND NOT EXISTS (SELECT 1 FROM expired)`,
+		id, maxAge.Milliseconds(), string(DetectTimeoutResult)).Scan(&started)
+	return started, err
+}
+
+// FinishDetectRun records the final status (done or failed) and its result;
+// a run older than DetectRunStale is stored as failed / detect_timeout
+// instead.
 // A run that is already finished keeps its first result (nil error); a
 // missing run yields ErrNotFound.
 func (s *Store) FinishDetectRun(ctx context.Context, id, status string, result json.RawMessage) error {
@@ -147,13 +201,18 @@ func (s *Store) FinishDetectRun(ctx context.Context, id, status string, result j
 		resultArg = &v
 	}
 	var found bool
+	// A run past the stale window was already answered as detect_timeout by
+	// the API (and may have been replaced): it keeps that outcome (STAFF-1).
 	err := s.db.QueryRow(ctx,
 		`WITH upd AS (
-		     UPDATE "DetectRun" SET "status" = $2, "result" = $3::jsonb, "updatedAt" = now()
+		     UPDATE "DetectRun" SET
+		         "status" = CASE WHEN "createdAt" <= now() - `+staleInterval+` THEN 'failed' ELSE $2 END,
+		         "result" = CASE WHEN "createdAt" <= now() - `+staleInterval+` THEN $4::jsonb ELSE $3::jsonb END,
+		         "updatedAt" = now()
 		     WHERE "id" = $1 AND "status" IN ('queued', 'running') RETURNING 1
 		 )
 		 SELECT EXISTS (SELECT 1 FROM upd) OR EXISTS (SELECT 1 FROM "DetectRun" WHERE "id" = $1)`,
-		id, status, resultArg).Scan(&found)
+		id, status, resultArg, string(DetectTimeoutResult)).Scan(&found)
 	if err != nil {
 		return err
 	}

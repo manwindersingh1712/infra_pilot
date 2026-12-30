@@ -25,11 +25,11 @@ func TestCreateAndListServices(t *testing.T) {
 	tok := hs.token(f.UserID)
 
 	rec := hs.do("POST", "/services", tok, map[string]any{
-		"projectId": f.ProjectID, "name": "web", "serviceType": "nextjs", "repoUrl": "https://github.com/x/y",
+		"projectId": f.ProjectID, "name": "web", "repoUrl": "https://github.com/x/y",
 	})
 	expectStatus(t, rec, 200)
 	svc := decode[map[string]any](t, rec)
-	if svc["serviceType"] != "nextjs" || svc["branch"] != "main" || svc["positionX"] != 0.0 || svc["projectId"] != f.ProjectID {
+	if svc["serviceType"] != "app" || svc["branch"] != "main" || svc["positionX"] != 0.0 || svc["projectId"] != f.ProjectID {
 		t.Fatalf("service %v", svc)
 	}
 	rec = hs.do("POST", "/services", tok, map[string]any{"projectId": f.ProjectID, "name": "cache", "serviceType": "redis"})
@@ -53,22 +53,22 @@ func TestCreateAndListServices(t *testing.T) {
 		body map[string]any
 		code string
 	}{
-		"docker without repo": {map[string]any{"projectId": f.ProjectID, "name": "api"}, "repoUrl required for docker/nodejs/nextjs/react services"},
-		"unknown type":        {good(map[string]any{"serviceType": "php"}), "invalid_request"},
-		"bad url":             {good(map[string]any{"repoUrl": "not a url"}), "invalid_repo_url"},
-		"short name":          {good(map[string]any{"name": "a"}), "invalid_request"},
-		"long name":           {good(map[string]any{"name": strings.Repeat("a", 101)}), "invalid_request"},
-		"nul in name":         {good(map[string]any{"name": "ap\u0000i"}), "invalid_request"},
-		"no project":          {map[string]any{"name": "api", "repoUrl": "https://x.y/z"}, "invalid_request"},
-		"file url":            {good(map[string]any{"repoUrl": "file:///etc/passwd"}), "invalid_repo_url"},
-		"ext url":             {good(map[string]any{"repoUrl": "ext::sh -c id"}), "invalid_repo_url"},
-		"ssh url":             {good(map[string]any{"repoUrl": "ssh://git@h/x"}), "invalid_repo_url"},
-		"scp url":             {good(map[string]any{"repoUrl": "git@github.com:x/y.git"}), "invalid_repo_url"},
-		"http url":            {good(map[string]any{"repoUrl": "http://x.y/z"}), "invalid_repo_url"},
-		"no-break space":      {good(map[string]any{"repoUrl": "https://h/x y"}), "invalid_repo_url"},
-		"line separator":      {good(map[string]any{"repoUrl": "https://h/x y"}), "invalid_repo_url"},
-		"fullwidth host":      {good(map[string]any{"repoUrl": "https://ｈost/x"}), "invalid_repo_url"},
-		"nul in url":          {good(map[string]any{"repoUrl": "https://h/x\u0000"}), "invalid_repo_url"},
+		"app without repo": {map[string]any{"projectId": f.ProjectID, "name": "api"}, "repo_url_required"},
+		"unknown type":     {good(map[string]any{"serviceType": "php"}), "invalid_request"},
+		"bad url":          {good(map[string]any{"repoUrl": "not a url"}), "invalid_repo_url"},
+		"short name":       {good(map[string]any{"name": "a"}), "invalid_request"},
+		"long name":        {good(map[string]any{"name": strings.Repeat("a", 101)}), "invalid_request"},
+		"nul in name":      {good(map[string]any{"name": "ap\u0000i"}), "invalid_request"},
+		"no project":       {map[string]any{"name": "api", "repoUrl": "https://x.y/z"}, "invalid_request"},
+		"file url":         {good(map[string]any{"repoUrl": "file:///etc/passwd"}), "invalid_repo_url"},
+		"ext url":          {good(map[string]any{"repoUrl": "ext::sh -c id"}), "invalid_repo_url"},
+		"ssh url":          {good(map[string]any{"repoUrl": "ssh://git@h/x"}), "invalid_repo_url"},
+		"scp url":          {good(map[string]any{"repoUrl": "git@github.com:x/y.git"}), "invalid_repo_url"},
+		"http url":         {good(map[string]any{"repoUrl": "http://x.y/z"}), "invalid_repo_url"},
+		"no-break space":   {good(map[string]any{"repoUrl": "https://h/x y"}), "invalid_repo_url"},
+		"line separator":   {good(map[string]any{"repoUrl": "https://h/x y"}), "invalid_repo_url"},
+		"fullwidth host":   {good(map[string]any{"repoUrl": "https://ｈost/x"}), "invalid_repo_url"},
+		"nul in url":       {good(map[string]any{"repoUrl": "https://h/x\u0000"}), "invalid_repo_url"},
 		// CTO-4 (Task 6a): literal IPs and localhost names, no DNS in the API.
 		"loopback v4 host":       {good(map[string]any{"repoUrl": "https://127.0.0.1/x.git"}), "invalid_repo_url"},
 		"loopback v6 host":       {good(map[string]any{"repoUrl": "https://[::1]/x.git"}), "invalid_repo_url"},
@@ -123,7 +123,8 @@ func TestCreateServiceRefusesUnavailableTypes(t *testing.T) {
 	for _, typ := range []string{store.TypeImage, store.TypePostgres, store.TypeMySQL} {
 		for _, body := range []map[string]any{
 			{"projectId": f.ProjectID, "name": "new-" + typ, "serviceType": typ},
-			{"projectId": f.ProjectID, "name": "new-" + typ, "serviceType": typ, "repoUrl": "https://github.com/x/y"},
+			// Task 11 bodies: {database} for postgres/mysql, {image} for image.
+			createBodyFor(f.ProjectID, typ),
 		} {
 			rec := hs.do("POST", "/services", tok, body)
 			expectStatus(t, rec, 400)
@@ -142,6 +143,14 @@ func TestCreateServiceRefusesUnavailableTypes(t *testing.T) {
 	if got := decode[map[string]any](t, rec)["serviceType"]; got != "app" {
 		t.Fatalf("app serviceType %v", got)
 	}
+}
+
+// createBodyFor is the Plan 4 Task 11 create body of an unavailable type.
+func createBodyFor(projectID, typ string) map[string]any {
+	if typ == store.TypeImage {
+		return map[string]any{"projectId": projectID, "name": "new-" + typ, "image": "nginx:1.27"}
+	}
+	return map[string]any{"projectId": projectID, "name": "new-" + typ, "database": typ}
 }
 
 func TestCreateServiceBodyErrors(t *testing.T) {

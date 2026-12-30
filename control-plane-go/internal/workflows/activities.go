@@ -76,6 +76,12 @@ type ImageBuilder interface {
 	BuildAndPush(ctx context.Context, s build.Spec) (build.BuildResult, error)
 }
 
+// RepoDetector is implemented by build.Builder: the detect preview's clone
+// and Detect (Plan 4 Task 11).
+type RepoDetector interface {
+	DetectRepo(ctx context.Context, s build.RepoSpec) (build.DetectResult, error)
+}
+
 // LogStarter is implemented by *runtime.Streamer.
 type LogStarter interface {
 	Start(deploymentID, containerID string)
@@ -119,7 +125,9 @@ type Activities struct {
 	Docker  ContainerRuntime
 	Router  Router
 	Builder ImageBuilder
-	Logs    LogStarter
+	// Detector runs the detect preview (Plan 4 Task 11); build.Builder.
+	Detector RepoDetector
+	Logs     LogStarter
 	// Temporal cancels deploy workflows during teardown.
 	Temporal WorkflowController
 	Metrics  *metrics.Worker // may be nil
@@ -358,6 +366,11 @@ func (a *Activities) BuildImage(ctx context.Context, in BuildInput) (BuildOutput
 
 	out := BuildOutput{Image: image, Providers: []string{}, Settings: job.Settings}
 	if d := res.Detect; d.Builder != "" {
+		if summary {
+			// Task 11 (ruling 2): outside full build logs buildInfo.hints
+			// keeps Infra Pilot's own hints only (filtered in the stored form).
+			d = d.WithoutRawHints()
+		}
 		info, err := d.BuildInfo()
 		if err != nil {
 			return BuildOutput{}, temporal.NewNonRetryableApplicationError(err.Error(), "BuildInfo", nil)
@@ -468,6 +481,7 @@ const (
 	msgWorkerMisconfig    = "The build server is misconfigured; this is not a problem with your app. Contact the operator. [worker_misconfigured]"
 	msgRepoNotFound       = "Repository not found, or it is private. Check the URL and branch; private repositories are not supported yet. [repo_unreachable]"
 	msgRepoRedirect       = "The repository URL redirects (the repository was moved or renamed). Enter its current URL in Settings. [repo_unreachable]"
+	msgBranchNotFound     = "Branch not found in the repository. Check the branch name in Settings. [repo_unreachable]"
 	msgRepoHost           = "The repository host was not found or is not allowed. Check the repository URL; use a public Git host such as GitHub or GitLab. [repo_unreachable]"
 	msgInvalidSource      = "The repository or branch is not valid. Check the repository URL and branch in Settings. [invalid_build_source]"
 	msgBuildTimeout       = "The build ran longer than the build time limit and was stopped. [build_timeout]"
@@ -511,8 +525,11 @@ func failureLines(err, mapped error, summary, last bool) []build.Hint {
 		}
 		return one("Root Directory " + reason + ". Fix it in Settings. [invalid_root_directory]")
 	case errors.As(err, &ru):
-		if ru.Reason == build.ReasonRepoRedirect {
+		switch ru.Reason {
+		case build.ReasonRepoRedirect:
 			return one(msgRepoRedirect)
+		case build.ReasonBranchNotFound:
+			return one(msgBranchNotFound)
 		}
 		return one(msgRepoNotFound)
 	case errors.Is(err, gitsrc.ErrHostForbidden), errors.As(err, &re) && re.NotFound:

@@ -71,7 +71,7 @@ func fullDeps(t *testing.T) activityDeps {
 		t.Fatal(err)
 	}
 	return activityDeps{
-		Store: &store.Store{}, Secrets: box, Docker: nopDocker{}, Router: nopRouter{}, Builder: nopBuilder{},
+		Store: &store.Store{}, Secrets: box, Docker: nopDocker{}, Router: nopRouter{}, Builder: nopBuilder{}, Detector: nopDetector{},
 		Logs: nopLogs{}, Temporal: nopTemporal{}, Metrics: metrics.NewWorker(), Log: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
 		Cfg: workflows.ActivityConfig{HealthTimeout: time.Minute},
 	}
@@ -94,6 +94,7 @@ func TestNewActivitiesRejectsNilFields(t *testing.T) {
 		"Docker":   func(d *activityDeps) { d.Docker = nil },
 		"Router":   func(d *activityDeps) { d.Router = nil },
 		"Builder":  func(d *activityDeps) { d.Builder = nil },
+		"Detector": func(d *activityDeps) { d.Detector = nil },
 		"Logs":     func(d *activityDeps) { d.Logs = nil },
 		"Temporal": func(d *activityDeps) { d.Temporal = nil },
 		"Metrics":  func(d *activityDeps) { d.Metrics = nil },
@@ -247,6 +248,7 @@ func TestComposePublishedPortsAreLoopbackOnly(t *testing.T) {
 type nopDocker struct{ workflows.ContainerRuntime }
 type nopRouter struct{ workflows.Router }
 type nopBuilder struct{ workflows.ImageBuilder }
+type nopDetector struct{ workflows.RepoDetector }
 type nopLogs struct{}
 type nopTemporal struct{ workflows.WorkflowController }
 
@@ -385,7 +387,7 @@ func TestRegisterWorkflowsAndActivities(t *testing.T) {
 		names = append(names, runtimeFuncName(w))
 	}
 	slices.Sort(names)
-	if !slices.Equal(names, []string{"DeployWorkflow", "TeardownWorkflow"}) {
+	if !slices.Equal(names, []string{"DeployWorkflow", "DetectWorkflow", "TeardownWorkflow"}) {
 		t.Fatalf("workflows = %v", names)
 	}
 	if len(r.activities) != 1 || r.activities[0] != any(acts) {
@@ -393,7 +395,8 @@ func TestRegisterWorkflowsAndActivities(t *testing.T) {
 	}
 	// The registered struct really has the activities the workflows call.
 	typ := reflect.TypeOf(acts)
-	for _, m := range []string{"CancelServiceDeploys", "TeardownService", "LoadJob", "BuildImage", "RunContainer"} {
+	for _, m := range []string{"CancelServiceDeploys", "TeardownService", "LoadJob", "BuildImage", "RunContainer",
+		"StartDetect", "Detect", "FinishDetect"} {
 		if _, ok := typ.MethodByName(m); !ok {
 			t.Errorf("Activities has no %s", m)
 		}
@@ -825,4 +828,40 @@ func TestStackID(t *testing.T) {
 	if _, err := stackID("postgresql://u:secret-pw@%zz/x"); err == nil || strings.Contains(err.Error(), "secret-pw") {
 		t.Fatalf("err %v", err)
 	}
+}
+
+// Task 11 fix round 1 SEC-2: the startup sweep removes detect-* work dirs
+// (a symlink named detect-* is removed, never followed) and nothing else.
+func TestSweepDetectDirs(t *testing.T) {
+	wd := t.TempDir()
+	outside := t.TempDir()
+	keep := filepath.Join(outside, "keep")
+	if err := os.WriteFile(keep, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"detect-run1/repo/sub", "dep1/repo"} {
+		if err := os.MkdirAll(filepath.Join(wd, d), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(wd, "detect-link")); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	sweepDetectDirs(slog.New(slog.NewTextHandler(&buf, nil)), wd)
+	entries, _ := os.ReadDir(wd)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if !slices.Equal(names, []string{"dep1"}) {
+		t.Fatalf("left %v", names)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("the symlink target was touched: %v", err)
+	}
+	if !strings.Contains(buf.String(), "removed=2") {
+		t.Fatalf("log %s", buf.String())
+	}
+	sweepDetectDirs(slog.New(slog.NewTextHandler(&buf, nil)), filepath.Join(wd, "missing")) // no panic, no error
 }

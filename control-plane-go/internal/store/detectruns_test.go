@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -42,12 +43,12 @@ func TestDetectRunRoundTrip(t *testing.T) {
 		t.Fatalf("pending: %+v %v", pending, err)
 	}
 
-	started, err := st.StartDetectRun(ctx, id)
+	started, err := st.StartDetectRun(ctx, id, time.Hour)
 	if err != nil || !started {
 		t.Fatalf("start: %v %v", started, err)
 	}
 	// A retried activity starts the same run again.
-	if started, err := st.StartDetectRun(ctx, id); err != nil || !started {
+	if started, err := st.StartDetectRun(ctx, id, time.Hour); err != nil || !started {
 		t.Fatalf("restart: %v %v", started, err)
 	}
 	if pending, err := st.PendingDetectRun(ctx, f.ServiceID, 3*time.Minute); err != nil || pending.Status != store.DetectRunning {
@@ -73,7 +74,7 @@ func TestDetectRunRoundTrip(t *testing.T) {
 	if _, err := st.PendingDetectRun(ctx, f.ServiceID, 3*time.Minute); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("pending after done: %v", err)
 	}
-	if started, err := st.StartDetectRun(ctx, id); err != nil || started {
+	if started, err := st.StartDetectRun(ctx, id, time.Hour); err != nil || started {
 		t.Fatalf("start finished run: %v %v", started, err)
 	}
 	if err := st.FinishDetectRun(ctx, id, store.DetectFailed, json.RawMessage(`{"hints":["x"]}`)); err != nil {
@@ -89,7 +90,7 @@ func TestDetectRunRoundTrip(t *testing.T) {
 	if err := st.FinishDetectRun(ctx, "missing", store.DetectDone, nil); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("finish missing: %v", err)
 	}
-	if started, err := st.StartDetectRun(ctx, "missing"); err != nil || started {
+	if started, err := st.StartDetectRun(ctx, "missing", time.Hour); err != nil || started {
 		t.Fatalf("start missing: %v %v", started, err)
 	}
 }
@@ -155,7 +156,7 @@ func TestCreateDetectRunDeletesFinishedAndStaleRuns(t *testing.T) {
 	}
 	// A run whose workflow died while running (nothing will finish it).
 	stale := mustCreate(f.ServiceID)
-	if ok, err := st.StartDetectRun(ctx, stale); err != nil || !ok {
+	if ok, err := st.StartDetectRun(ctx, stale, time.Hour); err != nil || !ok {
 		t.Fatalf("start: %v %v", ok, err)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE "DetectRun" SET "createdAt" = now() - interval '6 minutes' WHERE "id" = $1`, stale); err != nil {
@@ -303,5 +304,89 @@ func TestGetDetectRunForOwnerChecksOwnerAndService(t *testing.T) {
 	}
 	if _, err := st.GetDetectRunForOwner(ctx, f.UserID, f.ServiceID, id); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("deleted service: %v", err)
+	}
+}
+
+func TestGetDetectRun(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	id, _, err := st.CreateDetectRun(ctx, f.ServiceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := st.GetDetectRun(ctx, id)
+	if err != nil || run.ID != id || run.ServiceID != f.ServiceID || run.Status != store.DetectQueued {
+		t.Fatalf("get: %+v %v", run, err)
+	}
+	if _, err := st.GetDetectRun(ctx, "cmissingrun0000000000"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("missing: %v", err)
+	}
+}
+
+// STAFF-1 / STAFF-5: a run too old to start is finished as detect_timeout
+// by StartDetectRun; a run finished after the stale window keeps
+// detect_timeout; the stale flag uses the database clock.
+func TestDetectRunStaleRules(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	age := func(id string, d time.Duration) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `UPDATE "DetectRun" SET "createdAt" = now() - $2::bigint * interval '1 millisecond' WHERE "id" = $1`,
+			id, d.Milliseconds()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id, _, err := st.CreateDetectRun(ctx, f.ServiceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run, _ := st.GetDetectRun(ctx, id); run.Stale {
+		t.Fatal("fresh run is stale")
+	}
+	age(id, 2*time.Minute)
+	if ok, err := st.StartDetectRun(ctx, id, time.Minute); err != nil || ok {
+		t.Fatalf("too old to start: %v %v", ok, err)
+	}
+	run, _ := st.GetDetectRun(ctx, id)
+	if run.Status != store.DetectFailed || string(run.Result) != `{"code": "detect_timeout", "hints": []}` || run.Stale {
+		t.Fatalf("expired run %+v %s", run, run.Result)
+	}
+
+	id2, _, err := st.CreateDetectRun(ctx, f.ServiceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.StartDetectRun(ctx, id2, time.Minute); err != nil || !ok {
+		t.Fatalf("start: %v %v", ok, err)
+	}
+	age(id2, store.DetectRunStale+time.Second)
+	if run, _ := st.GetDetectRun(ctx, id2); !run.Stale {
+		t.Fatal("old running run is not stale")
+	}
+	if err := st.FinishDetectRun(ctx, id2, store.DetectDone, json.RawMessage(`{"builder":"railpack"}`)); err != nil {
+		t.Fatal(err)
+	}
+	run, _ = st.GetDetectRun(ctx, id2)
+	if run.Status != store.DetectFailed || !strings.Contains(string(run.Result), "detect_timeout") || run.Stale {
+		t.Fatalf("late finish %+v %s", run, run.Result)
+	}
+}
+
+func TestDeleteUnfinishedDetectRuns(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	other := testutil.Seed(t, st, store.TypeApp)
+	open, _, _ := st.CreateDetectRun(ctx, f.ServiceID)
+	otherRun, _, _ := st.CreateDetectRun(ctx, other.ServiceID)
+	if _, err := pool.Exec(ctx, `INSERT INTO "DetectRun" ("id","serviceId","status","updatedAt") VALUES ('cdone0000000000000000', $1, 'done', now())`, f.ServiceID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteUnfinishedDetectRuns(ctx, f.ServiceID); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]bool{open: false, otherRun: true, "cdone0000000000000000": true} {
+		if _, err := st.GetDetectRun(ctx, id); (err == nil) != want {
+			t.Errorf("%s exists=%v, want %v", id, err == nil, want)
+		}
 	}
 }

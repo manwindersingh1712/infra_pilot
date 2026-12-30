@@ -109,6 +109,9 @@ func TestCloneRepoUnreachable(t *testing.T) {
 		"fatal: could not read Username for 'https://github.com': terminal prompts disabled":      ReasonRepoNotFound,
 		"fatal: unable to access 'https://x/r/': The requested URL returned error: 301":           ReasonRepoRedirect,
 		"fatal: unable to access 'https://x/r/': The requested URL returned error: 308":           ReasonRepoRedirect,
+		// PROD-2: a missing branch (clone --branch) or ref.
+		"warning: Could not find remote branch main to clone.\nfatal: Remote branch main not found in upstream origin": ReasonBranchNotFound,
+		"fatal: couldn't find remote ref refs/heads/dev":                                                               ReasonBranchNotFound,
 	} {
 		r := withClone(&testutil.FakeRunner{Handle: func(c testutil.Call) (string, error) {
 			if c.Name == "git" && gitSub(c.Args) == "clone" {

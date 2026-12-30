@@ -103,7 +103,7 @@ func Validate(s store.ServiceSettings) error {
 			}
 		}
 	}
-	if err := between("healthcheckTimeout", s.HealthcheckTimeout, 1, 600); err != nil {
+	if err := between("healthcheckTimeout", s.HealthcheckTimeout, 1, 600, " seconds"); err != nil {
 		return err
 	}
 	switch s.RestartPolicy {
@@ -111,10 +111,10 @@ func Validate(s store.ServiceSettings) error {
 	default:
 		return invalid("restartPolicy", "must be on_failure, always or never")
 	}
-	if err := between("restartMaxRetries", s.RestartMaxRetries, 0, 100); err != nil {
+	if err := between("restartMaxRetries", s.RestartMaxRetries, 0, 100, ""); err != nil {
 		return err
 	}
-	return between("targetPort", s.TargetPort, 1, 65535)
+	return between("targetPort", s.TargetPort, 1, 65535, "")
 }
 
 // Normalize puts s in canonical form; callers run it before Validate and
@@ -223,9 +223,11 @@ func command(field string, c *string, multiline bool) error {
 	return nil
 }
 
-func between(field string, v *int, lo, hi int) error {
+// between checks an optional int against [lo, hi]; unit (" seconds") ends
+// the reason, so the message gives the limit and its unit (Task 10 Product).
+func between(field string, v *int, lo, hi int, unit string) error {
 	if v != nil && (*v < lo || *v > hi) {
-		return invalid(field, fmt.Sprintf("must be between %d and %d", lo, hi))
+		return invalid(field, fmt.Sprintf("must be between %d and %d%s", lo, hi, unit))
 	}
 	return nil
 }

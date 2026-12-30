@@ -4,7 +4,9 @@
 # run with the same JWT_SECRET). The token is never printed.
 #
 # Intended differences that are normalised away before comparing:
-#   - stoppedAt (new in Go) is removed everywhere;
+#   - stoppedAt (new in Go) is removed everywhere, and so are the Plan 4
+#     fields the Node API never had: a service's settings, a deployment's
+#     builder, buildInfo and warnings (Task 11);
 #   - null-valued fields are dropped (null and missing count as the same);
 #   - ISO-8601 timestamps are compared as whole epoch seconds, so "Z" vs
 #     "+00:00" and ms vs us precision do not matter;
@@ -72,7 +74,7 @@ NORMALIZE='
   def ts: if type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|\\+00:00)$")
           then (sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601) else . end;
   walk(
-    if type == "object" then del(.stoppedAt) | with_entries(select(.value != null))
+    if type == "object" then del(.stoppedAt, .settings, .builder, .buildInfo, .warnings) | with_entries(select(.value != null))
     elif type == "array" then sort_by(tojson)
     else ts end
   )'

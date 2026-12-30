@@ -197,7 +197,7 @@ func (b Builder) Detect(ctx context.Context, in DetectInput) (DetectResult, erro
 		// out of the repo included).
 		sub, err := repo.OpenRoot(*dash.RootDirectory)
 		if err != nil {
-			return DetectResult{}, &InvalidRootError{Reason: "it does not exist, is not a directory or is outside the repository"}
+			return DetectResult{}, &InvalidRootError{Reason: "does not exist, is not a directory or is outside the repository"}
 		}
 		defer func() { _ = sub.Close() }()
 		ctxRoot, ctxDir = sub, filepath.Join(repoDir, filepath.FromSlash(*dash.RootDirectory))

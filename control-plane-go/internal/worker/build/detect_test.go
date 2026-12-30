@@ -418,7 +418,7 @@ func TestDetectInvalidDashboardField(t *testing.T) {
 func TestValidateEffective(t *testing.T) {
 	eff := svcconfig.Effective{Settings: store.ServiceSettings{HealthcheckTimeout: ip(900)}}
 	df := detectFailed(t, validateEffective(eff))
-	if !slices.Equal(df.Hints, []string{"healthcheckTimeout: must be between 1 and 600 (set in Settings)"}) {
+	if !slices.Equal(df.Hints, []string{"healthcheckTimeout: must be between 1 and 600 seconds (set in Settings)"}) {
 		t.Fatalf("hints = %q", df.Hints)
 	}
 	if err := validateEffective(svcconfig.Merge(store.ServiceSettings{}, svcconfig.RepoConfig{})); err != nil {
@@ -736,7 +736,7 @@ func TestDetectRepoConfigErrors(t *testing.T) {
 	r := fakePrepare(t, "express", nil)
 	_, err := newDetectBuilder(r).Detect(context.Background(), e.input(store.ServiceSettings{}))
 	df := detectFailed(t, err)
-	if !slices.Equal(df.Hints, []string{"railway.json: deploy.healthcheckTimeout must be between 1 and 600"}) {
+	if !slices.Equal(df.Hints, []string{"railway.json: deploy.healthcheckTimeout must be between 1 and 600 seconds"}) {
 		t.Fatalf("hints = %q", df.Hints)
 	}
 	if len(prepareCalls(r)) != 0 {
@@ -994,7 +994,7 @@ func TestDetectValidatesTheMergedSettings(t *testing.T) {
 	r := fakePrepare(t, "express", nil)
 	_, err := newDetectBuilder(r).Detect(context.Background(), e.input(store.ServiceSettings{}))
 	df := detectFailed(t, err)
-	if !slices.Equal(df.Hints, []string{"healthcheckTimeout: must be between 1 and 600 (set in Settings)"}) {
+	if !slices.Equal(df.Hints, []string{"healthcheckTimeout: must be between 1 and 600 seconds (set in Settings)"}) {
 		t.Fatalf("hints = %q", df.Hints)
 	}
 	if len(prepareCalls(r)) != 0 {

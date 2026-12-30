@@ -318,7 +318,7 @@ var railwayKey = map[string]string{
 
 // normalizeAndValidate runs Normalize and Validate on the file's values
 // (STAFF-2), so an error names the file and the key
-// ("railway.json: deploy.healthcheckTimeout must be between 1 and 600"),
+// ("railway.json: deploy.healthcheckTimeout must be between 1 and 600 seconds"),
 // never the value. dockerfilePath is only checked lexically here; Task 4
 // checks the file itself.
 func normalizeAndValidate(file string, cfg *RepoConfig) error {

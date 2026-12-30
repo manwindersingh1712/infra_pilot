@@ -16,6 +16,33 @@ const (
 	hintInfoTrimmed         = "Build info was larger than 64 KiB: only the builder and providers were kept."
 )
 
+// WithoutRawHints is d without its raw hints (Railpack text passed through,
+// not Infra Pilot's own; Task 7 ruling 2) and without the versions entries
+// that are not plain (fix round 1, SEC-1). Outside full build logs the worker
+// stores buildInfo and the detect preview in this form (Plan 4 Task 11: the
+// filter sits on the stored form, so raw text never reaches the database or
+// a tenant). Hints stays [] (never nil).
+func (d DetectResult) WithoutRawHints() DetectResult {
+	var keep []Hint
+	for _, h := range d.TaggedHints() {
+		if !h.Raw {
+			keep = append(keep, h)
+		}
+	}
+	d.setHints(keep)
+	// SEC-1: versions follow ruling 2's shape rule for version hints: an
+	// entry whose name or value is not plain is dropped (the value can be
+	// tenant text or what mise resolved on the worker host, backlog SEC-Q1).
+	versions := make(map[string]string, len(d.Versions))
+	for k, v := range d.Versions {
+		if plainVersionRe.MatchString(k) && plainVersionRe.MatchString(v) {
+			versions[k] = v
+		}
+	}
+	d.Versions = versions
+	return d
+}
+
 // BuildInfo is the JSON a deployment stores as buildInfo: the DetectResult
 // (scrubbed in Detect: no env values, no worker paths, except `effective`,
 // which holds the owner's own commands raw; buildInfo is owner-only, SEC-3), at most

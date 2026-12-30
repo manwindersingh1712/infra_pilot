@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"unicode/utf8"
 
@@ -80,43 +81,71 @@ func createAvailable(typ string) bool {
 	return true
 }
 
+// createService creates a service from one of three bodies (Plan 4 Task 11):
+//
+//   - {projectId, repoUrl, branch?, name?}: an app built from the repo
+//     (Dockerfile or Railpack, decided at build time); name defaults to the
+//     repo's last path segment without .git, slugified.
+//   - {projectId, database, name?}: a managed database (redis, mongodb;
+//     postgres and mysql answer service_type_not_available until P2-4).
+//   - {projectId, image, name?}: an image service (service_type_not_available
+//     until P2-7).
+//
+// serviceType is still read: "app" and the managed and image types as above,
+// while the Node-era build types (docker, nodejs, nextjs, react) answer 400
+// service_type_retired for new services.
 func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ProjectID   string  `json:"projectId"`
-		Name        string  `json:"name"`
+		Name        *string `json:"name"`
 		ServiceType *string `json:"serviceType"`
 		RepoURL     *string `json:"repoUrl"`
 		Branch      *string `json:"branch"`
+		Image       *string `json:"image"`
+		Database    *string `json:"database"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeDecodeError(w, err, "invalid_request")
 		return
 	}
-	typ := store.TypeDocker
-	if body.ServiceType != nil {
-		typ = *body.ServiceType
+	typ, code := createType(body.ServiceType, body.RepoURL, body.Image, body.Database)
+	if code == "" && body.ProjectID == "" {
+		code = "invalid_request"
+	}
+	if code != "" {
+		writeError(w, http.StatusBadRequest, code)
+		return
+	}
+	if !createAvailable(typ) {
+		writeError(w, http.StatusBadRequest, "service_type_not_available")
+		return
 	}
 	branch := "main"
 	if body.Branch != nil {
 		branch = *body.Branch
 	}
-	name, nameOK := cleanName(body.Name)
 	switch {
-	case body.ProjectID == "" || !nameOK || !store.ValidServiceType(typ) ||
-		gitsrc.ValidBranch(branch) != nil:
-		writeError(w, http.StatusBadRequest, "invalid_request")
-		return
-	case !createAvailable(typ):
-		writeError(w, http.StatusBadRequest, "service_type_not_available")
+	case store.NeedsRepo(typ) && body.RepoURL == nil:
+		writeError(w, http.StatusBadRequest, "repo_url_required")
 		return
 	case body.RepoURL != nil && (gitsrc.ValidRepoURL(*body.RepoURL) != nil || gitsrc.LiteralHostForbidden(*body.RepoURL)):
 		// CTO-4: a literal IP or localhost host is refused here, without
 		// DNS; the worker resolves every other host before each clone.
 		writeError(w, http.StatusBadRequest, "invalid_repo_url")
 		return
-	case store.NeedsRepo(typ) && body.RepoURL == nil:
-		writeError(w, http.StatusBadRequest, "repoUrl required for docker/nodejs/nextjs/react services")
+	case gitsrc.ValidBranch(branch) != nil:
+		writeError(w, http.StatusBadRequest, "invalid_request")
 		return
+	}
+	var name string
+	if body.Name != nil {
+		var ok bool
+		if name, ok = cleanName(*body.Name); !ok {
+			writeError(w, http.StatusBadRequest, "invalid_request")
+			return
+		}
+	} else {
+		name = defaultServiceName(typ, body.RepoURL)
 	}
 	if !s.ownsProject(w, r, body.ProjectID) {
 		return
@@ -129,6 +158,88 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, publicService(svc))
+}
+
+// createType picks the new service's type from the create body, or the
+// error code to answer: exactly one of repoUrl, image and database names the
+// source; serviceType, when present, must agree with it. A body with none of
+// them is an app (and answers repo_url_required).
+func createType(serviceType, repoURL, image, database *string) (string, string) {
+	sources := 0
+	for _, p := range []*string{repoURL, image, database} {
+		if p != nil {
+			sources++
+		}
+	}
+	if sources > 1 {
+		return "", "invalid_request"
+	}
+	typ := store.TypeApp
+	switch {
+	case database != nil:
+		if !store.IsManaged(*database) {
+			return "", "invalid_request"
+		}
+		typ = *database
+	case image != nil:
+		typ = store.TypeImage
+	}
+	if serviceType == nil {
+		return typ, ""
+	}
+	switch t := *serviceType; {
+	case store.IsLegacyBuildType(t):
+		return "", "service_type_retired"
+	case !store.ValidServiceType(t):
+		return "", "invalid_request"
+	case sources == 0:
+		return t, ""
+	case t != typ:
+		return "", "invalid_request"
+	}
+	return typ, ""
+}
+
+// maxDefaultNameBytes bounds a name derived from a repo URL or a type.
+const maxDefaultNameBytes = 63
+
+// defaultServiceName is the name of a service created without one: an app's
+// repo's last path segment without .git, slugified (lowercase letters,
+// digits and single dashes; "app" when nothing is left); otherwise the type
+// ("redis", "image").
+func defaultServiceName(typ string, repoURL *string) string {
+	if !store.NeedsRepo(typ) || repoURL == nil {
+		return typ
+	}
+	seg := *repoURL
+	if u, err := url.Parse(seg); err == nil {
+		seg = u.Path
+	}
+	seg = strings.TrimRight(seg, "/")
+	seg = seg[strings.LastIndex(seg, "/")+1:]
+	if strings.HasSuffix(strings.ToLower(seg), ".git") {
+		seg = seg[:len(seg)-len(".git")]
+	}
+	var b strings.Builder
+	dash := false
+	for _, c := range strings.ToLower(seg) {
+		switch {
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+			b.WriteRune(c)
+			dash = false
+		case b.Len() > 0 && !dash:
+			b.WriteByte('-')
+			dash = true
+		}
+		if b.Len() >= maxDefaultNameBytes {
+			break
+		}
+	}
+	slug := strings.Trim(b.String(), "-")
+	if slug == "" {
+		return store.TypeApp
+	}
+	return slug
 }
 
 func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
@@ -304,6 +415,16 @@ func (s *Server) setServiceEnv(w http.ResponseWriter, r *http.Request) {
 	if store.ReservedEnvKey(svc.ServiceType, body.Key) {
 		writeError(w, http.StatusBadRequest, "reserved_env_var")
 		return
+	}
+	// Plan 4 Task 8 PROD-3: app and image services listen on PORT, so a
+	// value that is not a port (ASCII digits, 1..65535) is refused here; the
+	// worker's deploy-time check stays as the backstop. Legacy types pass
+	// PORT through untouched.
+	if body.Key == "PORT" && (svc.ServiceType == store.TypeApp || svc.ServiceType == store.TypeImage) {
+		if _, ok := runtime.ParsePort(*body.Value); !ok {
+			writeError(w, http.StatusBadRequest, "invalid_port_variable")
+			return
+		}
 	}
 	enc, err := s.Secrets.Encrypt(*body.Value)
 	if err != nil {

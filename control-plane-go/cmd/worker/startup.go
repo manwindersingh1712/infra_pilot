@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -204,6 +205,7 @@ type registry interface {
 func registerWorkflowsAndActivities(r registry, acts *workflows.Activities) {
 	r.RegisterWorkflow(workflows.DeployWorkflow)
 	r.RegisterWorkflow(workflows.TeardownWorkflow)
+	r.RegisterWorkflow(workflows.DetectWorkflow)
 	r.RegisterActivity(acts)
 }
 
@@ -242,7 +244,9 @@ type activityDeps struct {
 	Docker  workflows.ContainerRuntime
 	Router  workflows.Router
 	Builder workflows.ImageBuilder
-	Logs    workflows.LogStarter
+	// Detector runs the detect preview (Plan 4 Task 11); the same build.Builder.
+	Detector workflows.RepoDetector
+	Logs     workflows.LogStarter
 	// Temporal cancels in-flight deploy workflows during teardown.
 	Temporal workflows.WorkflowController
 	Metrics  *metrics.Worker
@@ -261,7 +265,7 @@ func newActivities(d activityDeps) (*workflows.Activities, error) {
 	var missing []string
 	for name, nilField := range map[string]bool{
 		"Store": d.Store == nil, "Secrets": d.Secrets == nil, "Docker": d.Docker == nil,
-		"Router": d.Router == nil, "Builder": d.Builder == nil, "Logs": d.Logs == nil,
+		"Router": d.Router == nil, "Builder": d.Builder == nil, "Detector": d.Detector == nil, "Logs": d.Logs == nil,
 		"Metrics": d.Metrics == nil, "Temporal": d.Temporal == nil, "Log": d.Log == nil,
 	} {
 		if nilField {
@@ -278,7 +282,7 @@ func newActivities(d activityDeps) (*workflows.Activities, error) {
 	d.Cfg.HealthInterval = healthInterval
 	return &workflows.Activities{
 		Store: d.Store, Secrets: d.Secrets, Docker: d.Docker, Router: d.Router, Builder: d.Builder,
-		Logs: d.Logs, Temporal: d.Temporal, Metrics: d.Metrics, Log: d.Log, Cfg: d.Cfg,
+		Detector: d.Detector, Logs: d.Logs, Temporal: d.Temporal, Metrics: d.Metrics, Log: d.Log, Cfg: d.Cfg,
 		BuildLogs: d.BuildLogs, BuildLogsFull: d.BuildLogsFull,
 	}, nil
 }
@@ -451,6 +455,37 @@ func sweepLeftovers(ctx context.Context, log *slog.Logger, containers func(conte
 		log.Warn("startup sweep: removing stale env files failed", "removed", n, "err", err)
 	} else if n > 0 {
 		log.Info("startup sweep: removed stale env files", "removed", n)
+	}
+}
+
+// sweepDetectDirs removes the detect previews' work dirs
+// (<BUILD_WORKDIR>/detect-<runId>) that a killed worker left (Plan 4 Task 11
+// fix round 1, SEC-2). It runs before the worker takes tasks, and one worker
+// runs per BUILD_WORKDIR, so none belongs to a live detect. Only direct
+// entries named detect-* are removed; os.RemoveAll removes a symlink itself,
+// never what it points to. A missing BUILD_WORKDIR is not an error.
+func sweepDetectDirs(log *slog.Logger, workdir string) {
+	entries, err := os.ReadDir(workdir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		log.Warn("startup sweep: cannot list the build work dir", "err", err)
+		return
+	}
+	n := 0
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), "detect-") {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(workdir, e.Name())); err != nil {
+			log.Warn("startup sweep: removing a detect work dir failed", "dir", e.Name(), "err", err)
+			continue
+		}
+		n++
+	}
+	if n > 0 {
+		log.Info("startup sweep: removed detect work dirs", "removed", n)
 	}
 }
 

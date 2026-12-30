@@ -17,7 +17,9 @@
 # object after fresh ids (label cp.e2e=teardown) and removes only those.
 #
 # --record also rewrites internal/workflows/testdata/deploy_history_predeploy.json (recordedHistory in replay_test.go) from a
-# fresh real DeployWorkflow run (RECORD_DEPLOY_HISTORY=1).
+# fresh real DeployWorkflow run (RECORD_DEPLOY_HISTORY=1). RECORD_DETECT_HISTORY=1 in the environment rewrites
+# internal/workflows/testdata/detect_history.json (detectHistory) from a fresh DetectWorkflow run (Plan 4 Task 11);
+# RECORD_DETECT_FAILED_HISTORY=1 rewrites detect_history_failed.json (its error path).
 #
 # Environment (optional):
 #   E2E_PROJECT        name prefix (default t27e2e; never control-plane / cp)

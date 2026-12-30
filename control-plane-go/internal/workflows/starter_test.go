@@ -283,3 +283,50 @@ func TestStarterMalformedPurgeDataMeansNoPurgeAndWarns(t *testing.T) {
 		t.Fatalf("duplicate key: %v", err)
 	}
 }
+
+// Plan 4 Task 11 (CTO-3): detect.requested starts DetectWorkflow(runID) as
+// detect-<runId> on the deployments queue with the run timeout; a bad
+// payload is permanent and starts nothing.
+func TestStarterStartsDetectWorkflow(t *testing.T) {
+	fc := &fakeClient{}
+	s := Starter{Client: fc}
+	if err := s.Start(context.Background(), store.EventDetectRequested, []byte(`{"detectRunId":"`+depID+`"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if len(fc.opts) != 1 {
+		t.Fatalf("%d starts", len(fc.opts))
+	}
+	o := fc.opts[0]
+	if o.ID != "detect-"+depID || o.TaskQueue != TaskQueue || o.WorkflowRunTimeout != DetectRunTimeout ||
+		o.WorkflowIDReusePolicy != enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE {
+		t.Fatalf("options %+v", o)
+	}
+	if len(fc.args[0]) != 1 || fc.args[0][0] != depID {
+		t.Fatalf("args %v", fc.args[0])
+	}
+
+	already := serviceerror.NewWorkflowExecutionAlreadyStarted("exists", "req", "run")
+	if err := (Starter{Client: &fakeClient{err: already}}).Start(context.Background(), store.EventDetectRequested,
+		[]byte(`{"detectRunId":"`+depID+`"}`)); err != nil {
+		t.Fatalf("already started: %v", err)
+	}
+
+	fc = &fakeClient{}
+	s = Starter{Client: fc}
+	for name, p := range map[string]string{
+		"empty":     `{}`,
+		"not json":  `{"detectRunId":`,
+		"number":    `{"detectRunId":7}`,
+		"path":      `{"detectRunId":"../../x` + depID + `"}`,
+		"uppercase": `{"detectRunId":"` + strings.ToUpper(depID) + `"}`,
+		"other key": `{"deploymentId":"` + depID + `"}`,
+	} {
+		err := s.Start(context.Background(), store.EventDetectRequested, []byte(p))
+		if !errors.Is(err, store.ErrOutboxPermanent) {
+			t.Errorf("%s: err %v, want permanent", name, err)
+		}
+	}
+	if len(fc.opts) != 0 {
+		t.Fatalf("bad payloads started %d workflows", len(fc.opts))
+	}
+}

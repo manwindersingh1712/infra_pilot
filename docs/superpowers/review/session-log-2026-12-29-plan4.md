@@ -58,3 +58,7 @@
   - Two agents were cut off by the API rate limit and resumed.
   - Local commits not yet pushed: Tasks 9 and 10. Push at the Part 1 gate or when the user asks.
   - **Exact next step: Plan 4 Task 11** (API: create by repo, settings, detect preview, build info). Mandatory Security review, plus Product. Read its carry-forwards first: Tasks 8/9/10 validation, `LiteralHostForbidden` on create bodies, the detect clone through the SSRF guard, the git proxy config ordering, legacy `targetPort` → 400, a bad `PORT` → 400.
+- 2026-12-31: Task 11 DONE (one local commit; record `review/plan4/task-11.md`; decisions.md entry added).
+  - Local commits not yet pushed: Tasks 9-11.
+  - Free disk was about 16 GiB. `go clean -cache` may be needed (ask the user) before the Part 1 gate.
+  - **Exact next step: Plan 4 Task 12** (UI). Normal gate plus Product. Collect the Task 12 carry-forwards from the plan first: Tasks 6, 7, 8, 9, 10 and 11 all added help texts, `lib/errors.ts` texts, the poll helper and the detect card fields.

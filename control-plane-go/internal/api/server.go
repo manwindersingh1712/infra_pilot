@@ -61,6 +61,7 @@ type Server struct {
 	refreshLimit *ipLimiter // refresh, logout
 	streamLimit  *ipLimiter // stream-ticket, stream (its own bucket, see routes)
 	logsLimit    *ipLimiter // GET /logs/deployments/{id} (its own bucket, see routes)
+	detectLimit  *ipLimiter // POST /services/{id}/detect, keyed by user (Plan 4 Task 11)
 	streams      *streamSlots
 }
 
@@ -87,6 +88,7 @@ func newServer(d Deps) *Server {
 		refreshLimit: lim(refresh, refreshEvery),
 		streamLimit:  lim(streamBurst, streamEvery),
 		logsLimit:    lim(logsBurst, logsEvery),
+		detectLimit:  newIPLimiter(detectBurst, detectEvery),
 		streams:      newStreamSlots(d.Stream)}
 }
 
@@ -139,6 +141,12 @@ func (s *Server) routes(mux router) {
 	mux.Handle("GET /services/{id}/env", s.private(s.getServiceEnv))
 	mux.Handle("POST /services/{id}/env", s.private(s.setServiceEnv))
 	mux.Handle("DELETE /services/{id}/env/{key}", s.private(s.deleteServiceEnv))
+	// Plan 4 Task 11: settings and the detect preview. The detect POST may
+	// start a clone and `railpack prepare` on the worker, so it has its own
+	// per-user bucket (6/min).
+	mux.Handle("PATCH /services/{id}/settings", s.private(s.updateSettings))
+	mux.Handle("POST /services/{id}/detect", s.private(userLimited(s.detectLimit, s.startDetect)))
+	mux.Handle("GET /services/{id}/detect/{runId}", s.private(s.getDetect))
 
 	mux.Handle("GET /projects/{id}/canvas", s.private(s.getCanvas))
 	mux.Handle("PUT /projects/{id}/canvas", s.private(s.updateCanvas))

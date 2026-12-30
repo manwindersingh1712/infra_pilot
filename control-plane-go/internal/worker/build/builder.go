@@ -468,6 +468,9 @@ const (
 	ReasonRepoNotFound = "repository not found or not public"
 	ReasonRepoRedirect = "repository URL redirects; enter its current URL"
 	ReasonHostNotFound = "repository host not found"
+	// ReasonBranchNotFound: the branch does not exist in the repository
+	// (Task 11 fix round 1, PROD-2). The branch name is never echoed.
+	ReasonBranchNotFound = "branch not found in the repository"
 )
 
 // RepoUnreachableError is ErrRepoUnreachable with its fixed reason.
@@ -483,12 +486,17 @@ var (
 	gitNotFoundRe = regexp.MustCompile(`(?i)repository not found|repository '[^']*' not found|authentication failed|could not read username`)
 	// Redirects are refused since Task 6a (http.followRedirects=false).
 	gitRedirectRe = regexp.MustCompile(`The requested URL returned error: 30[1-8]\b`)
+	// git's words for a branch or ref the remote does not have (clone
+	// --branch; fetch of a ref).
+	gitBranchRe = regexp.MustCompile(`(?i)remote branch .* not found|couldn't find remote ref`)
 )
 
 // gitUnreachableReason classifies git's stderr; "" when it is not one of
 // the non-retryable cases.
 func gitUnreachableReason(stderr string) string {
 	switch {
+	case gitBranchRe.MatchString(stderr):
+		return ReasonBranchNotFound
 	case gitNotFoundRe.MatchString(stderr):
 		return ReasonRepoNotFound
 	case gitRedirectRe.MatchString(stderr):

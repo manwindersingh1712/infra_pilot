@@ -46,3 +46,20 @@ func TestDeployWorkflowReplay(t *testing.T) {
 		})
 	}
 }
+
+// TestDetectWorkflowReplay replays the recorded DetectWorkflow histories
+// (Plan 4 Task 11, first version: the happy path and the error path). A change to DetectWorkflow that fails it
+// needs workflow.GetVersion and a new recorded history
+// (RECORD_DETECT_HISTORY=1 scripts/e2e-temporal.sh, pointing detectHistory
+// at a new file); never re-record an old version's file.
+func TestDetectWorkflowReplay(t *testing.T) {
+	for _, h := range []string{detectHistory, detectFailedHistory} {
+		t.Run(filepath.Base(h), func(t *testing.T) {
+			r := worker.NewWorkflowReplayer()
+			r.RegisterWorkflow(workflows.DetectWorkflow)
+			if err := r.ReplayWorkflowHistoryFromJSONFile(log.NewStructuredLogger(slog.New(slog.NewTextHandler(io.Discard, nil))), h); err != nil {
+				t.Fatalf("replay: %v", err)
+			}
+		})
+	}
+}

@@ -12,6 +12,9 @@ func ServiceAlias(serviceID string) string        { return "svc-" + serviceID }
 func NetworkName(projectID string) string         { return "cp-proj-" + projectID }
 func VolumeName(serviceID string) string          { return "cp-vol-" + serviceID }
 
+// DetectWorkflowID is the workflow of one detect run (Plan 4 Task 11).
+func DetectWorkflowID(runID string) string { return "detect-" + runID }
+
 // PreDeployContainerName is the one-shot pre-deploy container of a
 // deployment (Plan 4 Task 10). It carries the cp.serviceId label, so a
 // teardown's RemoveServiceContainers removes a leftover too.

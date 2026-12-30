@@ -180,6 +180,7 @@ func run(cfg config.Config, logger *slog.Logger) error {
 		Router: runtime.Nginx{R: runner, RoutesDir: routesDir, Container: cfg.NginxContainer,
 			BaseDomain: cfg.ServiceBaseDomain, Port: cfg.NginxPort},
 		Builder:       imageBuilder,
+		Detector:      imageBuilder,
 		Logs:          streamer,
 		BuildLogs:     rdb,
 		BuildLogsFull: buildLogMode(cfg, logger),
@@ -203,6 +204,7 @@ func run(cfg config.Config, logger *slog.Logger) error {
 	sweepCtx, sweepCancel := context.WithTimeout(ctx, sweepTimeout)
 	sweepLeftovers(sweepCtx, logger, docker.SweepOneShots, os.TempDir(), runtime.SweepEnvFiles)
 	sweepCancel()
+	sweepDetectDirs(logger, cfg.BuildWorkdir)
 
 	// Heartbeats reach the server at least every 5 s, whatever the
 	// activity's HeartbeatTimeout (default: 0.8 x the timeout), so a

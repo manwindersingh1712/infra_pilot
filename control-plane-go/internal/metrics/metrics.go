@@ -23,6 +23,7 @@ type Worker struct {
 	outbox      *prometheus.GaugeVec
 	outboxLag   prometheus.Gauge
 	teardownErr *prometheus.CounterVec
+	detects     *prometheus.CounterVec
 }
 
 func NewWorker() *Worker {
@@ -51,7 +52,10 @@ func NewWorker() *Worker {
 			Help: "Failed teardown activity attempts by step (cancel|teardown). Teardown retries without limit, so a count that keeps rising means a stuck teardown.",
 		}, []string{"step"}),
 	}
-	reg.MustRegister(m.deployments, m.build, m.deploy, m.outbox, m.outboxLag, m.teardownErr,
+	m.detects = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "cp_detect_runs_total", Help: "Finished detect previews by outcome (done, or the failure code).",
+	}, []string{"outcome"})
+	reg.MustRegister(m.deployments, m.build, m.deploy, m.outbox, m.outboxLag, m.teardownErr, m.detects,
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	return m
 }
@@ -168,4 +172,24 @@ func Serve(ctx context.Context, addr string, h http.Handler, log *slog.Logger) e
 		return err
 	}
 	return nil
+}
+
+// detectOutcomes are the outcomes DetectFinished counts (a bounded label set:
+// done and the detect failure codes).
+var detectOutcomes = map[string]bool{
+	"done": true, "detect_failed": true, "invalid_root_directory": true, "invalid_build_source": true,
+	"repo_unreachable": true, "repo_too_large": true, "worker_misconfigured": true,
+	"detect_unavailable": true, "detect_timeout": true,
+}
+
+// DetectFinished counts a finished detect run (Plan 4 Task 11 STAFF-6):
+// "done" or its failure code. Any other value is counted as "other".
+func (m *Worker) DetectFinished(outcome string) {
+	if m == nil {
+		return
+	}
+	if !detectOutcomes[outcome] {
+		outcome = "other"
+	}
+	m.detects.WithLabelValues(outcome).Inc()
 }

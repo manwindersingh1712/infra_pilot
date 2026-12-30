@@ -3,7 +3,9 @@ package store_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
+	"time"
 
 	"infrapilot/internal/store"
 	"infrapilot/internal/testutil"
@@ -161,5 +163,68 @@ func TestEnumValuesAfterMigrate(t *testing.T) {
 		if err != nil || svc.ServiceType != typ {
 			t.Fatalf("CreateService %s: %+v %v", typ, svc, err)
 		}
+	}
+}
+
+// STAFF-4 (Task 11): GetServiceForUpdate locks the row, so a second
+// transaction's read waits for the first to commit and sees its write.
+func TestGetServiceForUpdateLocksTheRow(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	locked := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- st.InTx(ctx, func(tx *store.Store) error {
+			svc, err := tx.GetServiceForUpdate(ctx, f.ServiceID)
+			if err != nil {
+				return err
+			}
+			close(locked)
+			<-release
+			v := "first"
+			svc.Settings.StartCommand = &v
+			return tx.UpdateServiceSettings(ctx, f.ServiceID, svc.Settings)
+		})
+	}()
+	<-locked
+	second := make(chan store.Service, 1)
+	go func() {
+		_ = st.InTx(ctx, func(tx *store.Store) error {
+			svc, err := tx.GetServiceForUpdate(ctx, f.ServiceID)
+			second <- svc
+			return err
+		})
+	}()
+	select {
+	case <-second:
+		t.Fatal("second FOR UPDATE read did not wait for the lock")
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	got := <-second
+	if got.Settings.StartCommand == nil || *got.Settings.StartCommand != "first" {
+		t.Fatalf("second read did not see the first write: %+v", got.Settings)
+	}
+	if _, err := st.GetServiceForUpdate(ctx, "cmissingsvc000000000"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("missing: %v", err)
+	}
+}
+
+func TestUpdateServiceSource(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	if err := st.UpdateServiceSource(ctx, f.ServiceID, ptr("https://github.com/x/z.git"), "dev"); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := st.GetService(ctx, f.ServiceID)
+	if err != nil || *svc.RepoURL != "https://github.com/x/z.git" || svc.Branch != "dev" {
+		t.Fatalf("%+v %v", svc, err)
+	}
+	if err := st.UpdateServiceSource(ctx, "cmissingsvc000000000", nil, "main"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("missing: %v", err)
 	}
 }

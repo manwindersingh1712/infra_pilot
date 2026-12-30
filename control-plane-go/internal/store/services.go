@@ -102,6 +102,25 @@ func (s *Store) SoftDeleteService(ctx context.Context, id string) error {
 	return nil
 }
 
+// GetServiceForUpdate is GetService with the row locked (SELECT ... FOR
+// UPDATE) until the transaction ends: call it inside InTx, so a
+// read-merge-write of the settings cannot lose a concurrent update (Plan 4
+// Task 11 STAFF-4).
+func (s *Store) GetServiceForUpdate(ctx context.Context, id string) (Service, error) {
+	return scanService(s.db.QueryRow(ctx,
+		`SELECT `+serviceCols+` FROM "Service" WHERE "id" = $1 AND "deletedAt" IS NULL FOR UPDATE`, id))
+}
+
+// UpdateServiceSource sets a live service's repo URL and branch (Plan 4
+// Task 11 fix round 1, PROD-1; the API validates both first). A missing or
+// soft-deleted service yields ErrNotFound.
+func (s *Store) UpdateServiceSource(ctx context.Context, id string, repoURL *string, branch string) error {
+	tag, err := s.db.Exec(ctx,
+		`UPDATE "Service" SET "repoUrl" = $2, "branch" = $3 WHERE "id" = $1 AND "deletedAt" IS NULL`,
+		id, repoURL, branch)
+	return rowRequired(tag, err)
+}
+
 // UpdateServiceSettings replaces all of a live service's settings. Nil
 // optional fields are stored as NULL; a nil Builder, empty RestartPolicy and
 // nil RestartMaxRetries store the column defaults. The table's CHECK

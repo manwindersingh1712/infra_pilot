@@ -474,9 +474,9 @@ func TestLoadRepoConfigInvalidValues(t *testing.T) {
 		name, file, body, want string
 	}{
 		{"timeout over cap", FileRailwayJSON, `{"deploy":{"healthcheckTimeout":900}}`,
-			"railway.json: deploy.healthcheckTimeout must be between 1 and 600"},
+			"railway.json: deploy.healthcheckTimeout must be between 1 and 600 seconds"},
 		{"timeout zero", FileRailwayJSON, `{"deploy":{"healthcheckTimeout":0}}`,
-			"railway.json: deploy.healthcheckTimeout must be between 1 and 600"},
+			"railway.json: deploy.healthcheckTimeout must be between 1 and 600 seconds"},
 		{"retries over cap", FileInfrapilotJSON, `{"deploy":{"restartPolicyMaxRetries":101}}`,
 			"infrapilot.json: deploy.restartPolicyMaxRetries must be between 0 and 100"},
 		{"dockerfile dotdot", FileRailwayJSON, `{"build":{"dockerfilePath":"../` + sentinel + `"}}`,

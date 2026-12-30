@@ -197,3 +197,118 @@ func TestDockerIntegrationMongoVolumeLayout(t *testing.T) {
 		t.Fatalf("removing a missing container: %v", err)
 	}
 }
+
+// Plan 4 Task 10 fix round 1, on real Docker:
+//   - RunOnce: the output is streamed, a command's exit 125 is its own code
+//     and its stderr never reaches the error (STAFF-1/SEC-2); docker's own
+//     failure (a missing network) is an error and streams nothing (SEC-4);
+//     the container and the env file are gone afterwards.
+//   - HTTPProbe: 200 passes, 404 is an HTTPStatusError, a port with nothing
+//     is ErrNoAnswer, and an app that drips header lines is cut off by the
+//     in-container timeout and leaves no probe container (SEC-1).
+//
+// Skipped under -short and without docker or busybox:1.36.
+func TestDockerIntegrationRunOnceAndHTTPProbe(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test: needs docker")
+	}
+	if _, err := exec.LookPath("docker"); err != nil {
+		t.Skip("docker not installed")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	if err := exec.CommandContext(ctx, "docker", "image", "inspect", "busybox:1.36").Run(); err != nil {
+		t.Skip("busybox:1.36 not present locally (this test never pulls)")
+	}
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	network, once, srv := "cp-it-net1-"+suffix, "cp-it-once-"+suffix, "cp-it-http-"+suffix
+	t.Cleanup(func() {
+		for _, args := range [][]string{{"rm", "-f", "-v", once}, {"rm", "-f", "-v", srv}, {"network", "rm", network}} {
+			_ = exec.Command("docker", args...).Run()
+		}
+	})
+	d := Docker{R: ExecRunner{}, Limits: Limits{Memory: "64m", CPUs: "0.5", Pids: 64}, ProbeImage: "busybox:1.36"}
+	if err := d.EnsureNetwork(ctx, network); err != nil {
+		t.Fatal(err)
+	}
+
+	const sentinel = "tenant-stderr-SENTINEL"
+	var out strings.Builder
+	code, err := d.RunOnce(ctx, RunSpec{Image: "busybox:1.36", Name: once, Network: network, Env: map[string]string{"X": "from-env"}},
+		[]string{"sh", "-c", "echo out-$X; echo " + sentinel + " >&2; exit 125"}, time.Minute, &out)
+	if err != nil || code != 125 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	if !strings.Contains(out.String(), "out-from-env") || !strings.Contains(out.String(), sentinel) {
+		t.Fatalf("out %q", out.String())
+	}
+	if b, _ := exec.Command("docker", "ps", "-aq", "--filter", "name=^"+once+"$").Output(); strings.TrimSpace(string(b)) != "" {
+		t.Fatal("the one-shot container must be removed")
+	}
+	out.Reset()
+	if _, err := d.RunOnce(ctx, RunSpec{Image: "busybox:1.36", Name: once, Network: "cp-it-missing-" + suffix},
+		[]string{"sh", "-c", "echo hi"}, time.Minute, &out); err == nil || strings.Contains(err.Error(), sentinel) || out.Len() != 0 {
+		t.Fatalf("missing network: err=%v out=%q", err, out.String())
+	}
+
+	// R2-1: an image without sh (an empty image) fails at docker start; the
+	// command's code is 127, nothing is streamed, the container is gone.
+	noSh := "cp-it-nosh:" + suffix
+	tarCmd := exec.CommandContext(ctx, "tar", "cf", "-", "--files-from", "/dev/null")
+	imp := exec.CommandContext(ctx, "docker", "import", "-", noSh)
+	if imp.Stdin, err = tarCmd.StdoutPipe(); err != nil {
+		t.Fatal(err)
+	}
+	if err := tarCmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := imp.CombinedOutput(); err != nil {
+		t.Fatalf("docker import: %v: %s", err, b)
+	}
+	_ = tarCmd.Wait()
+	t.Cleanup(func() { _ = exec.Command("docker", "rmi", "-f", noSh).Run() })
+	out.Reset()
+	code, err = d.RunOnce(ctx, RunSpec{Image: noSh, Name: once, Network: network}, []string{"sh", "-c", "echo hi"}, time.Minute, &out)
+	if err != nil || code != 127 || out.Len() != 0 {
+		t.Fatalf("no sh: code=%d err=%v out=%q", code, err, out.String())
+	}
+	if b, _ := exec.Command("docker", "ps", "-aq", "--filter", "name=^"+once+"$").Output(); strings.TrimSpace(string(b)) != "" {
+		t.Fatal("the one-shot container must be removed after a failed start")
+	}
+
+	// An HTTP app: /health 200, else 404; /cgi-bin/drip sends a header line
+	// every second forever.
+	app := `mkdir -p /www/cgi-bin && echo ok > /www/health && ` +
+		`printf '#!/bin/sh\nprintf "Content-Type: text/plain\\r\\n"\nwhile true; do printf "X-Drip: a\\r\\n"; sleep 1; done\n' > /www/cgi-bin/drip && ` +
+		`chmod +x /www/cgi-bin/drip && exec httpd -f -p 8080 -h /www`
+	if _, err := d.Run(ctx, RunSpec{Image: "busybox:1.36", Name: srv, Network: network, Cmd: []string{"sh", "-c", app}}); err != nil {
+		t.Fatal(err)
+	}
+	var perr error
+	for range 20 {
+		if perr = d.HTTPProbe(ctx, network, srv, 8080, "/health"); perr == nil {
+			break
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	if perr != nil {
+		t.Fatalf("/health: %v", perr)
+	}
+	var se *HTTPStatusError
+	if err := d.HTTPProbe(ctx, network, srv, 8080, "/missing"); !errors.As(err, &se) || se.Code != 404 {
+		t.Fatalf("/missing: %v", err)
+	}
+	if err := d.HTTPProbe(ctx, network, srv, 9999, "/"); !errors.Is(err, ErrNoAnswer) {
+		t.Fatalf("closed port: %v", err)
+	}
+	start := time.Now()
+	// The in-container limit (8 s) ends it, not the client's 10 s timeout.
+	if err := d.HTTPProbe(ctx, network, srv, 8080, "/cgi-bin/drip"); !errors.Is(err, ErrNoAnswer) ||
+		time.Since(start) < httpProbeLimitSeconds*time.Second || time.Since(start) > probeTimeout {
+		t.Fatalf("drip: %v after %s", err, time.Since(start))
+	}
+	time.Sleep(time.Second)
+	if b, _ := exec.Command("docker", "ps", "-aq", "--filter", "label="+LabelOneShot+"=probe", "--filter", "network="+network).Output(); strings.TrimSpace(string(b)) != "" {
+		t.Fatalf("probe containers left: %s", b)
+	}
+}

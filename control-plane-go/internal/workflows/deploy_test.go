@@ -114,6 +114,10 @@ func mockActivities(env *testsuite.TestWorkflowEnvironment, tr *trace, job store
 		tr.rec("run", in)
 		return RunResult{ContainerID: "c1", ContainerName: "cp-" + in.Job.DeploymentID, ContainerPort: 3000}, nil
 	}).Maybe()
+	env.OnActivity(a.PreDeploy, mock.Anything, mock.Anything).Return(func(_ context.Context, in PreDeployInput) error {
+		tr.rec("predeploy", in)
+		return nil
+	}).Maybe()
 	if !skipWait {
 		env.OnActivity(a.WaitHealthy, mock.Anything, mock.Anything).Return(func(_ context.Context, in WaitInput) (WaitResult, error) {
 			tr.rec("healthy", in)
@@ -995,6 +999,12 @@ func TestActivityOptions(t *testing.T) {
 	h := healthOptions()
 	if h.RetryPolicy.MaximumAttempts != 1 || h.StartToCloseTimeout != 11*time.Minute || h.HeartbeatTimeout != 30*time.Second {
 		t.Fatalf("health = %+v", h)
+	}
+	// CTO-6: one attempt (a migration is not re-run blindly), 15 min.
+	p := preDeployOptions()
+	if p.RetryPolicy.MaximumAttempts != 1 || p.StartToCloseTimeout != 15*time.Minute || p.HeartbeatTimeout != time.Minute ||
+		!p.WaitForCancellation || p.ScheduleToCloseTimeout != 0 {
+		t.Fatalf("predeploy = %+v", p)
 	}
 }
 

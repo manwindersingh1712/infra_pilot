@@ -53,7 +53,11 @@ func TestParseLogQueryHardensSearchAndSources(t *testing.T) {
 	if q, err := parseLogQuery("d1", url.Values{"sources": {"build"}}); err != nil || !slices.Equal(q.Sources, []string{"build"}) {
 		t.Fatalf("sources=build: %v %v", q.Sources, err)
 	}
-	if _, err := parseLogQuery("d1", url.Values{"sources": {"stdout,stdout,stdout,stdout,stdout"}}); err == nil {
+	// Plan 4 Task 10: the pre-deploy output source is accepted.
+	if q, err := parseLogQuery("d1", url.Values{"sources": {"predeploy,system"}}); err != nil || !slices.Equal(q.Sources, []string{"predeploy", "system"}) {
+		t.Fatalf("sources=predeploy,system: %v %v", q.Sources, err)
+	}
+	if _, err := parseLogQuery("d1", url.Values{"sources": {"stdout,stdout,stdout,stdout,stdout,stdout"}}); err == nil {
 		t.Fatal("more sources than exist must be rejected")
 	}
 }
@@ -97,7 +101,9 @@ func TestGetLogsIsOwnerScoped(t *testing.T) {
 	// Plan 4 Task 7: the build log is a source (was 400).
 	expectStatus(t, hs.do("GET", "/logs/deployments/"+dep.ID+"?sources=build", tok, nil), 200)
 	expectStatus(t, hs.do("GET", "/logs/deployments/"+dep.ID+"?sources=build,stdout", tok, nil), 200)
-	expectStatus(t, hs.do("GET", "/logs/deployments/"+dep.ID+"?sources=predeploy", tok, nil), 400)
+	// Plan 4 Task 10: the pre-deploy output is a source too.
+	expectStatus(t, hs.do("GET", "/logs/deployments/"+dep.ID+"?sources=predeploy", tok, nil), 200)
+	expectStatus(t, hs.do("GET", "/logs/deployments/"+dep.ID+"?sources=bogus", tok, nil), 400)
 	expectStatus(t, hs.do("GET", "/logs/deployments/"+dep.ID, "", nil), 401)
 	expectBody(t, hs.do("GET", "/logs/health", tok, nil), `{"activeLogStreams":0,"status":"healthy"}`)
 	expectStatus(t, hs.do("GET", "/logs/health", "", nil), 401)

@@ -151,6 +151,11 @@ func run(cfg config.Config, logger *slog.Logger) error {
 	m := metrics.NewWorker()
 	runner := runtime.ExecRunner{}
 	docker := runtime.Docker{R: runner, Limits: limits, Nginx: cfg.NginxContainer, ProbeImage: cfg.ProbeImage}
+	// The installation's label on one-shot containers, so the startup sweep
+	// removes only this stack's leftovers on a shared Docker host (R2-2).
+	if docker.Stack, err = stackID(cfg.DatabaseURL); err != nil {
+		logger.Warn("startup sweep: cannot derive the stack label; one-shot containers are not swept", "err", err)
+	}
 
 	// The probe image runs health checks; pull it now so the first deployment
 	// does not wait on (or fail because of) a registry. A failure is not fatal.
@@ -193,7 +198,16 @@ func run(cfg config.Config, logger *slog.Logger) error {
 		return err
 	}
 
-	w := worker.New(tc, workflows.TaskQueue, worker.Options{})
+	// Before taking tasks: remove one-shot containers and env files a dead
+	// worker left (Plan 4 Task 10 fix round 1, STAFF-2/SEC-3).
+	sweepCtx, sweepCancel := context.WithTimeout(ctx, sweepTimeout)
+	sweepLeftovers(sweepCtx, logger, docker.SweepOneShots, os.TempDir(), runtime.SweepEnvFiles)
+	sweepCancel()
+
+	// Heartbeats reach the server at least every 5 s, whatever the
+	// activity's HeartbeatTimeout (default: 0.8 x the timeout), so a
+	// teardown's cancel reaches PreDeploy within seconds (R2-3).
+	w := worker.New(tc, workflows.TaskQueue, worker.Options{MaxHeartbeatThrottleInterval: maxHeartbeatThrottle})
 	registerWorkflowsAndActivities(w, acts)
 	if err := w.Start(); err != nil {
 		return err

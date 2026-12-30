@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net/netip"
@@ -42,6 +43,11 @@ type ContainerRuntime interface {
 	CreateVolume(ctx context.Context, name string) error
 	CopyIntoVolume(ctx context.Context, hostDir, volume string) error
 	Probe(ctx context.Context, network, host string, port int) error
+	// HTTPProbe checks that http://host:port<path> answers 2xx (Plan 4 Task 10).
+	HTTPProbe(ctx context.Context, network, host string, port int, path string) error
+	// RunOnce runs a one-shot container to completion and returns its exit
+	// code; its output goes to out (Plan 4 Task 10, the pre-deploy command).
+	RunOnce(ctx context.Context, spec runtime.RunSpec, cmd []string, timeout time.Duration, out io.Writer) (int, error)
 	// ListeningPorts lists what the container listens on: reachable ports and,
 	// apart, loopback-only sockets (Plan 4 Task 9).
 	ListeningPorts(ctx context.Context, containerName string) (runtime.Listening, error)
@@ -99,6 +105,12 @@ type ActivityConfig struct {
 	// DiscoverAfter is how long the expected port must fail before WaitHealthy
 	// looks for the port the app really listens on (default 10s; Task 9).
 	DiscoverAfter time.Duration
+	// PreDeployTimeout caps the pre-deploy command (default and maximum
+	// 10 min, inside preDeployOptions' 15 min; Plan 4 Task 10).
+	PreDeployTimeout time.Duration
+	// PreDeployPullBackoff is the wait unit between PreDeploy's pull
+	// attempts (default 5 s; tests shorten it).
+	PreDeployPullBackoff time.Duration
 }
 
 type Activities struct {
@@ -175,6 +187,19 @@ type WaitInput struct {
 	Discover     bool   `json:",omitempty"`
 	DeploymentID string `json:",omitempty"` // records the discovery warning
 	ServiceID    string `json:",omitempty"` // log lines only
+	// Path and Timeout came with Plan 4 Task 10 ("predeploy"): the service's
+	// healthcheckPath (an HTTP probe that wants a 2xx; "" is the TCP probe)
+	// and healthcheckTimeout (0 is HEALTH_TIMEOUT_SECONDS; never above
+	// maxHealthTimeout).
+	Path    string        `json:",omitempty"`
+	Timeout time.Duration `json:",omitempty"`
+}
+
+// PreDeployInput is PreDeploy's input (Plan 4 Task 10). The command is read
+// from Job.Settings; the env is decrypted inside the activity.
+type PreDeployInput struct {
+	Job     store.Job
+	Network string
 }
 
 // WaitResult is WaitHealthy's result from the "port-discovery" version on:
@@ -724,7 +749,18 @@ func (a *Activities) RetirePrevious(ctx context.Context, in RetireInput) error {
 	return a.Store.MarkStopped(ctx, ids)
 }
 
+// RunContainer starts the deployment's container. A non-retryable failure
+// caused by the service's own settings or variables also writes one fixed
+// [error] line to the deployment's log (Task 8 STAFF-1 (b), Task 10).
 func (a *Activities) RunContainer(ctx context.Context, in RunInput) (RunResult, error) {
+	res, err := a.runContainer(ctx, in)
+	if line := deployFailureLine(err); line != "" {
+		a.deployNotice(ctx, in.Job.DeploymentID, in.Job.ServiceID, sourceSystem, "[error] "+line)
+	}
+	return res, err
+}
+
+func (a *Activities) runContainer(ctx context.Context, in RunInput) (RunResult, error) {
 	job := in.Job
 	stop := keepAlive(ctx, 20*time.Second, "running") // image pulls can outlast the heartbeat timeout
 	defer stop()
@@ -736,13 +772,12 @@ func (a *Activities) RunContainer(ctx context.Context, in RunInput) (RunResult, 
 		Name:    ContainerName(job.DeploymentID),
 		Network: in.Network,
 		Aliases: []string{ServiceAlias(job.ServiceID)},
-		Labels: map[string]string{
-			"cp.deploymentId": job.DeploymentID, "cp.serviceId": job.ServiceID, "cp.projectId": job.ProjectID,
-		},
+		Labels:  containerLabels(job),
 	}
 	if m, ok := Managed[job.ServiceType]; ok {
 		spec.Image, spec.ContainerPort, spec.Volume, spec.Cmd = m.Image, m.Port, in.Volume, m.Cmd
 		spec.VolumeTarget, spec.Tmpfs, spec.CapAdd = m.DataDir, m.Tmpfs, m.CapAdd
+		spec.Restart = "unless-stopped" // databases always restart (Task 10)
 		if env[m.PasswordEnv] == "" {
 			// Defence in depth: never start a managed DB without auth.
 			return RunResult{}, temporal.NewNonRetryableApplicationError("managed_password_empty", "PasswordMissing", nil)
@@ -758,19 +793,11 @@ func (a *Activities) RunContainer(ctx context.Context, in RunInput) (RunResult, 
 			return RunResult{}, temporal.NewNonRetryableApplicationError("image_not_built_yet", "ImageMissing", nil)
 		}
 		spec.Image = *job.Image
-		legacy := store.IsLegacyBuildType(job.ServiceType)
-		base := map[string]string{}
-		if legacy || slices.Contains(job.Providers, "node") {
-			base["NODE_ENV"] = "production"
+		var appPort int // app/image services only (Plan 4 Task 8); legacy types keep EXPOSE
+		if spec.Env, appPort, err = appEnv(job, env); err != nil {
+			return RunResult{}, err
 		}
-		appPort := 0 // app/image services only (Plan 4 Task 8); legacy types keep EXPOSE
-		if !legacy {
-			if appPort, err = appContainerPort(job.Settings.TargetPort, env); err != nil {
-				return RunResult{}, err
-			}
-			base["PORT"] = strconv.Itoa(appPort) // the owner's own PORT (merged below) wins
-		}
-		spec.Env = merge(base, env)
+		spec.Restart = restartPolicy(job.Settings)
 		// Node-era env rows were never validated: fail before the slow pull.
 		if err := spec.Validate(); err != nil {
 			return RunResult{}, temporal.NewNonRetryableApplicationError(err.Error(), "InvalidSpec", nil)
@@ -778,7 +805,7 @@ func (a *Activities) RunContainer(ctx context.Context, in RunInput) (RunResult, 
 		if err := a.Docker.Pull(ctx, spec.Image); err != nil {
 			return RunResult{}, err
 		}
-		if legacy {
+		if appPort == 0 {
 			port, err := a.Docker.DetectContainerPort(ctx, spec.Image)
 			if err != nil {
 				port = a.Cfg.DefaultContainerPort
@@ -807,6 +834,63 @@ func (a *Activities) RunContainer(ctx context.Context, in RunInput) (RunResult, 
 		res.HostPort = &p
 	}
 	return res, nil
+}
+
+// containerLabels are the labels of every container of a deployment (the
+// teardown finds them by cp.serviceId).
+func containerLabels(job store.Job) map[string]string {
+	return map[string]string{"cp.deploymentId": job.DeploymentID, "cp.serviceId": job.ServiceID, "cp.projectId": job.ProjectID}
+}
+
+// appEnv is the env and port decision of a non-managed service's containers,
+// shared by RunContainer and PreDeploy so the pre-deploy command sees the
+// app's PORT and NODE_ENV (Task 8 STAFF-6): NODE_ENV=production for a node
+// build or a legacy type; for app/image services PORT from appContainerPort
+// (the owner's own PORT, merged last, wins); the owner's variables last.
+// port is 0 for a legacy type (RunContainer reads EXPOSE after the pull).
+// An invalid PORT variable or target port is a non-retryable error.
+func appEnv(job store.Job, env map[string]string) (map[string]string, int, error) {
+	legacy := store.IsLegacyBuildType(job.ServiceType)
+	base := map[string]string{}
+	if legacy || slices.Contains(job.Providers, "node") {
+		base["NODE_ENV"] = "production"
+	}
+	port := 0
+	if !legacy {
+		var err error
+		if port, err = appContainerPort(job.Settings.TargetPort, env); err != nil {
+			return nil, 0, err
+		}
+		base["PORT"] = strconv.Itoa(port)
+	}
+	return merge(base, env), port, nil
+}
+
+// defaultRestartMaxRetries is restartMaxRetries when unset (the column
+// default, svcconfig.DefaultRestartMaxRetries).
+const defaultRestartMaxRetries = 10
+
+// restartPolicy maps the service's restart policy to docker's (Plan 4 Task
+// 10): always → unless-stopped (every container's policy before Task 10),
+// never → no, on_failure (the default, also "") → on-failure:<N> with N the
+// restartMaxRetries (default 10, at most 100). on_failure with 0 retries is
+// no: docker reads on-failure:0 as "no limit". Managed databases keep
+// unless-stopped (set in RunContainer).
+func restartPolicy(s store.ServiceSettings) string {
+	switch s.RestartPolicy {
+	case "always":
+		return "unless-stopped"
+	case "never":
+		return "no"
+	}
+	n := defaultRestartMaxRetries
+	if s.RestartMaxRetries != nil {
+		n = min(*s.RestartMaxRetries, 100)
+	}
+	if n <= 0 {
+		return "no"
+	}
+	return "on-failure:" + strconv.Itoa(n)
 }
 
 // DefaultAppPort is the PORT an app or image service gets when neither a
@@ -877,36 +961,89 @@ const defaultDiscoverAfter = 10 * time.Second
 // "down"; down in two consecutive rounds ends the wait at once.
 //
 // Heartbeat budget (HeartbeatTimeout 30 s): a heartbeat follows every docker
-// step; the longest is ListeningPorts (at most 15 s), Probe and State are at
-// most 10 s each, the interval 2 s.
+// step; the longest is ListeningPorts (at most 15 s) or a timed-out
+// HTTPProbe (10 s plus at most 5 s to remove its container, R2-5); Probe and
+// State are at most 10 s each, the interval 2 s.
+//
+// With in.Path (Plan 4 Task 10, the service's healthcheckPath) every probe is
+// an HTTP GET that must answer 2xx (HTTPProbe), the discovered port's too.
+// in.Timeout (the service's healthcheckTimeout) replaces HEALTH_TIMEOUT_SECONDS
+// when set; either is capped at maxHealthTimeout. A failure that is not a
+// cancel also writes one [error] line to the deployment's log: the error's
+// own text (ports, loopback addresses, the path and fixed words), or, when
+// the probe itself could not run, a fixed sentence instead of docker's error.
 func (a *Activities) WaitHealthy(ctx context.Context, in WaitInput) (WaitResult, error) {
+	res, line, err := a.waitForHealth(ctx, in)
+	if err != nil && line != "" && in.DeploymentID != "" {
+		a.deployNotice(ctx, in.DeploymentID, in.ServiceID, sourceSystem, "[error] "+capitalize(line)+tagHealthFailed)
+	}
+	return res, err
+}
+
+// capitalize upper-cases an ASCII first letter: the tenant line of a health
+// failure starts like every other [error] sentence (Product D5.2); the Go
+// error keeps "health check failed: ...".
+func capitalize(s string) string {
+	if s != "" && s[0] >= 'a' && s[0] <= 'z' {
+		return string(s[0]-'a'+'A') + s[1:]
+	}
+	return s
+}
+
+// maxHealthTimeout caps a health wait (HEALTH_TIMEOUT_SECONDS and
+// healthcheckTimeout are both at most 600 s); healthStartToClose (11 min)
+// exceeds it.
+const maxHealthTimeout = 600 * time.Second
+
+// healthTimeout is in.Timeout when set, else HEALTH_TIMEOUT_SECONDS, never
+// above maxHealthTimeout.
+func (a *Activities) healthTimeout(in WaitInput) time.Duration {
+	t := a.Cfg.HealthTimeout
+	if in.Timeout > 0 {
+		t = in.Timeout
+	}
+	return min(t, maxHealthTimeout)
+}
+
+// probe is the health probe of one port: HTTP on in.Path when set, else TCP.
+func (a *Activities) probe(ctx context.Context, in WaitInput, port int) error {
+	if in.Path != "" {
+		return a.Docker.HTTPProbe(ctx, in.Network, in.Host, port, in.Path)
+	}
+	return a.Docker.Probe(ctx, in.Network, in.Host, port)
+}
+
+// waitForHealth is WaitHealthy without the log line; line is the failure's
+// tenant-visible text ("" for a cancel).
+func (a *Activities) waitForHealth(ctx context.Context, in WaitInput) (WaitResult, string, error) {
 	interval := a.Cfg.HealthInterval
 	if interval <= 0 {
 		interval = 2 * time.Second
 	}
+	timeout := a.healthTimeout(in)
 	discoverAfter := a.Cfg.DiscoverAfter
 	if discoverAfter <= 0 {
 		discoverAfter = defaultDiscoverAfter
 	}
-	// A short HEALTH_TIMEOUT_SECONDS (from 1 s) still leaves room to discover.
-	discoverAfter = min(discoverAfter, a.Cfg.HealthTimeout/2)
+	// A short health timeout (from 1 s) still leaves room to discover.
+	discoverAfter = min(discoverAfter, timeout/2)
 	start := time.Now()
-	deadline := start.Add(a.Cfg.HealthTimeout)
+	deadline := start.Add(timeout)
 	w := waitState{in: in}
 	for {
 		activity.RecordHeartbeat(ctx, in.Host)
-		err := a.Docker.Probe(ctx, in.Network, in.Host, in.Port)
+		err := a.probe(ctx, in, in.Port)
 		if err == nil {
-			return WaitResult{Port: in.Port}, nil
+			return WaitResult{Port: in.Port}, "", nil
 		}
 		if in.Discover && time.Since(start) >= discoverAfter && ctx.Err() == nil {
 			activity.RecordHeartbeat(ctx, in.Host)
 			res, done, derr := a.discoverRound(ctx, &w)
 			if derr != nil {
-				return WaitResult{}, derr
+				return WaitResult{}, derr.Error(), derr // fixed words and the port only
 			}
 			if done {
-				return res, nil
+				return res, "", nil
 			}
 		}
 		if time.Now().After(deadline) {
@@ -914,11 +1051,12 @@ func (a *Activities) WaitHealthy(ctx context.Context, in WaitInput) (WaitResult,
 				activity.RecordHeartbeat(ctx, in.Host)
 				w.list(ctx, a)
 			}
-			return WaitResult{}, a.healthError(in, err, w)
+			line, herr := a.healthError(in, timeout, err, w)
+			return WaitResult{}, line, herr
 		}
 		select {
 		case <-ctx.Done():
-			return WaitResult{}, ctx.Err()
+			return WaitResult{}, "", ctx.Err()
 		case <-time.After(interval):
 		}
 	}
@@ -994,7 +1132,7 @@ func (a *Activities) discoverRound(ctx context.Context, w *waitState) (res WaitR
 		w.probed = map[int]bool{}
 	}
 	w.probed[p] = true
-	if a.Docker.Probe(ctx, in.Network, in.Host, p) != nil {
+	if a.probe(ctx, in, p) != nil {
 		return WaitResult{}, false, nil
 	}
 	msg := fmt.Sprintf("App listens on port %d, not on PORT=%d; traffic was routed to %d. Set Target port to %d in Settings to make this permanent.",
@@ -1038,13 +1176,33 @@ const maxLoopbackShown = 3
 // loopback addresses from /proc/net/tcp and fixed words only; another probe
 // failure (docker itself) keeps its cause for the operator (never for a
 // tenant-visible line, Task 10).
-func (a *Activities) healthError(in WaitInput, probeErr error, w waitState) error {
-	msg := fmt.Sprintf("health check failed: nothing answered on port %d within %s", in.Port, a.Cfg.HealthTimeout)
-	if !errors.Is(probeErr, runtime.ErrNoAnswer) {
-		msg = fmt.Sprintf("health check failed: the probe of port %d did not succeed within %s: %v", in.Port, a.Cfg.HealthTimeout, probeErr)
+//
+// line is the tenant-visible text of the [error] line (Task 10, Task 9
+// carry-forward): the message itself, except when the probe could not run
+// (docker's own failure), which gets msgHealthProbeBroken instead. With a
+// health check path, an app that answered with another status gets its own
+// sentence (the status code only) and no listening-ports suffix: the port
+// answers.
+func (a *Activities) healthError(in WaitInput, timeout time.Duration, probeErr error, w waitState) (line string, err error) {
+	var status *runtime.HTTPStatusError
+	if errors.As(probeErr, &status) {
+		msg := fmt.Sprintf("health check failed: %s on port %d did not answer with a 2xx status within %s (last answer: HTTP %d). "+
+			"Make the app answer 2xx there, or change Healthcheck path in Settings.", in.Path, in.Port, humanDuration(timeout), status.Code)
+		return msg, errors.New(msg)
+	}
+	msg := fmt.Sprintf("health check failed: nothing answered on port %d within %s", in.Port, humanDuration(timeout))
+	broken := !errors.Is(probeErr, runtime.ErrNoAnswer)
+	if broken {
+		msg = fmt.Sprintf("health check failed: the probe of port %d did not succeed within %s: %v", in.Port, humanDuration(timeout), probeErr)
+	}
+	tenant := func(msg string) (string, error) {
+		if broken {
+			return msgHealthProbeBroken, errors.New(msg)
+		}
+		return msg, errors.New(msg)
 	}
 	if !in.Discover {
-		return errors.New(msg)
+		return tenant(msg)
 	}
 	l := w.last
 	onLoopback := slices.DeleteFunc(slices.Clone(l.Loopback), func(ap netip.AddrPort) bool { return int(ap.Port()) != in.Port })
@@ -1068,7 +1226,7 @@ func (a *Activities) healthError(in WaitInput, probeErr error, w waitState) erro
 		msg += fmt.Sprintf("; nothing is listening. The app may have exited or still be starting; check the deploy logs. "+
 			"It must listen on 0.0.0.0, port %d from the PORT variable.", in.Port)
 	}
-	return errors.New(msg)
+	return tenant(msg)
 }
 
 // joinInts writes ports as "3000, 4000".

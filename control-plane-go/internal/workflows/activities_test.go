@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http/httptest"
 	"net/netip"
@@ -61,6 +62,49 @@ type fakeDocker struct {
 	usedErr   error
 	runErr    error
 	removeErr map[string]int // name -> number of Remove calls that fail before one succeeds
+	// Task 10: httpStatus answers HTTPProbe with that status on the port
+	// (2xx is success); without an entry HTTPProbe decides like Probe.
+	httpStatus map[int]int
+	// RunOnce: onceSpecs/onceCmds record the calls; onceOut is written to
+	// out, then onceCode and onceErr are returned.
+	pullFail     int // failing pulls before one succeeds; -1 = always fail
+	onceTimeouts []time.Duration
+	onceSpecs    []runtime.RunSpec
+	onceCmds     [][]string
+	onceOut      string
+	onceCode     int
+	onceErr      error
+}
+
+func (f *fakeDocker) HTTPProbe(ctx context.Context, network, host string, port int, path string) error {
+	f.mu.Lock()
+	code, ok := f.httpStatus[port]
+	f.mu.Unlock()
+	if !ok {
+		err := f.Probe(ctx, network, host, port)
+		f.rec(fmt.Sprintf("http %s:%d%s", host, port, path))
+		return err
+	}
+	f.rec(fmt.Sprintf("http %s:%d%s", host, port, path))
+	if code >= 200 && code < 300 {
+		return nil
+	}
+	return fmt.Errorf("port %d: %w", port, &runtime.HTTPStatusError{Code: code})
+}
+
+func (f *fakeDocker) RunOnce(_ context.Context, s runtime.RunSpec, cmd []string, timeout time.Duration, out io.Writer) (int, error) {
+	if err := s.Validate(); err != nil {
+		return -1, err
+	}
+	f.mu.Lock()
+	f.onceSpecs = append(f.onceSpecs, s)
+	f.onceCmds = append(f.onceCmds, slices.Clone(cmd))
+	f.onceTimeouts = append(f.onceTimeouts, timeout)
+	o, code, err := f.onceOut, f.onceCode, f.onceErr
+	f.mu.Unlock()
+	f.rec("once " + s.Name)
+	_, _ = io.WriteString(out, o)
+	return code, err
 }
 
 func (f *fakeDocker) rec(s string) {
@@ -69,7 +113,18 @@ func (f *fakeDocker) rec(s string) {
 	f.calls = append(f.calls, s)
 }
 
-func (f *fakeDocker) Pull(_ context.Context, image string) error { f.rec("pull " + image); return nil }
+func (f *fakeDocker) Pull(_ context.Context, image string) error {
+	f.rec("pull " + image)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.pullFail != 0 {
+		if f.pullFail > 0 {
+			f.pullFail--
+		}
+		return errors.New("docker pull: registry unavailable")
+	}
+	return nil
+}
 func (f *fakeDocker) DetectContainerPort(context.Context, string) (int, error) {
 	f.rec("detect")
 	return f.port, f.portErr
@@ -1640,11 +1695,13 @@ func TestWaitHealthyErrorNamesOnlyProbedPortsAsSilent(t *testing.T) {
 		last: runtime.Listening{Ports: []int{4000}}, listed: true, candidate: 4000}
 	e.acts.Cfg.HealthTimeout = 50 * time.Millisecond
 	noAnswer := fmt.Errorf("port 8080: %w", runtime.ErrNoAnswer)
-	if got := e.acts.healthError(w.in, noAnswer, w).Error(); !strings.HasSuffix(got, "; listening ports: 4000") {
+	if _, herr := e.acts.healthError(w.in, time.Second, noAnswer, w); !strings.HasSuffix(herr.Error(), "; listening ports: 4000") {
+		got := herr.Error()
 		t.Fatalf("unprobed: %s", got)
 	}
 	w.probed = map[int]bool{4000: true}
-	if got := e.acts.healthError(w.in, noAnswer, w).Error(); !strings.HasSuffix(got, "; listening ports: 4000; port 4000 is open but did not answer") {
+	if _, herr := e.acts.healthError(w.in, time.Second, noAnswer, w); !strings.HasSuffix(herr.Error(), "; listening ports: 4000; port 4000 is open but did not answer") {
+		got := herr.Error()
 		t.Fatalf("probed: %s", got)
 	}
 }

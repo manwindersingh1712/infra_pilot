@@ -9,10 +9,13 @@ import "time"
 type Entry struct {
 	DeploymentID string `json:"deploymentId"`
 	// Source is stdout | stderr (container output), system (worker notes on
-	// a container stream) or build (the build log, Plan 4 Task 7: lines
-	// prefixed [clone], [detect], [build], [push], [hint], [error]; Task 10
-	// adds predeploy). ClickHouse stores it as LowCardinality(String), so a
-	// new source needs no schema change.
+	// a container stream; from Plan 4 Task 10 also the one [error] line of a
+	// failed deploy step: variables, settings, health check), build (the
+	// build log, Task 7: lines prefixed [clone], [detect], [build], [push],
+	// [info], [hint], [error]) or predeploy (Task 10: the pre-deploy
+	// command's output, unprefixed, plus [info]/[error] lines). ClickHouse
+	// stores it as LowCardinality(String), so a new source needs no schema
+	// change.
 	Source    string `json:"source"`
 	Message   string `json:"message"`
 	Timestamp string `json:"timestamp"`

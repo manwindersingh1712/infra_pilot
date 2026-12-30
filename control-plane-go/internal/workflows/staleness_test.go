@@ -57,6 +57,9 @@ func TestWorstCaseHelper(t *testing.T) {
 	if got, want := worstCase(t, "run", runOptions()), 30*time.Minute+30*time.Second; got != want {
 		t.Fatalf("run worst case = %s, want %s", got, want)
 	}
+	if got := worstCase(t, "predeploy", preDeployOptions()); got != 15*time.Minute {
+		t.Fatalf("predeploy worst case = %s", got)
+	}
 	if got := worstCase(t, "commit", commitOptions()); got != 30*time.Minute {
 		t.Fatalf("commit worst case = %s", got)
 	}
@@ -83,6 +86,7 @@ func TestDeployingStaleWindowExceedsDeployPhase(t *testing.T) {
 		{"EnsureCredentials", shortOptions()},
 		{"EnsureVolume", shortOptions()},
 		{"RetirePrevious (managed, pre-run)", shortOptions()},
+		{"PreDeploy", preDeployOptions()}, // Plan 4 Task 10, CTO-6: 15 min, one attempt
 		{"RunContainer", runOptions()},
 		{"WaitHealthy", healthOptions()},
 		{"SwitchRoute", routeOptions()},

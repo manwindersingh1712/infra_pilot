@@ -508,6 +508,7 @@ Must land before Task 7 makes clone errors user-visible (final gate 2026-12-23: 
   - STAFF-6: `PreDeploy` and `RunContainer` share one helper for the env and port decision (`appContainerPort`, the `NODE_ENV` rule, `PORT` injection, `merge`), so the pre-deploy command sees the same `PORT`/`NODE_ENV` as the app. `PreDeploy` fails with `invalid_port_variable` (or `invalid_target_port`) before running the command.
 - Task 9 review carry-forwards (2026-12-30, `review/plan4/task-9-*.md`, fix round 1):
   - Product D3/D4 + Staff STAFF-1 (b): a failed health check writes one `[error]` line with `WaitHealthy`'s text (ports, loopback addresses from `/proc/net/tcp` and fixed words only; the "nothing answered", "listens only on", "nothing is listening", "could not read the app's ports" and "container stopped" sentences built in Task 9). Never the docker-error variant ("the probe of port <p> did not succeed …: <docker error>"): for it the line is `health check failed: the health probe could not run (an Infra Pilot problem, not your app); try deploying again`. Never an env value.
+- Task 10 as built (2026-12-30, `review/plan4/task-10.md`): `RunOnce` takes an `io.Writer` for the output (the caller's scrubbed `predeploy` sink) and runs `--entrypoint sh <image> -c <cmd>` as `cp-pre-<id>` (no alias), removing the container on timeout/cancel; `restartMaxRetries = 0` maps to `no` (docker's `on-failure:0` is unlimited); `preDeployOptions` also has HeartbeatTimeout 1 min and WaitForCancellation; `HTTPProbe` runs read-only as nobody and reports `HTTPStatusError{Code}` vs `ErrNoAnswer`; deploy-phase `[error]` lines go to source `system` (`[invalid_port_variable]`, `[invalid_target_port]`, `[invalid_spec]`, health text + ` [health_check_failed]`), pre-deploy lines to `predeploy` (served in every environment; needs-CTO); real check with a prebuilt fixture image instead of the express repo (no public repo), and a `docker:dind` daemon restart (graceful and SIGKILL) brought an `on-failure:10` container back.
 - [ ] **Review gate.**
 
 ### Task 11: API: create by repo, settings, detect preview, build info
@@ -558,6 +559,10 @@ Carry-forwards from the Task 1 review:
 - Task 8 review carry-forwards (2026-12-30):
   - PROD-3 / STAFF-1 (a): `POST /services/:id/env` for an `app`/`image` service refuses key `PORT` with a value that fails `runtime.ParsePort` (ASCII digits, 1..65535) with 400 `invalid_port_variable`. Legacy types are not checked (they pass `PORT` through untouched). The worker's deploy-time check stays as the backstop.
   - Product D4: a non-null `targetPort` on a legacy service (`docker`/`nodejs`/`nextjs`/`react`) → 400 `invalid_settings`, `field: "targetPort"`, message `target port applies only to auto-detected services; switch this service to auto-detect first`. `null` (clear) is always accepted.
+- Task 10 review carry-forwards (2026-12-31, `review/plan4/task-10-*.md`):
+  - Product: the 400 `invalid_settings` messages give the unit and the limit ("healthcheckTimeout must be between 1 and 600 seconds"; "restartMaxRetries must be between 0 and 100").
+  - API docs (CLAUDE.md "API Endpoints"): the pre-deploy command is stored in plain text, visible to the owner, runs as `sh -c` in the new image without its ENTRYPOINT (the image needs `sh`), 10-minute limit; `restartMaxRetries` 0 = no restart; managed databases ignore restart settings.
+  - If the repo-file clamp (backlog, Task 10 D7) is taken, the detect preview shows its warning.
 - [ ] **Review gate** (Product; Security mandatory: detect run ownership, rate limit, outbox payload).
 
 ### Task 12: UI: New menu, detect card, Settings tab, build logs
@@ -617,6 +622,11 @@ Behaviour:
   - Target port help text gains: "If your app listens on another port, Infra Pilot finds it and routes there, with a warning; set Target port to skip the search."
   - A failed deployment's Logs view shows the last `[error]` line, so the health-check text (Task 10 carry-forward) is the summary the user sees.
   - SEC-3 (info): discovery runs `PROBE_IMAGE` inside tenant network namespaces; the busybox digest pin stays on the backlog (P1 T16 SEC-3).
+- Task 10 review carry-forwards (2026-12-31, `review/plan4/task-10-product.md`; use the help texts there verbatim):
+  - Help texts for Pre-deploy command (plus "Visible to project owners and stored in plain text. Keep secrets in Variables and use $VAR."), Healthcheck path, Healthcheck timeout, Restart policy ("0 retries means do not restart"; databases show "Always (managed)").
+  - Failed-deployment summary: the last `[error] … [code]` line among sources `build`, `predeploy` and `system` (by timestamp; never `stdout`/`stderr`; prefer a line ending in a known code tag, since pre-deploy output is unprefixed).
+  - `LogViewer.tsx`: `predeploy` label (e.g. "PRE") and colour (PROD-5); deploy view shows `predeploy` and `system`.
+  - `lib/errors.ts`: `predeploy_failed` → "The pre-deploy command failed; the new version was not started. See the pre-deploy lines in the log."; `health_check_failed` → "The app did not pass its health check; see the deploy log."; `invalid_spec`, `invalid_target_port`.
 - [ ] **Review gate** (Product).
 
 ### Task 13: Convert existing services, remove the old generators, Part 1 gate

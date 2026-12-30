@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,6 +33,10 @@ type Docker struct {
 	Limits     Limits
 	Nginx      string // nginx container joined to every project network
 	ProbeImage string // small image with sh, nc and cp (busybox)
+	// Stack identifies this installation on a shared Docker host (label
+	// cp.stack on RunOnce's containers; SweepOneShots removes only its own).
+	// "" adds no label and sweeps nothing.
+	Stack string
 }
 
 type RunSpec struct {
@@ -47,6 +53,21 @@ type RunSpec struct {
 	VolumeTarget  string   // absolute mount path inside the container (e.g. /data/db for mongo); required with Volume
 	CapAdd        []string // capabilities added back after --cap-drop ALL (managed images that drop privileges with gosu)
 	Tmpfs         []string // absolute paths mounted as tmpfs (e.g. mongo's /data/configdb, so no anonymous volume is created)
+	// Restart is docker's restart policy (Plan 4 Task 10): "" (the default,
+	// unless-stopped), "unless-stopped", "no" or "on-failure:N" with N from 1
+	// to 100. RunOnce ignores it (a one-shot container is --rm).
+	Restart string
+}
+
+// restartRE is every Restart value RunSpec accepts besides "".
+var restartRE = regexp.MustCompile(`^(unless-stopped|no|on-failure:([1-9][0-9]?|100))$`)
+
+// restartFlag is the --restart value of s.
+func (s RunSpec) restartFlag() string {
+	if s.Restart == "" {
+		return "unless-stopped"
+	}
+	return s.Restart
 }
 
 func (d Docker) Pull(ctx context.Context, image string) error {
@@ -197,6 +218,9 @@ func (s RunSpec) check() error {
 			return fmt.Errorf("capability %q is not allowed", c)
 		}
 	}
+	if s.Restart != "" && !restartRE.MatchString(s.Restart) {
+		return fmt.Errorf("restart policy %.40q is not allowed", s.Restart)
+	}
 	return nil
 }
 
@@ -283,7 +307,7 @@ func (d Docker) runArgs(s RunSpec, envFile string) []string {
 		args = append(args, "--cap-add", c)
 	}
 	args = append(args, "--security-opt", "no-new-privileges")
-	args = append(args, "--restart", "unless-stopped")
+	args = append(args, "--restart", s.restartFlag())
 	for _, k := range sortedKeys(s.Labels) {
 		args = append(args, "--label", k+"="+s.Labels[k])
 	}
@@ -313,7 +337,7 @@ func writeEnvFile(env map[string]string) (string, error) {
 	for _, k := range sortedKeys(env) {
 		b.WriteString(k + "=" + env[k] + "\n") // validated by validateEnv
 	}
-	f, err := os.CreateTemp("", "cp-env-*")
+	f, err := os.CreateTemp("", envFilePrefix+"*")
 	if err != nil {
 		return "", err
 	}
@@ -447,6 +471,112 @@ func (d Docker) Probe(ctx context.Context, network, host string, port int) error
 		return fmt.Errorf("port %d: %w", port, ErrNoAnswer)
 	}
 	return err
+}
+
+// HTTPStatusError is HTTPProbe's error when the app answered with a status
+// that is not 2xx (after the redirects busybox wget follows). Only the code is
+// kept: the reason phrase is the app's own text.
+type HTTPStatusError struct{ Code int }
+
+func (e *HTTPStatusError) Error() string { return fmt.Sprintf("answered HTTP %d", e.Code) }
+
+// wgetStatusRE finds the status code in busybox wget's "server returned
+// error: HTTP/1.1 404 Not Found".
+var wgetStatusRE = regexp.MustCompile(`server returned error: HTTP/\d(?:\.\d)? (\d{3})`)
+
+// maxHealthPathBytes matches svcconfig's healthcheckPath limit.
+const maxHealthPathBytes = 512
+
+// checkHealthPath requires a path that starts with "/" and is printable ASCII
+// without spaces (svcconfig.Validate's rule, checked again here because the
+// value arrives as workflow input).
+func checkHealthPath(p string) error {
+	if !strings.HasPrefix(p, "/") || len(p) > maxHealthPathBytes {
+		return fmt.Errorf("invalid health check path")
+	}
+	for i := 0; i < len(p); i++ {
+		if p[i] <= 0x20 || p[i] >= 0x7f {
+			return fmt.Errorf("invalid health check path")
+		}
+	}
+	return nil
+}
+
+// HTTPProbe checks that http://host:port<path> answers with a 2xx status
+// from inside network (Plan 4 Task 10). busybox wget runs in a probe
+// container (nobody, read-only, no capabilities, the usual limits, its own
+// timeout). The URL is one argv element built from a fixed authority, so the
+// path ("//evil.com", "/@evil.com") stays a path, and no shell is involved.
+// wget follows redirects the app chooses; the probe container is on the
+// service's own project network only, so a redirect reaches nothing the app
+// could not reach itself.
+//
+// Errors: ErrNoAnswer (wrapped, naming the port) when nothing gave an HTTP
+// answer (refused, timed out, not HTTP); *HTTPStatusError when it answered
+// with another status; anything else is the probe itself failing.
+func (d Docker) HTTPProbe(ctx context.Context, network, host string, port int, path string) error {
+	if err := checkName("network", network); err != nil {
+		return err
+	}
+	if err := checkName("host", host); err != nil {
+		return err
+	}
+	if port < 1 || port > 65535 {
+		return fmt.Errorf("invalid port %d", port)
+	}
+	if err := checkHealthPath(path); err != nil {
+		return err
+	}
+	name, err := probeName()
+	if err != nil {
+		return err
+	}
+	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	url := "http://" + host + ":" + strconv.Itoa(port) + path
+	args := append([]string{"run", "--rm", "--name", name, "--label", LabelOneShot + "=probe", "--network", network}, d.limitArgs()...)
+	// busybox wget's -T is per header line: an app that drips lines keeps it
+	// alive. timeout (as a child of --init, so the signal is delivered) caps
+	// the whole request (fix round 1, SEC-1).
+	args = append(args, "--init", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only", "--user", "65534:65534",
+		d.ProbeImage, "timeout", "-s", "KILL", strconv.Itoa(httpProbeLimitSeconds), "wget", "-q", "-T", "2", "--spider", url)
+	_, err = d.R.Run(pctx, "", "docker", args...)
+	if pctx.Err() != nil {
+		// The killed client leaves the container running: remove it. Bounded
+		// short (R2-5): the container ends by itself within the 8 s limit
+		// anyway (--rm), and WaitHealthy's heartbeat budget counts this.
+		rmCtx, rmCancel := context.WithTimeout(context.WithoutCancel(ctx), probeRemoveTimeout)
+		defer rmCancel()
+		_ = d.Remove(rmCtx, name)
+		return err
+	}
+	var xe *ExitError
+	if errors.As(err, &xe) && (xe.Code == 1 || xe.Code == 137 || xe.Code == 143) {
+		if m := wgetStatusRE.FindStringSubmatch(xe.Stderr); xe.Code == 1 && m != nil {
+			code, _ := strconv.Atoi(m[1])
+			return fmt.Errorf("port %d: %w", port, &HTTPStatusError{Code: code})
+		}
+		return fmt.Errorf("port %d: %w", port, ErrNoAnswer) // refused, no HTTP answer, or not in time
+	}
+	return err
+}
+
+// httpProbeLimitSeconds caps one HTTP probe request inside its container,
+// below probeTimeout; probeRemoveTimeout bounds the rm after a timed-out
+// probe.
+const (
+	httpProbeLimitSeconds = 8
+	probeRemoveTimeout    = 5 * time.Second
+)
+
+// probeName is a fresh name for an HTTP probe container, so it can be
+// removed when the docker client is killed.
+func probeName() (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return "cp-probe-" + hex.EncodeToString(b), nil
 }
 
 // listeningPortsTimeout bounds one ListeningPorts call (a busybox start and

@@ -25,9 +25,10 @@ const (
 )
 
 // validSources are the logs.Entry sources a ?sources= filter may name:
-// container stdout/stderr, the worker's system lines and the build log
-// (Plan 4 Task 7; Task 10 adds predeploy).
-var validSources = map[string]bool{"stdout": true, "stderr": true, "system": true, "build": true}
+// container stdout/stderr, the worker's system lines (and, from Plan 4 Task
+// 10, a failed deploy step's [error] line), the build log (Task 7) and the
+// pre-deploy command's output (Task 10).
+var validSources = map[string]bool{"stdout": true, "stderr": true, "system": true, "build": true, "predeploy": true}
 
 type logsMeta struct {
 	Source     string `json:"source"`
@@ -93,7 +94,7 @@ func parseLogQuery(deploymentID string, v url.Values) (logs.Query, error) {
 		}
 		for _, s := range q.Sources {
 			if !validSources[s] {
-				return q, errors.New("invalid sources: use stdout, stderr, system or build")
+				return q, errors.New("invalid sources: use stdout, stderr, system, build or predeploy")
 			}
 		}
 	}

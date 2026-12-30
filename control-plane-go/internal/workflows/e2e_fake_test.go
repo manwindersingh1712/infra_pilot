@@ -193,7 +193,18 @@ func (f fakeActs) ClaimDeploy(_ context.Context, id string) (bool, error) {
 func (f fakeActs) BuildImage(_ context.Context, in workflows.BuildInput) (workflows.BuildOutput, error) {
 	return workflows.BuildOutput{Image: "reg/" + in.DeploymentID + ":main", Builder: "railpack",
 		Info: json.RawMessage(`{"builder":"railpack","providers":["node"]}`), Providers: []string{"node"},
-		Settings: store.ServiceSettings{RestartPolicy: "on_failure"}}, nil
+		Settings: store.ServiceSettings{RestartPolicy: "on_failure", PreDeployCommand: &preDeployTrue, HealthcheckPath: &healthPath}}, nil
+}
+
+// The build's settings have a pre-deploy command and a health check path, so
+// every e2e deploy (and the recorded history) runs PreDeploy (Task 10).
+var preDeployTrue, healthPath = "true", "/health"
+
+func (f fakeActs) PreDeploy(_ context.Context, in workflows.PreDeployInput) error {
+	f.w.mu.Lock()
+	defer f.w.mu.Unlock()
+	f.w.steps = append(f.w.steps, "predeploy:"+in.Job.DeploymentID)
+	return nil
 }
 
 func (f fakeActs) MarkBuilt(_ context.Context, in workflows.MarkBuiltInput) error {

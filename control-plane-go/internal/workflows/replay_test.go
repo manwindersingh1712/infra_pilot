@@ -14,7 +14,7 @@ import (
 
 // recordedHistory is the file TestE2ERecordDeployHistory writes: a history of
 // the newest DeployWorkflow version.
-const recordedHistory = "testdata/deploy_history_port_discovery.json"
+const recordedHistory = "testdata/deploy_history_predeploy.json"
 
 // replayedHistories are real DeployWorkflow histories, one per workflow
 // version, all recorded from a real Temporal server:
@@ -23,8 +23,11 @@ const recordedHistory = "testdata/deploy_history_port_discovery.json"
 //   - deploy_history_build_info.json: "build-info" version 1 (BuildOutput,
 //     MarkBuilt with builder and info);
 //   - deploy_history_port_discovery.json: "port-discovery" version 1
-//     (WaitHealthy returns a WaitResult; its port is routed and stored).
-var replayedHistories = []string{"testdata/deploy_history.json", "testdata/deploy_history_build_info.json", recordedHistory}
+//     (WaitHealthy returns a WaitResult; its port is routed and stored);
+//   - deploy_history_predeploy.json: "predeploy" version 1 (PreDeploy before
+//     RunContainer; WaitInput carries the health check path and timeout).
+var replayedHistories = []string{"testdata/deploy_history.json", "testdata/deploy_history_build_info.json",
+	"testdata/deploy_history_port_discovery.json", recordedHistory}
 
 // TestDeployWorkflowReplay replays every recorded history against the current
 // DeployWorkflow. It needs no server. A failure means the workflow code

@@ -326,3 +326,46 @@ func TestSummarySinkWritesItsNotes(t *testing.T) {
 		}
 	}
 }
+
+// Plan 4 Task 10: the pre-deploy output sink. Lines and the sink's own notes
+// go under its source; values are scrubbed; no prefix; summary mode does not
+// apply.
+func TestOutputSinkAndWriter(t *testing.T) {
+	w := &fakeLogWriter{}
+	s := NewOutputSink(w, "dep1", "predeploy", "pre-deploy", []string{"db-password-123"})
+	if s.Summary() {
+		t.Fatal("an output sink is never in summary mode")
+	}
+	out := NewOutputWriter(s, "predeploy", []string{"db-password-123"})
+	_, _ = out.Write([]byte("connecting with db-password-123\n\nmigrated 3\rpartial"))
+	_ = out.Close()
+	s.Notice("predeploy", "[error] The pre-deploy command failed. [predeploy_failed]", false)
+	s.Close()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var got []string
+	for _, e := range w.entries {
+		if e.Source != "predeploy" || e.DeploymentID != "dep1" {
+			t.Fatalf("entry %+v", e)
+		}
+		got = append(got, e.Message)
+	}
+	want := []string{"connecting with [redacted]", "migrated 3", "partial", "[error] The pre-deploy command failed. [predeploy_failed]"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+
+	// Notes name the kind of log and use the sink's source.
+	w2 := &fakeLogWriter{}
+	s2 := newRedisSink(w2, "dep1", nil, 20_000, false, func(s *RedisSink) { s.noteSource, s.kind = "predeploy", "pre-deploy" })
+	for i := range maxBuildLogLines + 5 {
+		s2.Line("predeploy", fmt.Sprintf("l%d", i))
+	}
+	s2.Close()
+	w2.mu.Lock()
+	defer w2.mu.Unlock()
+	last := w2.entries[len(w2.entries)-1]
+	if last.Source != "predeploy" || last.Message != "[info] pre-deploy log truncated: more than 10000 lines" {
+		t.Fatalf("last %+v", last)
+	}
+}

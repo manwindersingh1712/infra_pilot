@@ -12,6 +12,11 @@ func ServiceAlias(serviceID string) string        { return "svc-" + serviceID }
 func NetworkName(projectID string) string         { return "cp-proj-" + projectID }
 func VolumeName(serviceID string) string          { return "cp-vol-" + serviceID }
 
+// PreDeployContainerName is the one-shot pre-deploy container of a
+// deployment (Plan 4 Task 10). It carries the cp.serviceId label, so a
+// teardown's RemoveServiceContainers removes a leftover too.
+func PreDeployContainerName(deploymentID string) string { return "cp-pre-" + deploymentID }
+
 // TenantCaps are added back (after --cap-drop ALL) for every non-managed
 // service. Node parity: stock nginx, su-exec and gosu entrypoints; blanket
 // grant in Plan 1, Plan 2 replaces it with a per-service setting.

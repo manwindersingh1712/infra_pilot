@@ -74,6 +74,24 @@ func commitOptions() workflow.ActivityOptions {
 	}
 }
 
+// preDeployOptions (CTO-6 ruling): one attempt (a pre-deploy command is
+// usually a migration and must not be re-run blindly; Railway does not retry
+// it either) and StartToClose 15 min (its own image pull plus the 10 min
+// command cap RunOnce enforces). PreDeploy heartbeats every 5 s through
+// keepAlive, and the worker caps the SDK's heartbeat batching at 5 s
+// (worker.Options.MaxHeartbeatThrottleInterval), so a teardown's cancel,
+// delivered on a heartbeat, arrives within about 5 s (Verifier OBS-1,
+// R2-3). The 60 s HeartbeatTimeout leaves a lost worker failing the step
+// within a minute while a slow heartbeat RPC cannot fail a running migration
+// (one attempt). A cancel waits for the activity to remove its one-shot
+// container.
+func preDeployOptions() workflow.ActivityOptions {
+	return workflow.ActivityOptions{
+		StartToCloseTimeout: 15 * time.Minute, HeartbeatTimeout: time.Minute, WaitForCancellation: true,
+		RetryPolicy: &temporal.RetryPolicy{MaximumAttempts: 1},
+	}
+}
+
 // healthStartToClose is fixed. The probe deadline (HEALTH_TIMEOUT_SECONDS) is
 // capped at 600 s in internal/config, so this always exceeds it, with room for
 // a first image pull. A constant keeps workflow code free of mutable state.
@@ -93,7 +111,11 @@ func healthOptions() workflow.ActivityOptions {
 // routeAttempted is set BEFORE SwitchRoute: an error or cancel there does not
 // prove nginx was untouched (file written, reload failed; or a timeout after
 // the reload). routeSwitched is set only after SwitchRoute succeeded.
-type stage struct{ routeAttempted, routeSwitched, committing, deployed bool }
+//
+// preDeployStarted is set before PreDeploy is scheduled: when the worker
+// running it dies, the one-shot container outlives it, so the failure cleanup
+// removes it too (fix round 1, STAFF-2/SEC-3).
+type stage struct{ preDeployStarted, routeAttempted, routeSwitched, committing, deployed bool }
 
 // DeployWorkflow builds (if needed) and runs one deployment. Its ID is
 // DeployWorkflowID(deploymentID), so starting it twice is harmless.
@@ -153,6 +175,11 @@ func DeployWorkflow(ctx workflow.Context, deploymentID string) error {
 		markFailed()
 	default:
 		markFailed()
+		if st.preDeployStarted {
+			if cerr := workflow.ExecuteActivity(cleanup, a.RemoveContainer, PreDeployContainerName(deploymentID)).Get(cleanup, nil); cerr != nil {
+				warn("RemoveContainer (pre-deploy) failed", cerr)
+			}
+		}
 		if cerr := workflow.ExecuteActivity(cleanup, a.RemoveContainer, ContainerName(deploymentID)).Get(cleanup, nil); cerr != nil {
 			warn("RemoveContainer failed", cerr)
 		}
@@ -191,6 +218,7 @@ func deploy(ctx workflow.Context, job store.Job) (stage, error) {
 	if err := workflow.ExecuteActivity(short, a.EnsureNetwork, job.ProjectID).Get(ctx, &network); err != nil {
 		return st, err
 	}
+	deploySettings := workflow.GetVersion(ctx, "predeploy", workflow.DefaultVersion, preDeployVersion) >= preDeployVersion
 	var volume string
 	if managed {
 		if err := workflow.ExecuteActivity(short, a.EnsureCredentials, job).Get(ctx, nil); err != nil {
@@ -206,12 +234,22 @@ func deploy(ctx workflow.Context, job store.Job) (stage, error) {
 		}
 	}
 
+	if deploySettings && !managed && job.Settings.PreDeployCommand != nil {
+		// Nothing was switched yet: a failure here leaves the previous
+		// deployment serving and goes through the default cleanup branch.
+		pre := workflow.WithActivityOptions(ctx, preDeployOptions())
+		st.preDeployStarted = true
+		if err := workflow.ExecuteActivity(pre, a.PreDeploy, PreDeployInput{Job: job, Network: network}).Get(ctx, nil); err != nil {
+			return st, err
+		}
+	}
+
 	var run RunResult
 	runCtx := workflow.WithActivityOptions(ctx, runOptions())
 	if err := workflow.ExecuteActivity(runCtx, a.RunContainer, RunInput{Job: job, Network: network, Volume: volume}).Get(ctx, &run); err != nil {
 		return st, err
 	}
-	port, err := waitHealthy(ctx, job, network, run)
+	port, err := waitHealthy(ctx, job, network, run, deploySettings)
 	if err != nil {
 		return st, err
 	}
@@ -268,8 +306,17 @@ func deploy(ctx workflow.Context, job store.Job) (stage, error) {
 // stored port must be the one that answered.
 const portDiscoveryVersion workflow.Version = 1
 
+// preDeployVersion is the "predeploy" change (Plan 4 Task 10): PreDeploy runs
+// before RunContainer when the job's settings have a pre-deploy command, and
+// WaitInput carries the service's healthcheckPath and healthcheckTimeout. The
+// restart policy needs no version: RunContainer reads it from the job inside
+// the activity.
+const preDeployVersion workflow.Version = 1
+
 // waitHealthy runs WaitHealthy and returns the port to route to.
-func waitHealthy(ctx workflow.Context, job store.Job, network string, run RunResult) (int, error) {
+// deploySettings (the "predeploy" version) adds the service's health check
+// path and timeout (non-managed services only).
+func waitHealthy(ctx workflow.Context, job store.Job, network string, run RunResult, deploySettings bool) (int, error) {
 	var a *Activities
 	health := workflow.WithActivityOptions(ctx, healthOptions())
 	wait := WaitInput{Network: network, Host: run.ContainerName, Port: run.ContainerPort}
@@ -282,6 +329,14 @@ func waitHealthy(ctx workflow.Context, job store.Job, network string, run RunRes
 	// managed databases have a fixed port.
 	wait.Discover = !store.IsManaged(job.ServiceType) && !store.IsLegacyBuildType(job.ServiceType) && job.Settings.TargetPort == nil
 	wait.DeploymentID, wait.ServiceID = job.DeploymentID, job.ServiceID
+	if deploySettings && !store.IsManaged(job.ServiceType) {
+		if p := job.Settings.HealthcheckPath; p != nil {
+			wait.Path = *p
+		}
+		if t := job.Settings.HealthcheckTimeout; t != nil && *t > 0 {
+			wait.Timeout = time.Duration(*t) * time.Second // the activity caps it at 600 s
+		}
+	}
 	var res WaitResult
 	if err := workflow.ExecuteActivity(health, a.WaitHealthy, wait).Get(ctx, &res); err != nil {
 		return 0, err

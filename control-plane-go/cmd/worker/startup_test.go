@@ -785,3 +785,44 @@ func TestNewImageBuilderWiresTheConfig(t *testing.T) {
 		t.Fatal("a missing ENV_ENCRYPTION_KEY must refuse")
 	}
 }
+
+// Plan 4 Task 10 fix round 1 (STAFF-2/SEC-3): the startup sweep calls both
+// sweeps (env files with the worker's temp dir and the 10 min age) and only
+// logs their failures.
+func TestSweepLeftovers(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	var gotDir string
+	var gotAge time.Duration
+	sweepLeftovers(context.Background(), log,
+		func(context.Context) (int, error) { return 2, nil }, "/tmp/x",
+		func(dir string, age time.Duration) (int, error) { gotDir, gotAge = dir, age; return 1, nil })
+	if gotDir != "/tmp/x" || gotAge != envFileMaxAge || !strings.Contains(buf.String(), "removed one-shot containers") ||
+		!strings.Contains(buf.String(), "removed stale env files") {
+		t.Fatalf("dir %q age %s log %s", gotDir, gotAge, buf.String())
+	}
+	buf.Reset()
+	sweepLeftovers(context.Background(), log,
+		func(context.Context) (int, error) { return 0, errors.New("docker down") }, "/tmp/x",
+		func(string, time.Duration) (int, error) { return 0, errors.New("no dir") })
+	if strings.Count(buf.String(), "level=WARN") != 2 {
+		t.Fatalf("log %s", buf.String())
+	}
+}
+
+// R2-2: the stack label depends on the database's host, port and name only.
+func TestStackID(t *testing.T) {
+	a, err := stackID("postgresql://u:pw1@127.0.0.1:5432/cp?sslmode=disable")
+	if err != nil || !regexp.MustCompile(`^st[0-9a-f]{12}$`).MatchString(a) {
+		t.Fatalf("%q %v", a, err)
+	}
+	same, _ := stackID("postgresql://other:pw2@127.0.0.1:5432/cp?sslmode=disable")
+	port, _ := stackID("postgresql://u:pw1@127.0.0.1:47432/cp?sslmode=disable")
+	db, _ := stackID("postgresql://u:pw1@127.0.0.1:5432/smoke?sslmode=disable")
+	if same != a || port == a || db == a || port == db {
+		t.Fatalf("a %s same %s port %s db %s", a, same, port, db)
+	}
+	if _, err := stackID("postgresql://u:secret-pw@%zz/x"); err == nil || strings.Contains(err.Error(), "secret-pw") {
+		t.Fatalf("err %v", err)
+	}
+}

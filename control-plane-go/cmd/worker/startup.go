@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -14,6 +16,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"infrapilot/internal/config"
 	"infrapilot/internal/metrics"
@@ -421,4 +425,47 @@ func resolveRoutesDir(dir string, log *slog.Logger) string {
 // can tell a wrong ENV_ENCRYPTION_KEY from a right one.
 func logEncryptionKey(logger *slog.Logger, key []byte) {
 	logger.Info("encryption key loaded", "envKeyFingerprint", secrets.Fingerprint(key))
+}
+
+// sweepTimeout bounds the startup sweep; envFileMaxAge is the age from which
+// an env file is a leftover (they are read by docker within seconds of being
+// written, and deleted right after).
+const (
+	sweepTimeout  = 30 * time.Second
+	envFileMaxAge = 10 * time.Minute
+)
+
+// sweepLeftovers removes, before the worker takes tasks, the one-shot
+// containers (pre-deploy, HTTP probes; label cp.oneshot) and the env files
+// (plaintext variable values) that a killed worker could not remove (Plan 4
+// Task 10 fix round 1, STAFF-2/SEC-3). One worker runs per Docker host, so
+// none of them belongs to a live task. Failures are logged, never fatal.
+func sweepLeftovers(ctx context.Context, log *slog.Logger, containers func(context.Context) (int, error),
+	tmpDir string, envFiles func(string, time.Duration) (int, error)) {
+	if n, err := containers(ctx); err != nil {
+		log.Warn("startup sweep: removing one-shot containers failed", "removed", n, "err", err)
+	} else if n > 0 {
+		log.Info("startup sweep: removed one-shot containers", "removed", n)
+	}
+	if n, err := envFiles(tmpDir, envFileMaxAge); err != nil {
+		log.Warn("startup sweep: removing stale env files failed", "removed", n, "err", err)
+	} else if n > 0 {
+		log.Info("startup sweep: removed stale env files", "removed", n)
+	}
+}
+
+// maxHeartbeatThrottle caps the SDK's heartbeat batching (R2-3).
+const maxHeartbeatThrottle = 5 * time.Second
+
+// stackID labels this installation's one-shot containers (cp.stack): a hash
+// of the database's host, port and name, which differ between the dev,
+// smoke and throwaway stacks sharing one Docker host. Neither the password
+// nor the encryption key goes in (throwaway stacks may copy the dev key).
+func stackID(databaseURL string) (string, error) {
+	c, err := pgconn.ParseConfig(databaseURL)
+	if err != nil {
+		return "", errors.New("cannot parse DATABASE_URL") // the URL holds the password: never echo it
+	}
+	sum := sha256.Sum256([]byte(c.Host + ":" + strconv.Itoa(int(c.Port)) + "/" + c.Database))
+	return "st" + hex.EncodeToString(sum[:6]), nil
 }

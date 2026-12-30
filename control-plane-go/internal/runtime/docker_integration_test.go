@@ -3,12 +3,100 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
 	"testing"
 	"time"
 )
+
+// Plan 4 Task 9: a busybox "app" listening on 3000 is seen from a probe
+// container in its network namespace; its 127.0.0.1:9229 listener is listed
+// apart as loopback, Docker's embedded DNS (127.0.0.11) not at all. Probe tells a closed or
+// loopback-only port (ErrNoAnswer) from an open one. Skipped under -short and
+// without docker or busybox:1.36.
+func TestDockerIntegrationListeningPorts(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test: needs docker")
+	}
+	if _, err := exec.LookPath("docker"); err != nil {
+		t.Skip("docker not installed")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := exec.CommandContext(ctx, "docker", "image", "inspect", "busybox:1.36").Run(); err != nil {
+		t.Skip("busybox:1.36 not present locally (this test never pulls)")
+	}
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	name, network := "cp-it-listen-"+suffix, "cp-it-net-"+suffix
+	t.Cleanup(func() {
+		for _, args := range [][]string{{"rm", "-f", "-v", name}, {"network", "rm", network}} {
+			if out, err := exec.Command("docker", args...).CombinedOutput(); err != nil {
+				t.Logf("cleanup docker %v: %v: %s", args, err, out)
+			}
+		}
+	})
+	d := Docker{R: ExecRunner{}, Limits: Limits{Memory: "64m", CPUs: "0.5", Pids: 64}, ProbeImage: "busybox:1.36"}
+	if err := d.EnsureNetwork(ctx, network); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Run(ctx, RunSpec{
+		Image: "busybox:1.36", Name: name, Network: network, Labels: map[string]string{"cp.test": "integration"},
+		Cmd: []string{"sh", "-c", "nc -lk -p 3000 -e true & nc -lk -p 9229 -s 127.0.0.1 -e true & wait"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var l Listening
+	var err error
+	for range 20 {
+		if l, err = d.ListeningPorts(ctx, name); err == nil && len(l.Ports) > 0 && len(l.Loopback) > 0 {
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	// The DNS listener (127.0.0.11) is in neither list; 9229 only as loopback.
+	if err != nil || fmt.Sprint(l.Ports) != "[3000]" || fmt.Sprint(l.Loopback) != "[127.0.0.1:9229]" {
+		t.Fatalf("listening=%+v err=%v", l, err)
+	}
+	if err := d.Probe(ctx, network, name, 3000); err != nil {
+		t.Fatalf("probe 3000: %v", err)
+	}
+	for _, p := range []int{8080, 9229} { // closed; loopback only
+		if err := d.Probe(ctx, network, name, p); !errors.Is(err, ErrNoAnswer) {
+			t.Fatalf("probe %d: want ErrNoAnswer, got %v", p, err)
+		}
+	}
+	if _, err := d.ListeningPorts(ctx, "cp-it-missing-"+suffix); err == nil {
+		t.Fatal("a missing container must be an error")
+	}
+
+	// R2-2: a crash-looping container (the --restart policy runArgs sets) shows
+	// a growing RestartCount or Restarting; a missing one does not exist.
+	crash := "cp-it-crash-" + suffix
+	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", "-v", crash).Run() })
+	if _, err := d.Run(ctx, RunSpec{
+		Image: "busybox:1.36", Name: crash, Network: network, Labels: map[string]string{"cp.test": "integration"},
+		Cmd: []string{"sh", "-c", "sleep 1; exit 1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var st ContainerState
+	for range 30 {
+		if st, err = d.State(ctx, crash); err == nil && (st.RestartCount >= 2 || st.Restarting) {
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if err != nil || !st.Exists || (st.RestartCount < 2 && !st.Restarting) {
+		t.Fatalf("crash loop state %+v err %v", st, err)
+	}
+	if st, err := d.State(ctx, "cp-it-missing-"+suffix); err != nil || st.Exists {
+		t.Fatalf("missing: %+v %v", st, err)
+	}
+}
 
 // STAFF-4 (T16): a real-Docker check of the managed volume layout. mongo:7
 // declares VOLUME /data/db and /data/configdb; the deploy must mount our named

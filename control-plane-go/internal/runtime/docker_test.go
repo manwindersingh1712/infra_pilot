@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"infrapilot/internal/testutil"
 )
@@ -226,6 +227,88 @@ func TestVolumesProbeAndInspect(t *testing.T) {
 	}
 }
 
+// Plan 4 Task 9: the port reader joins the container's network namespace
+// from a hardened probe container and runs a fixed command; nothing runs
+// inside the tenant container.
+func TestListeningPortsArgvAndParse(t *testing.T) {
+	var deadline bool
+	r := &testutil.FakeRunner{Handle: func(testutil.Call) (string, error) {
+		return procNetTCP + procNetTCP6, nil
+	}}
+	d := newDocker(r)
+	l, err := d.ListeningPorts(context.Background(), "cp-d1")
+	if err != nil || !slices.Equal(l.Ports, []int{3000, 8080}) || len(l.Loopback) != 0 {
+		t.Fatalf("listening=%+v err=%v", l, err)
+	}
+	want := "docker run --rm --network container:cp-d1 --memory 512m --cpus 0.5 --pids-limit 256 --cap-drop ALL " +
+		"--security-opt no-new-privileges --read-only --user 65534:65534 busybox:1.36 sh -c " + readProcNetTCP
+	if got := r.Commands(); len(got) != 1 || got[0] != want {
+		t.Fatalf("got %v\nwant %s", got, want)
+	}
+
+	// The call is bounded by its own timeout.
+	timed := deadlineRunner{seen: &deadline}
+	if l, err := newDocker(timed).ListeningPorts(context.Background(), "cp-d1"); err != nil || len(l.Ports) != 0 || len(l.Loopback) != 0 {
+		t.Fatalf("empty output: %+v err=%v", l, err)
+	}
+	if !deadline {
+		t.Fatal("ListeningPorts must run under a deadline")
+	}
+	// Probe too has its own short deadline (Task 9 fix round, STAFF-2/SEC-2).
+	deadline = false
+	if err := newDocker(deadlineRunner{seen: &deadline, max: probeTimeout}).Probe(context.Background(), "cp-proj-p1", "cp-d1", 3000); err != nil || !deadline {
+		t.Fatalf("Probe must run under a deadline of at most %s (err %v)", probeTimeout, err)
+	}
+
+	failing := &testutil.FakeRunner{Handle: func(testutil.Call) (string, error) { return "", errors.New("no such container") }}
+	if _, err := newDocker(failing).ListeningPorts(context.Background(), "cp-d1"); err == nil {
+		t.Fatal("a docker failure must be returned")
+	}
+}
+
+// deadlineRunner records whether the call's context has a deadline of at most
+// max (default listeningPortsTimeout); it prints nothing.
+type deadlineRunner struct {
+	seen *bool
+	max  time.Duration
+}
+
+func (r deadlineRunner) Run(ctx context.Context, _, _ string, _ ...string) (string, error) {
+	dl, ok := ctx.Deadline()
+	limit := r.max
+	if limit == 0 {
+		limit = listeningPortsTimeout
+	}
+	*r.seen = ok && time.Until(dl) <= limit
+	return "", nil
+}
+
+// Task 5 OBS-2: nc exiting 1 means nothing answered; a docker failure is not that.
+func TestProbeNoAnswer(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		err      error
+		noAnswer bool
+	}{
+		{"nc exit 1", NewExitError(1, "", "docker run: exit status 1: "), true},
+		{"docker exit 125", NewExitError(125, "Unable to find image", "docker run: exit status 125"), false},
+		{"other error", errors.New("daemon down"), false},
+		{"ok", nil, false},
+	} {
+		r := &testutil.FakeRunner{Handle: func(testutil.Call) (string, error) { return "", c.err }}
+		err := newDocker(r).Probe(context.Background(), "cp-proj-p1", "cp-d1", 3000)
+		if got := errors.Is(err, ErrNoAnswer); got != c.noAnswer {
+			t.Errorf("%s: ErrNoAnswer=%v, want %v (err %v)", c.name, got, c.noAnswer, err)
+		}
+		if c.noAnswer && !strings.Contains(err.Error(), "port 3000") {
+			t.Errorf("%s: %v does not name the port", c.name, err)
+		}
+		if (err == nil) != (c.err == nil) {
+			t.Errorf("%s: err = %v", c.name, err)
+		}
+	}
+}
+
 func TestDetectContainerPortAndPull(t *testing.T) {
 	r := &testutil.FakeRunner{Handle: func(testutil.Call) (string, error) { return `{"8080/tcp":{}}`, nil }}
 	d := newDocker(r)
@@ -371,6 +454,8 @@ func TestRejectsUnsafeArgumentsBeforeDocker(t *testing.T) {
 		"copy colon":      func(d Docker) error { return d.CopyIntoVolume(ctx, "/tmp/x:/etc", "cp-vol-s1") },
 		"probe network":   func(d Docker) error { return d.Probe(ctx, "-n", "cp-d1", 3000) },
 		"probe host":      func(d Docker) error { return d.Probe(ctx, "cp-proj-p1", "--x", 3000) },
+		"listening ports": func(d Docker) error { _, err := d.ListeningPorts(ctx, "--privileged"); return err },
+		"listening empty": func(d Docker) error { _, err := d.ListeningPorts(ctx, ""); return err },
 		"is running":      func(d Docker) error { _, err := d.IsRunning(ctx, "-f"); return err },
 	}
 	for name, call := range cases {
@@ -604,5 +689,36 @@ func TestDottedEnvKeyIsWrittenToEnvFile(t *testing.T) {
 	}
 	if content != "my.key=v\n" || mode != 0o600 {
 		t.Fatalf("env file %q mode %v", content, mode)
+	}
+}
+
+// Plan 4 Task 9 fix round 2 (R2-2): State reads running, restarting and the
+// restart count; a missing container is not an error.
+func TestContainerState(t *testing.T) {
+	ctx := context.Background()
+	r := &testutil.FakeRunner{Handle: func(testutil.Call) (string, error) { return "true true 7\n", nil }}
+	st, err := newDocker(r).State(ctx, "cp-d1")
+	if err != nil || st != (ContainerState{Exists: true, Running: true, Restarting: true, RestartCount: 7}) {
+		t.Fatalf("state %+v err %v", st, err)
+	}
+	if got := r.Commands(); len(got) != 1 || got[0] != "docker inspect -f {{.State.Running}} {{.State.Restarting}} {{.RestartCount}} cp-d1" {
+		t.Fatalf("argv %v", got)
+	}
+	missing := &testutil.FakeRunner{Handle: func(testutil.Call) (string, error) { return "", errors.New("Error: No such object: cp-d1") }}
+	if st, err := newDocker(missing).State(ctx, "cp-d1"); err != nil || st.Exists {
+		t.Fatalf("missing: %+v %v", st, err)
+	}
+	for _, out := range []string{"", "true", "true false x", "true false -1"} {
+		bad := &testutil.FakeRunner{Handle: func(testutil.Call) (string, error) { return out, nil }}
+		if _, err := newDocker(bad).State(ctx, "cp-d1"); err == nil {
+			t.Errorf("%q: want an error", out)
+		}
+	}
+	failing := &testutil.FakeRunner{Handle: func(testutil.Call) (string, error) { return "", errors.New("daemon down") }}
+	if _, err := newDocker(failing).State(ctx, "cp-d1"); err == nil {
+		t.Fatal("daemon error must be returned")
+	}
+	if _, err := newDocker(&testutil.FakeRunner{}).State(ctx, "-f"); err == nil {
+		t.Fatal("unsafe name must be refused")
 	}
 }

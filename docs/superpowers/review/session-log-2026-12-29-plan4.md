@@ -50,3 +50,7 @@
   - App and image services get `PORT` (default 8080); legacy types are unchanged.
   - October setup docs written (`docs/superpowers/october/`, `29be5e7`) at the user's request; suggested piloting on Task 9 or later.
   - **Exact next step: Plan 4 Task 9** (listening-port discovery). Normal gate, plus Product.
+- 2026-12-30: Task 9 DONE (one commit; record `review/plan4/task-9.md`).
+  - The user objected to the commit count (134 in a day). New rule: one commit per task, reviewers never commit their own files, push only at the Part gate or when asked.
+  - With the user's approval, Plan 4 on GitHub `go-migration` was squashed to one commit per task (Tasks 0-8) and force-pushed. The tree was verified identical; the old history is in the local tag `backup/go-migration-pre-squash-20261230`, not pushed. SHAs quoted in older review records resolve only via that tag.
+  - **Exact next step: Plan 4 Task 10** (HTTP healthcheck, restart policy, pre-deploy command; carry-forwards: fixed-text `[error]` lines for non-retryable deploy failures and health failures, PreDeploy shares RunContainer's env/port helper). Normal gate, plus Product.

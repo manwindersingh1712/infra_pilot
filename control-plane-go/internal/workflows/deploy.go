@@ -211,15 +211,15 @@ func deploy(ctx workflow.Context, job store.Job) (stage, error) {
 	if err := workflow.ExecuteActivity(runCtx, a.RunContainer, RunInput{Job: job, Network: network, Volume: volume}).Get(ctx, &run); err != nil {
 		return st, err
 	}
-	wait := WaitInput{Network: network, Host: run.ContainerName, Port: run.ContainerPort}
-	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, healthOptions()), a.WaitHealthy, wait).Get(ctx, nil); err != nil {
+	port, err := waitHealthy(ctx, job, network, run)
+	if err != nil {
 		return st, err
 	}
 
 	var runtimeURL *string
 	if !managed {
 		var url string
-		route := RouteInput{ServiceID: job.ServiceID, ContainerName: run.ContainerName, Port: run.ContainerPort}
+		route := RouteInput{ServiceID: job.ServiceID, ContainerName: run.ContainerName, Port: port}
 		st.routeAttempted = true
 		if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, routeOptions()), a.SwitchRoute, route).Get(ctx, &url); err != nil {
 			return st, err
@@ -233,7 +233,7 @@ func deploy(ctx workflow.Context, job store.Job) (stage, error) {
 	}
 	deployed := DeployedInput{
 		DeploymentID: job.DeploymentID, ContainerID: run.ContainerID, HostPort: run.HostPort,
-		ContainerPort: run.ContainerPort, RuntimeURL: runtimeURL, VolumePath: volumePath,
+		ContainerPort: port, RuntimeURL: runtimeURL, VolumePath: volumePath,
 	}
 	st.committing = true
 	commit, _ := workflow.NewDisconnectedContext(ctx)
@@ -259,6 +259,44 @@ func deploy(ctx workflow.Context, job store.Job) (stage, error) {
 		return st, fmt.Errorf("post-deploy %s: %w", "logs", err)
 	}
 	return st, nil
+}
+
+// portDiscoveryVersion is the "port-discovery" change (Plan 4 Task 9):
+// WaitHealthy returns a WaitResult, and the port in it (the container port,
+// or the one the app was found listening on) is the one SwitchRoute and
+// MarkDeployed use. RevertRoute re-points nginx from the stored port, so the
+// stored port must be the one that answered.
+const portDiscoveryVersion workflow.Version = 1
+
+// waitHealthy runs WaitHealthy and returns the port to route to.
+func waitHealthy(ctx workflow.Context, job store.Job, network string, run RunResult) (int, error) {
+	var a *Activities
+	health := workflow.WithActivityOptions(ctx, healthOptions())
+	wait := WaitInput{Network: network, Host: run.ContainerName, Port: run.ContainerPort}
+	if workflow.GetVersion(ctx, "port-discovery", workflow.DefaultVersion, portDiscoveryVersion) == workflow.DefaultVersion {
+		// A history from before Task 9: no discovery, the result is unused.
+		return run.ContainerPort, workflow.ExecuteActivity(health, a.WaitHealthy, wait).Get(ctx, nil)
+	}
+	// Only app and image services without an explicit target port: the owner
+	// who set a target port asked for that port, legacy types keep EXPOSE and
+	// managed databases have a fixed port.
+	wait.Discover = !store.IsManaged(job.ServiceType) && !store.IsLegacyBuildType(job.ServiceType) && job.Settings.TargetPort == nil
+	wait.DeploymentID, wait.ServiceID = job.DeploymentID, job.ServiceID
+	var res WaitResult
+	if err := workflow.ExecuteActivity(health, a.WaitHealthy, wait).Get(ctx, &res); err != nil {
+		return 0, err
+	}
+	if res.Port < 1 || res.Port > 65535 {
+		// A result from a WaitHealthy that predates WaitResult (an activity
+		// that ran on an old worker during the upgrade) has no payload: the
+		// SDK's FromPayloads(nil) leaves res zero
+		// (TestDeployOldWorkerWaitHealthyFallsBack). A zero port also lands here.
+		return run.ContainerPort, nil
+	}
+	if !wait.Discover && res.Port != run.ContainerPort {
+		return 0, temporal.NewNonRetryableApplicationError("health check answered on an unexpected port", "BadWaitResult", nil)
+	}
+	return res.Port, nil
 }
 
 // buildInfoVersion is the "build-info" change (Plan 4 Task 5): BuildImage

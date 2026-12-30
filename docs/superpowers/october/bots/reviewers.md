@@ -7,7 +7,7 @@ Every reviewer works the same way:
 - Check out the task branch detached in its own worktree.
 - Review only the listed commit range.
 - Write `docs/superpowers/review/plan4/task-<n>-<role>.md` (for round 2: `task-<n>-round2-<role>.md`). Each finding gets a severity, `file:line`, a failure scenario and a fix.
-- Commit **only that file**, on the task branch.
+- **Do not commit** the file. The Orchestrator commits every review record in one docs commit when the gate passes.
 - `complete_task` with a verdict line, and `message_peer` the Engineer and the Orchestrator with the IDs of the high and medium findings.
 
 Reviewers do not change code. Delete any throwaway probe file as soon as you have run it.

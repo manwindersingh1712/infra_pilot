@@ -45,6 +45,15 @@ type fakeDocker struct {
 	specs     []runtime.RunSpec
 	volumes   map[string]bool
 	probeFail int // failing probes before success; -1 = always fail
+	// open, when set, decides Probe by port instead of probeFail (Task 9).
+	open      map[int]bool
+	openAfter map[int]int // port -> failing probes before it opens (with open)
+	listening []int       // ListeningPorts result (reachable ports)
+	loopback  []netip.AddrPort
+	listenErr error
+	stopped   bool                     // State reports exists, not running
+	states    []runtime.ContainerState // State results in turn (the last repeats); overrides stopped
+	stateN    int
 	port      int
 	exposed   []int // ExposedPorts result; nil means [port]
 	portErr   error
@@ -120,7 +129,27 @@ func (f *fakeDocker) CopyIntoVolume(_ context.Context, dir, volume string) error
 	f.rec("copy " + volume)
 	return nil
 }
-func (f *fakeDocker) Probe(_ context.Context, _, host string, _ int) error {
+func (f *fakeDocker) Probe(_ context.Context, _, host string, port int) error {
+	f.mu.Lock()
+	open := f.open
+	f.mu.Unlock()
+	if open != nil {
+		f.rec(fmt.Sprintf("probe %s:%d", host, port))
+		f.mu.Lock()
+		if n, ok := f.openAfter[port]; ok {
+			if n == 0 {
+				open[port] = true
+			} else {
+				f.openAfter[port] = n - 1
+			}
+		}
+		isOpen := open[port]
+		f.mu.Unlock()
+		if isOpen {
+			return nil
+		}
+		return fmt.Errorf("port %d: %w", port, runtime.ErrNoAnswer)
+	}
 	f.rec("probe " + host)
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -133,6 +162,28 @@ func (f *fakeDocker) Probe(_ context.Context, _, host string, _ int) error {
 	}
 	return nil
 }
+func (f *fakeDocker) ListeningPorts(_ context.Context, name string) (runtime.Listening, error) {
+	f.rec("listening " + name)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.listenErr != nil {
+		return runtime.Listening{}, f.listenErr
+	}
+	return runtime.Listening{Ports: slices.Clone(f.listening), Loopback: slices.Clone(f.loopback)}, nil
+}
+
+func (f *fakeDocker) State(_ context.Context, name string) (runtime.ContainerState, error) {
+	f.rec("state " + name)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.states) > 0 {
+		st := f.states[min(f.stateN, len(f.states)-1)]
+		f.stateN++
+		return st, nil
+	}
+	return runtime.ContainerState{Exists: true, Running: !f.stopped}, nil
+}
+
 func (f *fakeDocker) UsedPorts(context.Context) (map[int]bool, error) {
 	out := map[int]bool{}
 	for p := range f.used {
@@ -1367,17 +1418,301 @@ func TestAllocatePortWarnsWhenDockerScanFails(t *testing.T) {
 func TestWaitHealthy(t *testing.T) {
 	e := newEnv(t)
 	e.docker.probeFail = 2
-	if _, err := e.run(t, e.acts.WaitHealthy, WaitInput{Network: "n", Host: "cp-d1", Port: 3000}); err != nil {
+	val, err := e.run(t, e.acts.WaitHealthy, WaitInput{Network: "n", Host: "cp-d1", Port: 3000})
+	if err != nil {
 		t.Fatal(err)
+	}
+	var res WaitResult
+	mustT(t, val.Get(&res))
+	if res != (WaitResult{Port: 3000}) {
+		t.Fatalf("result = %+v", res)
 	}
 	if len(e.docker.calls) != 3 {
 		t.Fatalf("probes = %v", e.docker.calls)
 	}
 
+	// A probe failure that is not "nothing answered" keeps its cause.
 	e.docker.probeFail = -1
-	_, err := e.run(t, e.acts.WaitHealthy, WaitInput{Network: "n", Host: "cp-d1", Port: 3000})
-	if err == nil || !strings.Contains(err.Error(), "not reachable") {
+	_, err = e.run(t, e.acts.WaitHealthy, WaitInput{Network: "n", Host: "cp-d1", Port: 3000})
+	if err == nil || !strings.Contains(err.Error(), "the probe of port 3000 did not succeed") || !strings.Contains(err.Error(), "connection refused") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// stoppedErr is WaitHealthy's early stop (Task 9 fix rounds 1 and 2).
+const stoppedErr = "health check failed: the app's container stopped or keeps restarting before anything answered on port 8080. " +
+	"The app may have crashed or exited; check the deploy logs."
+
+// Plan 4 Task 9: listening-port discovery in WaitHealthy (fake runtime), with
+// the fix round 1 rules (STAFF-1, STAFF-3, STAFF-4, PROD-2, PROD-3).
+func TestWaitHealthyDiscovery(t *testing.T) {
+	lb := func(s ...string) []netip.AddrPort {
+		out := make([]netip.AddrPort, len(s))
+		for i, v := range s {
+			out[i] = netip.MustParseAddrPort(v)
+		}
+		return out
+	}
+	const head = "health check failed: nothing answered on port 8080 within 50ms"
+	for _, c := range []struct {
+		name      string
+		discover  bool
+		open      []int
+		openAfter map[int]int
+		listening []int
+		loopback  []netip.AddrPort
+		listenErr error
+		stopped   bool
+		wantPort  int    // 0: an error is expected
+		wantErr   string // exact error
+		listCalls bool   // ListeningPorts runs at all
+	}{
+		{name: "expected answers", discover: true, open: []int{8080}, listening: []int{3000}, wantPort: 8080},
+		{name: "one other port answers", discover: true, open: []int{3000}, listening: []int{3000}, wantPort: 3000, listCalls: true},
+		// STAFF-1: PORT is listed, so it is bound and about to answer: never discover.
+		{name: "expected listed and closed, one other open", discover: true, open: []int{3000}, listening: []int{3000, 8080}, listCalls: true,
+			wantErr: head + "; listening ports: 3000, 8080 (set Target port in Settings to choose one)"},
+		{name: "expected listed, opens on a later probe", discover: true, open: []int{3000}, openAfter: map[int]int{8080: 4},
+			listening: []int{3000, 8080}, wantPort: 8080, listCalls: true},
+		{name: "two other ports", discover: true, open: []int{3000, 4000}, listening: []int{3000, 4000}, listCalls: true,
+			wantErr: head + "; listening ports: 3000, 4000 (set Target port in Settings to choose one)"},
+		{name: "nothing listening", discover: true, listening: []int{}, listCalls: true,
+			wantErr: head + "; nothing is listening. The app may have exited or still be starting; check the deploy logs. " +
+				"It must listen on 0.0.0.0, port 8080 from the PORT variable."},
+		// PROD-2: loopback sockets explain the failure and are never routed to.
+		{name: "loopback only", discover: true, open: []int{8000}, listening: []int{}, loopback: lb("127.0.0.1:8000", "[::1]:8000"), listCalls: true,
+			wantErr: head + "; the app listens only on 127.0.0.1:8000, [::1]:8000, which cannot be reached from outside the container. " +
+				"Listen on 0.0.0.0, port 8080 from the PORT variable."},
+		{name: "many loopback sockets", discover: true, listening: []int{},
+			loopback: lb("127.0.0.1:1", "127.0.0.1:2", "127.0.0.1:3", "127.0.0.1:4", "127.0.0.1:5"), listCalls: true,
+			wantErr: head + "; the app listens only on 127.0.0.1:1, 127.0.0.1:2, 127.0.0.1:3 and 2 more, which cannot be reached from outside the container. " +
+				"Listen on 0.0.0.0, port 8080 from the PORT variable."},
+		{name: "reachable and loopback", discover: true, listening: []int{3000}, loopback: lb("127.0.0.1:9229"), listCalls: true,
+			wantErr: head + "; listening ports: 3000; port 3000 is open but did not answer"},
+		// R2-1: PORT bound on localhost plus one public side listener: no reroute,
+		// and the error names the loopback address of PORT.
+		{name: "PORT on loopback, one public port", discover: true, open: []int{9100}, listening: []int{9100},
+			loopback: lb("127.0.0.1:8080", "127.0.0.1:9229"), listCalls: true,
+			wantErr: head + "; the app listens on 127.0.0.1:8080, which cannot be reached from outside the container. " +
+				"Listen on 0.0.0.0, port 8080 from the PORT variable."},
+		{name: "other port listed but silent", discover: true, listening: []int{3000}, listCalls: true,
+			wantErr: head + "; listening ports: 3000; port 3000 is open but did not answer"},
+		{name: "listing fails, container running", discover: true, open: []int{3000}, listenErr: errors.New("docker down"), listCalls: true,
+			wantErr: head + "; could not read the app's ports (the container may have stopped; check the deploy logs)"},
+		// STAFF-3: a stopped container ends the wait early with its own sentence.
+		{name: "listing fails, container stopped", discover: true, listenErr: errors.New("cannot join network namespace"), stopped: true, listCalls: true,
+			wantErr: stoppedErr},
+		{name: "no discovery (target port, legacy, managed)", open: []int{3000}, listening: []int{3000}, wantErr: head},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.acts.Cfg.DiscoverAfter = time.Millisecond
+			e.docker.open = map[int]bool{}
+			for _, p := range c.open {
+				e.docker.open[p] = true
+			}
+			e.docker.openAfter = c.openAfter
+			e.docker.listening, e.docker.loopback, e.docker.listenErr, e.docker.stopped = c.listening, c.loopback, c.listenErr, c.stopped
+			job := e.job(t, store.TypeApp)
+			in := WaitInput{Network: "n", Host: "cp-d1", Port: 8080, Discover: c.discover, DeploymentID: job.DeploymentID, ServiceID: job.ServiceID}
+			val, err := e.run(t, e.acts.WaitHealthy, in)
+
+			lists := 0
+			for _, s := range e.docker.calls {
+				if strings.HasPrefix(s, "listening ") {
+					lists++
+				}
+			}
+			if (lists > 0) != c.listCalls {
+				t.Errorf("ListeningPorts calls = %d, want any: %v (%v)", lists, c.listCalls, e.docker.calls)
+			}
+			for _, s := range e.docker.calls { // loopback sockets are never probed as candidates
+				if s == "probe cp-d1:8000" && len(c.loopback) > 0 {
+					t.Errorf("a loopback port was probed: %v", e.docker.calls)
+				}
+			}
+			d, gerr := e.st.GetDeployment(context.Background(), job.DeploymentID)
+			mustT(t, gerr)
+			if c.wantPort == 0 {
+				if err == nil || !strings.HasSuffix(err.Error(), c.wantErr) {
+					t.Fatalf("err = %v\nwant %q", err, c.wantErr)
+				}
+				if len(d.Warnings) != 0 {
+					t.Fatalf("warnings on failure: %v", d.Warnings)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var res WaitResult
+			mustT(t, val.Get(&res))
+			if res.Port != c.wantPort {
+				t.Fatalf("port = %d, want %d", res.Port, c.wantPort)
+			}
+			if c.wantPort == in.Port {
+				if res.Warning != "" || len(d.Warnings) != 0 {
+					t.Fatalf("no warning expected: %+v %v", res, d.Warnings)
+				}
+				return
+			}
+			// STAFF-4: the same single candidate in two consecutive listings.
+			if lists < 2 {
+				t.Fatalf("routed after %d listing(s)", lists)
+			}
+			want := fmt.Sprintf("App listens on port %d, not on PORT=8080; traffic was routed to %d. Set Target port to %d in Settings to make this permanent.",
+				c.wantPort, c.wantPort, c.wantPort)
+			if res.Warning != want || !slices.Equal(d.Warnings, []string{want}) {
+				t.Fatalf("warning %q, stored %v, want %q", res.Warning, d.Warnings, want)
+			}
+		})
+	}
+}
+
+// STAFF-4: a candidate seen in one listing only is not routed to; the
+// listing in between showed nothing (or PORT), so the count starts again.
+func TestWaitHealthyDiscoveryNeedsTwoAgreeingListings(t *testing.T) {
+	e := newEnv(t)
+	e.acts.Cfg.DiscoverAfter = time.Millisecond
+	e.docker.open = map[int]bool{3000: true}
+	seq := &flipDocker{fakeDocker: e.docker, lists: [][]int{{3000}, {}, {3000}, {4000}, {3000}, {3000}}}
+	e.acts.Docker = seq
+	val, err := e.run(t, e.acts.WaitHealthy, WaitInput{Network: "n", Host: "cp-d1", Port: 8080, Discover: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res WaitResult
+	mustT(t, val.Get(&res))
+	if res.Port != 3000 || seq.n != 6 {
+		t.Fatalf("port %d after %d listings, want 3000 after 6", res.Port, seq.n)
+	}
+}
+
+// R2-3 (and R2-2): the early stop needs the container down in two
+// consecutive rounds; an up round in between resets the count. Down includes
+// a growing restart count while Docker still says Running (crash loop).
+func TestWaitHealthyStopsOnlyAfterTwoDownRounds(t *testing.T) {
+	up := runtime.ContainerState{Exists: true, Running: true}
+	down := runtime.ContainerState{Exists: true}
+	for _, c := range []struct {
+		name      string
+		states    []runtime.ContainerState
+		wantStop  bool
+		stateRuns int // State calls when it stops
+	}{
+		{"down, down", []runtime.ContainerState{down, down}, true, 2},
+		{"up, down, down", []runtime.ContainerState{up, down, down}, true, 3},
+		{"gone", []runtime.ContainerState{{}, {}}, true, 2},
+		{"restarting", []runtime.ContainerState{{Exists: true, Running: true, Restarting: true}, {Exists: true, Running: true, Restarting: true}}, true, 2},
+		{"crash loop: restart count grows while running", []runtime.ContainerState{
+			{Exists: true, Running: true, RestartCount: 1}, {Exists: true, Running: true, RestartCount: 2}}, true, 2},
+		{"alternating never stops", []runtime.ContainerState{down, up, down, up, down, up, down, up, down, up, down, up, down, up, down, up, down, up, down, up, down, up}, false, 0},
+		{"one restart, then stable", []runtime.ContainerState{{Exists: true, Running: true, RestartCount: 1}, {Exists: true, Running: true, RestartCount: 1}}, false, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.acts.Cfg.DiscoverAfter = time.Millisecond
+			e.acts.Cfg.HealthInterval = 2 * time.Millisecond
+			e.docker.open = map[int]bool{}
+			e.docker.listenErr = errors.New("cannot join network namespace")
+			e.docker.states = c.states
+			_, err := e.run(t, e.acts.WaitHealthy, WaitInput{Network: "n", Host: "cp-d1", Port: 8080, Discover: true})
+			runs := strings.Count(strings.Join(e.docker.calls, "\n"), "state ")
+			if c.wantStop {
+				if err == nil || !strings.HasSuffix(err.Error(), stoppedErr) || runs != c.stateRuns {
+					t.Fatalf("err %v after %d State calls, want the stop after %d", err, runs, c.stateRuns)
+				}
+				return
+			}
+			if err == nil || strings.Contains(err.Error(), "keeps restarting") || runs < 3 {
+				t.Fatalf("err %v after %d State calls, want the timeout", err, runs)
+			}
+		})
+	}
+}
+
+// R2-4: "open but did not answer" only for a port that was probed; a port
+// seen in the last listing only was never probed.
+func TestWaitHealthyErrorNamesOnlyProbedPortsAsSilent(t *testing.T) {
+	e := newEnv(t)
+	// The state after a last listing that first showed 4000 (never probed).
+	w := waitState{in: WaitInput{Network: "n", Host: "cp-d1", Port: 8080, Discover: true},
+		last: runtime.Listening{Ports: []int{4000}}, listed: true, candidate: 4000}
+	e.acts.Cfg.HealthTimeout = 50 * time.Millisecond
+	noAnswer := fmt.Errorf("port 8080: %w", runtime.ErrNoAnswer)
+	if got := e.acts.healthError(w.in, noAnswer, w).Error(); !strings.HasSuffix(got, "; listening ports: 4000") {
+		t.Fatalf("unprobed: %s", got)
+	}
+	w.probed = map[int]bool{4000: true}
+	if got := e.acts.healthError(w.in, noAnswer, w).Error(); !strings.HasSuffix(got, "; listening ports: 4000; port 4000 is open but did not answer") {
+		t.Fatalf("probed: %s", got)
+	}
+}
+
+// flipDocker returns lists[i] on the i-th ListeningPorts call (then the last).
+type flipDocker struct {
+	*fakeDocker
+	lists [][]int
+	n     int
+}
+
+func (f *flipDocker) ListeningPorts(context.Context, string) (runtime.Listening, error) {
+	l := f.lists[min(f.n, len(f.lists)-1)]
+	f.n++
+	return runtime.Listening{Ports: l}, nil
+}
+
+// Discovery starts only after DiscoverAfter of failures (capped at half of
+// HEALTH_TIMEOUT); a ListeningPorts error is logged with IDs and never fails
+// the wait early.
+func TestWaitHealthyDiscoveryTiming(t *testing.T) {
+	e := newEnv(t)
+	e.acts.Cfg.HealthTimeout = time.Hour
+	e.acts.Cfg.DiscoverAfter = 40 * time.Millisecond
+	e.acts.Cfg.HealthInterval = 5 * time.Millisecond
+	e.docker.open = map[int]bool{3000: true}
+	e.docker.listening = []int{3000}
+	start := time.Now()
+	val, err := e.run(t, e.acts.WaitHealthy, WaitInput{Network: "n", Host: "cp-d1", Port: 8080, Discover: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res WaitResult
+	mustT(t, val.Get(&res))
+	if res.Port != 3000 || time.Since(start) < 40*time.Millisecond {
+		t.Fatalf("port %d after %s", res.Port, time.Since(start))
+	}
+	if first := slices.IndexFunc(e.docker.calls, func(s string) bool { return strings.HasPrefix(s, "listening ") }); first < 2 {
+		t.Fatalf("ListeningPorts ran before DiscoverAfter: %v", e.docker.calls)
+	}
+
+	// Half of a 50 ms timeout is under the 10 s default: discovery still runs.
+	e = newEnv(t)
+	e.docker.open = map[int]bool{3000: true}
+	e.docker.listening = []int{3000}
+	val, err = e.run(t, e.acts.WaitHealthy, WaitInput{Network: "n", Host: "cp-d1", Port: 8080, Discover: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustT(t, val.Get(&res))
+	if res.Port != 3000 {
+		t.Fatalf("short timeout: port %d", res.Port)
+	}
+
+	e = newEnv(t)
+	e.acts.Cfg.DiscoverAfter = time.Millisecond
+	e.docker.open = map[int]bool{}
+	e.docker.listenErr = errors.New("docker down")
+	_, err = e.run(t, e.acts.WaitHealthy, WaitInput{Network: "n", Host: "cp-d1", Port: 8080, Discover: true, DeploymentID: "dep1", ServiceID: "svc1"})
+	if err == nil {
+		t.Fatal("want the timeout error")
+	}
+	if log := e.logBuf.String(); !strings.Contains(log, "level=WARN") || !strings.Contains(log, "deploymentId=dep1") || !strings.Contains(log, "serviceId=svc1") {
+		t.Fatalf("log: %s", log)
+	}
+	// STAFF-3: one WARN per WaitHealthy, however many rounds fail.
+	if n := strings.Count(e.logBuf.String(), "level=WARN"); n != 1 || strings.Count(strings.Join(e.docker.calls, "\n"), "listening ") < 3 {
+		t.Fatalf("%d WARN lines over %v", n, e.docker.calls)
 	}
 }
 

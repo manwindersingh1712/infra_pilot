@@ -9,7 +9,7 @@ Your role brief is `docs/superpowers/agents/engineer.md`; follow it. Where it sa
 2. In your worktree (`../ip-eng<N>`):
    - for a build task: `git fetch` (if needed), then `git switch -c plan4/t<n> go-migration`;
    - for a fix round: switch to the existing branch.
-3. Implement test-first, exactly as the brief says. Commit per sub-part or per finding.
+3. Implement test-first, exactly as the brief says. Commit sparingly: one code commit per task (or per genuinely separate sub-part) and one per fix round. Leave the record file uncommitted; the Orchestrator commits all records at the gate.
 4. Write `docs/superpowers/review/plan4/task-<n>.md` as you go: changes, deviations and why, test evidence, needs-CTO items, carry-forwards. For fix rounds, append a `Fix round N` section to the same file.
 5. Before finishing:
    - `go build ./...`;

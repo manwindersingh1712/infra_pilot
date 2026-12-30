@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -419,6 +420,14 @@ func (d Docker) CopyIntoVolume(ctx context.Context, hostDir, volume string) erro
 	return err
 }
 
+// ErrNoAnswer is Probe's error when the probe ran and nothing accepted the
+// connection (nc exited 1). Other errors mean the probe itself failed.
+var ErrNoAnswer = errors.New("nothing answered")
+
+// probeTimeout bounds one Probe (a busybox start plus nc's 2 s), so a slow
+// daemon cannot stretch a WaitHealthy round past its heartbeat timeout.
+const probeTimeout = 10 * time.Second
+
 // Probe checks that host:port accepts TCP connections from inside network.
 func (d Docker) Probe(ctx context.Context, network, host string, port int) error {
 	if err := checkName("network", network); err != nil {
@@ -427,10 +436,48 @@ func (d Docker) Probe(ctx context.Context, network, host string, port int) error
 	if err := checkName("host", host); err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
 	args := append([]string{"run", "--rm", "--network", network}, d.limitArgs()...)
 	args = append(args, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", d.ProbeImage, "nc", "-z", "-w", "2", host, strconv.Itoa(port))
 	_, err := d.R.Run(ctx, "", "docker", args...)
+	// docker run exits with the command's code; its own failures are 125-127.
+	var xe *ExitError
+	if errors.As(err, &xe) && xe.Code == 1 && ctx.Err() == nil {
+		return fmt.Errorf("port %d: %w", port, ErrNoAnswer)
+	}
 	return err
+}
+
+// listeningPortsTimeout bounds one ListeningPorts call (a busybox start and
+// two small reads).
+const listeningPortsTimeout = 15 * time.Second
+
+// readProcNetTCP is the probe container's command. It is a constant: nothing
+// from the tenant reaches it. tcp6 is missing on hosts without IPv6.
+const readProcNetTCP = "cat /proc/net/tcp; cat /proc/net/tcp6 2>/dev/null; true"
+
+// ListeningPorts returns what the container listens on: the reachable TCP
+// ports and, apart, its loopback-only sockets (ParseListening). It never runs
+// anything inside the tenant
+// container: a probe container from ProbeImage joins the container's network
+// namespace and reads /proc/net/tcp{,6}, which show that namespace's sockets.
+// The probe runs as nobody, read-only, with no capabilities, the usual limits
+// and a timeout; its output is bounded by the runner and parsed as data.
+func (d Docker) ListeningPorts(ctx context.Context, containerName string) (Listening, error) {
+	if err := checkName("container", containerName); err != nil {
+		return Listening{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, listeningPortsTimeout)
+	defer cancel()
+	args := append([]string{"run", "--rm", "--network", "container:" + containerName}, d.limitArgs()...)
+	args = append(args, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only", "--user", "65534:65534",
+		d.ProbeImage, "sh", "-c", readProcNetTCP)
+	out, err := d.R.Run(ctx, "", "docker", args...)
+	if err != nil {
+		return Listening{}, err
+	}
+	return ParseListening(out), nil
 }
 
 // IsRunning reports whether the container exists and is running.
@@ -446,6 +493,45 @@ func (d Docker) IsRunning(ctx context.Context, id string) (bool, error) {
 		return false, err
 	}
 	return strings.TrimSpace(out) == "true", nil
+}
+
+// ContainerState is the part of a container's state WaitHealthy watches.
+type ContainerState struct {
+	Exists       bool
+	Running      bool
+	Restarting   bool // in the restart policy's back-off (Running may still read true)
+	RestartCount int
+}
+
+// stateTimeout bounds one State call (a docker inspect).
+const stateTimeout = 10 * time.Second
+
+// State inspects the container. A missing container is State{} (Exists
+// false) with no error. Plan 4 Task 9 fix round 2 (R2-2): with a restart
+// policy Docker reports Running=true through a crash loop, so callers also
+// read Restarting and RestartCount.
+func (d Docker) State(ctx context.Context, name string) (ContainerState, error) {
+	if err := checkName("container", name); err != nil {
+		return ContainerState{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, stateTimeout)
+	defer cancel()
+	out, err := d.R.Run(ctx, "", "docker", "inspect", "-f", "{{.State.Running}} {{.State.Restarting}} {{.RestartCount}}", name)
+	if err != nil {
+		if errContains(err, "no such object") {
+			return ContainerState{}, nil
+		}
+		return ContainerState{}, err
+	}
+	f := strings.Fields(out)
+	if len(f) != 3 {
+		return ContainerState{}, fmt.Errorf("docker inspect: unexpected state %.80q", strings.TrimSpace(out))
+	}
+	n, err := strconv.Atoi(f[2])
+	if err != nil || n < 0 {
+		return ContainerState{}, fmt.Errorf("docker inspect: unexpected restart count %.20q", f[2])
+	}
+	return ContainerState{Exists: true, Running: f[0] == "true", Restarting: f[1] == "true", RestartCount: n}, nil
 }
 
 // errContains reports whether err's message contains substr, ignoring case.

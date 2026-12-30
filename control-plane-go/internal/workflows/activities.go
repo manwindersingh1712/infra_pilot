@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -41,6 +42,12 @@ type ContainerRuntime interface {
 	CreateVolume(ctx context.Context, name string) error
 	CopyIntoVolume(ctx context.Context, hostDir, volume string) error
 	Probe(ctx context.Context, network, host string, port int) error
+	// ListeningPorts lists what the container listens on: reachable ports and,
+	// apart, loopback-only sockets (Plan 4 Task 9).
+	ListeningPorts(ctx context.Context, containerName string) (runtime.Listening, error)
+	// State reports whether the container exists, runs, is restarting, and
+	// its restart count (Plan 4 Task 9).
+	State(ctx context.Context, name string) (runtime.ContainerState, error)
 	// RemoveVolume deletes a named volume; a missing volume is not an error.
 	RemoveVolume(ctx context.Context, name string) error
 	// RemoveServiceContainers removes every container labelled with the service id.
@@ -89,6 +96,9 @@ type ActivityConfig struct {
 	LegacyVolumeRoot     string
 	HealthTimeout        time.Duration
 	HealthInterval       time.Duration // default 2s
+	// DiscoverAfter is how long the expected port must fail before WaitHealthy
+	// looks for the port the app really listens on (default 10s; Task 9).
+	DiscoverAfter time.Duration
 }
 
 type Activities struct {
@@ -152,10 +162,29 @@ type RunResult struct {
 	ContainerPort int
 	HostPort      *int
 }
+
+// WaitInput: Discover, DeploymentID and ServiceID came with Plan 4 Task 9
+// ("port-discovery"); an older history's input has none of them, so it waits
+// on Port only, as before.
 type WaitInput struct {
 	Network string
 	Host    string
 	Port    int
+	// Discover allows listening-port discovery: app and image services
+	// without an explicit target port only.
+	Discover     bool   `json:",omitempty"`
+	DeploymentID string `json:",omitempty"` // records the discovery warning
+	ServiceID    string `json:",omitempty"` // log lines only
+}
+
+// WaitResult is WaitHealthy's result from the "port-discovery" version on:
+// the port that answered (Port, or the discovered one) and, when it is not
+// Port, the warning recorded on the deployment (ports and fixed words only).
+// Warning is informational: the activity already stored it, and the workflow
+// does not read it (it shows in history).
+type WaitResult struct {
+	Port    int
+	Warning string `json:",omitempty"`
 }
 type RouteInput struct {
 	ServiceID     string
@@ -827,29 +856,242 @@ func (a *Activities) warnExposedPort(ctx context.Context, job store.Job, image s
 	}
 }
 
-// WaitHealthy polls a TCP probe until the container accepts connections or
-// HealthTimeout passes.
-func (a *Activities) WaitHealthy(ctx context.Context, in WaitInput) error {
+// defaultDiscoverAfter is ActivityConfig.DiscoverAfter's default.
+const defaultDiscoverAfter = 10 * time.Second
+
+// WaitHealthy polls a TCP probe until the container accepts connections on
+// in.Port or HealthTimeout passes.
+//
+// With in.Discover (Plan 4 Task 9), once in.Port has failed for DiscoverAfter
+// (at most half of HealthTimeout), each round also lists what the container
+// listens on. A round whose listing shows in.Port, reachable or on loopback,
+// does not discover (the app bound PORT: it is about to answer, or it is
+// bound to localhost and the error says so). When two consecutive listings
+// show the same single reachable port other than in.Port and it answers the
+// probe, WaitHealthy returns that port and records a warning on the
+// deployment. Loopback-only sockets are never candidates.
+//
+// Each discovery round also reads the container's state. A container that is
+// gone, not running, restarting, or whose restart count grew since the last
+// round (Docker reports Running=true through a restart-policy crash loop) is
+// "down"; down in two consecutive rounds ends the wait at once.
+//
+// Heartbeat budget (HeartbeatTimeout 30 s): a heartbeat follows every docker
+// step; the longest is ListeningPorts (at most 15 s), Probe and State are at
+// most 10 s each, the interval 2 s.
+func (a *Activities) WaitHealthy(ctx context.Context, in WaitInput) (WaitResult, error) {
 	interval := a.Cfg.HealthInterval
 	if interval <= 0 {
 		interval = 2 * time.Second
 	}
-	deadline := time.Now().Add(a.Cfg.HealthTimeout)
+	discoverAfter := a.Cfg.DiscoverAfter
+	if discoverAfter <= 0 {
+		discoverAfter = defaultDiscoverAfter
+	}
+	// A short HEALTH_TIMEOUT_SECONDS (from 1 s) still leaves room to discover.
+	discoverAfter = min(discoverAfter, a.Cfg.HealthTimeout/2)
+	start := time.Now()
+	deadline := start.Add(a.Cfg.HealthTimeout)
+	w := waitState{in: in}
 	for {
 		activity.RecordHeartbeat(ctx, in.Host)
 		err := a.Docker.Probe(ctx, in.Network, in.Host, in.Port)
 		if err == nil {
-			return nil
+			return WaitResult{Port: in.Port}, nil
+		}
+		if in.Discover && time.Since(start) >= discoverAfter && ctx.Err() == nil {
+			activity.RecordHeartbeat(ctx, in.Host)
+			res, done, derr := a.discoverRound(ctx, &w)
+			if derr != nil {
+				return WaitResult{}, derr
+			}
+			if done {
+				return res, nil
+			}
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("%s:%d not reachable after %s: %w", in.Host, in.Port, a.Cfg.HealthTimeout, err)
+			if in.Discover && !w.listed && !w.listFailed && ctx.Err() == nil {
+				activity.RecordHeartbeat(ctx, in.Host)
+				w.list(ctx, a)
+			}
+			return WaitResult{}, a.healthError(in, err, w)
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return WaitResult{}, ctx.Err()
 		case <-time.After(interval):
 		}
 	}
+}
+
+// waitState is what WaitHealthy's discovery remembers between rounds.
+type waitState struct {
+	in         WaitInput
+	last       runtime.Listening // the last successful listing
+	listed     bool              // a listing has succeeded
+	listFailed bool              // the latest listing failed
+	warned     bool              // the listing failure was logged at WARN
+	candidate  int               // the single candidate of the previous round, 0 for none
+	probed     map[int]bool      // candidate ports that were probed
+	stopped    int               // consecutive rounds with the container down
+	restarts   int               // the highest restart count seen
+}
+
+// list runs ListeningPorts. A failure is logged with the IDs, at WARN the
+// first time only (a crashed container fails every round), and never fails
+// the deploy by itself.
+func (w *waitState) list(ctx context.Context, a *Activities) bool {
+	l, err := a.Docker.ListeningPorts(ctx, w.in.Host)
+	if err != nil {
+		w.listFailed = true
+		if ctx.Err() == nil {
+			lvl := slog.LevelDebug
+			if !w.warned {
+				lvl, w.warned = slog.LevelWarn, true
+			}
+			a.Log.Log(ctx, lvl, "listing the container's listening ports failed",
+				"deploymentId", w.in.DeploymentID, "serviceId", w.in.ServiceID, "error", err)
+		}
+		return false
+	}
+	w.last, w.listed, w.listFailed = l, true, false
+	return true
+}
+
+// discoverRound runs one discovery round. done means res is the answer; an
+// error means stop waiting (the container is gone).
+func (a *Activities) discoverRound(ctx context.Context, w *waitState) (res WaitResult, done bool, err error) {
+	in := w.in
+	ok := w.list(ctx, a)
+	activity.RecordHeartbeat(ctx, in.Host)
+	if a.containerDown(ctx, w) {
+		if w.stopped++; w.stopped >= 2 {
+			msg := fmt.Sprintf("health check failed: the app's container stopped or keeps restarting before anything answered on port %d. "+
+				"The app may have crashed or exited; check the deploy logs.", in.Port)
+			return WaitResult{}, false, errors.New(msg)
+		}
+	} else {
+		w.stopped = 0
+	}
+	activity.RecordHeartbeat(ctx, in.Host)
+	if !ok {
+		w.candidate = 0
+		return WaitResult{}, false, nil
+	}
+	ports := w.last.Ports
+	if w.portBound(in.Port) || len(ports) != 1 {
+		// PORT is bound (it will answer, or it is on localhost), or there is
+		// no single candidate.
+		w.candidate = 0
+		return WaitResult{}, false, nil
+	}
+	p := ports[0]
+	if w.candidate != p {
+		w.candidate = p // seen once; route only if the next listing agrees
+		return WaitResult{}, false, nil
+	}
+	if w.probed == nil {
+		w.probed = map[int]bool{}
+	}
+	w.probed[p] = true
+	if a.Docker.Probe(ctx, in.Network, in.Host, p) != nil {
+		return WaitResult{}, false, nil
+	}
+	msg := fmt.Sprintf("App listens on port %d, not on PORT=%d; traffic was routed to %d. Set Target port to %d in Settings to make this permanent.",
+		p, in.Port, p, p)
+	if in.DeploymentID != "" {
+		if err := a.Store.AddDeploymentWarning(ctx, in.DeploymentID, msg); err != nil {
+			a.Log.Warn("recording the port-discovery warning failed", "deploymentId", in.DeploymentID, "serviceId", in.ServiceID, "error", err)
+		}
+	}
+	a.Log.Info("routing to the discovered port", "deploymentId", in.DeploymentID, "serviceId", in.ServiceID, "expected", in.Port, "port", p)
+	return WaitResult{Port: p, Warning: msg}, true, nil
+}
+
+// containerDown reads the container's state: gone, not running, restarting,
+// or restarted since the last round (its restart count grew; the container
+// is new, so any restart counts) is down. A failed inspect is not down.
+func (a *Activities) containerDown(ctx context.Context, w *waitState) bool {
+	st, err := a.Docker.State(ctx, w.in.Host)
+	if err != nil {
+		return false
+	}
+	grew := st.RestartCount > w.restarts
+	w.restarts = max(w.restarts, st.RestartCount)
+	return !st.Exists || !st.Running || st.Restarting || grew
+}
+
+// portBound reports whether the last listing shows port, reachable or on a
+// loopback address.
+func (w *waitState) portBound(port int) bool {
+	return slices.Contains(w.last.Ports, port) ||
+		slices.ContainsFunc(w.last.Loopback, func(ap netip.AddrPort) bool { return int(ap.Port()) == port })
+}
+
+// maxLoopbackShown is how many loopback addresses the failure text names.
+const maxLoopbackShown = 3
+
+// healthError is the timeout error: it names the port and, for a probe that
+// ran and got no answer, says so instead of the bare docker exit status
+// (Task 5 OBS-2). With discovery it says what the container listens on
+// (Product's sentences, Task 9 review PROD-2/PROD-3). The text holds ports,
+// loopback addresses from /proc/net/tcp and fixed words only; another probe
+// failure (docker itself) keeps its cause for the operator (never for a
+// tenant-visible line, Task 10).
+func (a *Activities) healthError(in WaitInput, probeErr error, w waitState) error {
+	msg := fmt.Sprintf("health check failed: nothing answered on port %d within %s", in.Port, a.Cfg.HealthTimeout)
+	if !errors.Is(probeErr, runtime.ErrNoAnswer) {
+		msg = fmt.Sprintf("health check failed: the probe of port %d did not succeed within %s: %v", in.Port, a.Cfg.HealthTimeout, probeErr)
+	}
+	if !in.Discover {
+		return errors.New(msg)
+	}
+	l := w.last
+	onLoopback := slices.DeleteFunc(slices.Clone(l.Loopback), func(ap netip.AddrPort) bool { return int(ap.Port()) != in.Port })
+	switch {
+	case w.listFailed || !w.listed:
+		msg += "; could not read the app's ports (the container may have stopped; check the deploy logs)"
+	case len(onLoopback) > 0 && !slices.Contains(l.Ports, in.Port):
+		// R2-1: PORT itself is bound to localhost; say so before any other port.
+		msg += fmt.Sprintf("; the app listens on %s, which cannot be reached from outside the container. "+
+			"Listen on 0.0.0.0, port %d from the PORT variable.", loopbackList(onLoopback), in.Port)
+	case len(l.Ports) == 1 && (l.Ports[0] == in.Port || w.probed[l.Ports[0]]):
+		msg += fmt.Sprintf("; listening ports: %d; port %d is open but did not answer", l.Ports[0], l.Ports[0])
+	case len(l.Ports) == 1:
+		msg += fmt.Sprintf("; listening ports: %d", l.Ports[0])
+	case len(l.Ports) > 1:
+		msg += fmt.Sprintf("; listening ports: %s (set Target port in Settings to choose one)", joinInts(l.Ports))
+	case len(l.Loopback) > 0:
+		msg += fmt.Sprintf("; the app listens only on %s, which cannot be reached from outside the container. "+
+			"Listen on 0.0.0.0, port %d from the PORT variable.", loopbackList(l.Loopback), in.Port)
+	default:
+		msg += fmt.Sprintf("; nothing is listening. The app may have exited or still be starting; check the deploy logs. "+
+			"It must listen on 0.0.0.0, port %d from the PORT variable.", in.Port)
+	}
+	return errors.New(msg)
+}
+
+// joinInts writes ports as "3000, 4000".
+func joinInts(ports []int) string {
+	s := make([]string, len(ports))
+	for i, p := range ports {
+		s[i] = strconv.Itoa(p)
+	}
+	return strings.Join(s, ", ")
+}
+
+// loopbackList writes at most maxLoopbackShown addresses ("127.0.0.1:8000",
+// "[::1]:8000"), then "and N more".
+func loopbackList(l []netip.AddrPort) string {
+	s := make([]string, 0, maxLoopbackShown)
+	for _, ap := range l[:min(len(l), maxLoopbackShown)] {
+		s = append(s, ap.String())
+	}
+	out := strings.Join(s, ", ")
+	if n := len(l) - maxLoopbackShown; n > 0 {
+		out += fmt.Sprintf(" and %d more", n)
+	}
+	return out
 }
 
 // SwitchRoute points <serviceId>.<domain> at the new container and returns the URL.

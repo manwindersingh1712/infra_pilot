@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/mock"
+	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/workflow"
@@ -69,6 +70,12 @@ func managedJob() store.Job {
 // mockAll registers every activity, recording its name in tr. Individual tests
 // override single activities by registering their own mock first.
 func mockAll(env *testsuite.TestWorkflowEnvironment, tr *trace, job store.Job) {
+	mockActivities(env, tr, job, false)
+}
+
+// mockActivities is mockAll; skipWait leaves WaitHealthy unmocked, so a test
+// can register its own implementation under that name.
+func mockActivities(env *testsuite.TestWorkflowEnvironment, tr *trace, job store.Job, skipWait bool) {
 	var a *Activities
 	env.OnActivity(a.LoadJob, mock.Anything, mock.Anything).Return(job, nil).Maybe()
 	env.OnActivity(a.Claim, mock.Anything, mock.Anything).Return(func(_ context.Context, in ClaimInput) (bool, error) {
@@ -107,10 +114,12 @@ func mockAll(env *testsuite.TestWorkflowEnvironment, tr *trace, job store.Job) {
 		tr.rec("run", in)
 		return RunResult{ContainerID: "c1", ContainerName: "cp-" + in.Job.DeploymentID, ContainerPort: 3000}, nil
 	}).Maybe()
-	env.OnActivity(a.WaitHealthy, mock.Anything, mock.Anything).Return(func(_ context.Context, in WaitInput) error {
-		tr.rec("healthy", in)
-		return nil
-	}).Maybe()
+	if !skipWait {
+		env.OnActivity(a.WaitHealthy, mock.Anything, mock.Anything).Return(func(_ context.Context, in WaitInput) (WaitResult, error) {
+			tr.rec("healthy", in)
+			return WaitResult{Port: in.Port}, nil
+		}).Maybe()
+	}
 	env.OnActivity(a.SwitchRoute, mock.Anything, mock.Anything).Return(func(_ context.Context, in RouteInput) (string, error) {
 		tr.rec("route", in)
 		return "http://s1.localhost", nil
@@ -364,7 +373,7 @@ func TestDeployPostgresMySQLFailsImageMissingUntilManagedEntry(t *testing.T) {
 func TestHealthFailureRemovesContainer(t *testing.T) {
 	env, tr := newWorkflowEnv(), &trace{}
 	var a *Activities
-	env.OnActivity(a.WaitHealthy, mock.Anything, mock.Anything).Return(errors.New("not reachable")).Once()
+	env.OnActivity(a.WaitHealthy, mock.Anything, mock.Anything).Return(WaitResult{}, errors.New("not reachable")).Once()
 	mockAll(env, tr, appJob())
 	env.ExecuteWorkflow(DeployWorkflow, "d1")
 
@@ -467,7 +476,7 @@ func TestRunContainerFailureMarksFailed(t *testing.T) {
 func TestManagedHealthFailureAfterRunRemovesContainer(t *testing.T) {
 	env, tr := newWorkflowEnv(), &trace{}
 	var a *Activities
-	env.OnActivity(a.WaitHealthy, mock.Anything, mock.Anything).Return(errors.New("not reachable")).Once()
+	env.OnActivity(a.WaitHealthy, mock.Anything, mock.Anything).Return(WaitResult{}, errors.New("not reachable")).Once()
 	mockAll(env, tr, managedJob())
 	env.ExecuteWorkflow(DeployWorkflow, "d1")
 
@@ -798,12 +807,12 @@ func TestDeployLoadJobFailureEndsWithoutCleanup(t *testing.T) {
 func TestCancellationStillRunsCleanup(t *testing.T) {
 	env, tr := newWorkflowEnv(), &trace{}
 	var a *Activities
-	env.OnActivity(a.WaitHealthy, mock.Anything, mock.Anything).Return(func(ctx context.Context, _ WaitInput) error {
+	env.OnActivity(a.WaitHealthy, mock.Anything, mock.Anything).Return(func(ctx context.Context, in WaitInput) (WaitResult, error) {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return WaitResult{}, ctx.Err()
 		case <-time.After(5 * time.Second):
-			return nil
+			return WaitResult{Port: in.Port}, nil
 		}
 	}).Once()
 	mockAll(env, tr, appJob())
@@ -825,7 +834,7 @@ func TestNoRepoURLInActivityInputsOrErrors(t *testing.T) {
 	job := appJob()
 	job.RepoURL = strp("https://ghp_SECRET9@example.com/x.git")
 	var a *Activities
-	env.OnActivity(a.WaitHealthy, mock.Anything, mock.Anything).Return(errors.New("not reachable")).Once()
+	env.OnActivity(a.WaitHealthy, mock.Anything, mock.Anything).Return(WaitResult{}, errors.New("not reachable")).Once()
 	mockAll(env, tr, job)
 	env.ExecuteWorkflow(DeployWorkflow, "d1")
 
@@ -886,7 +895,7 @@ func TestCleanupWarningsCarryIdsAndError(t *testing.T) {
 		want  []string // message fragments, one warning each
 	}{
 		{"markfailed and remove fail", func(env *testsuite.TestWorkflowEnvironment, a *Activities) {
-			env.OnActivity(a.WaitHealthy, mock.Anything, mock.Anything).Return(nonRetryable("probe", "Health")).Once()
+			env.OnActivity(a.WaitHealthy, mock.Anything, mock.Anything).Return(WaitResult{}, nonRetryable("probe", "Health")).Once()
 			env.OnActivity(a.MarkFailed, mock.Anything, mock.Anything).Return(nonRetryable("boom-markfailed", "DB")).Once()
 			env.OnActivity(a.RemoveContainer, mock.Anything, mock.Anything).Return(nonRetryable("boom-remove", "Docker")).Once()
 		}, []string{"MarkFailed failed", "boom-markfailed", "RemoveContainer failed", "boom-remove"}},
@@ -986,5 +995,219 @@ func TestActivityOptions(t *testing.T) {
 	h := healthOptions()
 	if h.RetryPolicy.MaximumAttempts != 1 || h.StartToCloseTimeout != 11*time.Minute || h.HeartbeatTimeout != 30*time.Second {
 		t.Fatalf("health = %+v", h)
+	}
+}
+
+// Plan 4 Task 9: the port WaitHealthy found is the one SwitchRoute and
+// MarkDeployed get (RevertRoute later re-points nginx from the stored port).
+// Real RunContainer and WaitHealthy on a fake runtime: the app ignores
+// PORT=8080 and listens on 3000.
+func TestDeployRoutesToTheDiscoveredPort(t *testing.T) {
+	e := newEnv(t)
+	e.docker.portErr = errors.New("no exposed ports")
+	e.acts.Cfg.DiscoverAfter = time.Millisecond
+	e.docker.open = map[int]bool{3000: true}
+	e.docker.listening = []int{3000}
+	job := e.job(t, store.TypeApp)
+	job.RepoURL = nil
+
+	env, tr := newWorkflowEnv(), &trace{}
+	var a *Activities
+	env.OnActivity(a.RunContainer, mock.Anything, mock.Anything).Return(func(ctx context.Context, in RunInput) (RunResult, error) {
+		tr.rec("run", in)
+		return e.acts.RunContainer(ctx, in)
+	}).Once()
+	var wait WaitInput
+	env.OnActivity(a.WaitHealthy, mock.Anything, mock.Anything).Return(func(ctx context.Context, in WaitInput) (WaitResult, error) {
+		tr.rec("healthy", in)
+		wait = in
+		return e.acts.WaitHealthy(ctx, in)
+	}).Once()
+	var route RouteInput
+	env.OnActivity(a.SwitchRoute, mock.Anything, mock.Anything).Return(func(_ context.Context, in RouteInput) (string, error) {
+		tr.rec("route", in)
+		route = in
+		return "http://s1.localhost", nil
+	}).Once()
+	var deployed DeployedInput
+	env.OnActivity(a.MarkDeployed, mock.Anything, mock.Anything).Return(func(_ context.Context, in DeployedInput) error {
+		tr.rec("deployed", in)
+		deployed = in
+		return nil
+	}).Once()
+	mockAll(env, tr, job)
+	env.ExecuteWorkflow(DeployWorkflow, job.DeploymentID)
+
+	if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+		t.Fatalf("err = %v", env.GetWorkflowError())
+	}
+	if !wait.Discover || wait.Port != 8080 || wait.DeploymentID != job.DeploymentID || wait.ServiceID != job.ServiceID {
+		t.Fatalf("WaitHealthy input %+v", wait)
+	}
+	if route.Port != 3000 || deployed.ContainerPort != 3000 {
+		t.Fatalf("route port %d, stored port %d; want 3000", route.Port, deployed.ContainerPort)
+	}
+	d, err := e.st.GetDeployment(context.Background(), job.DeploymentID)
+	mustT(t, err)
+	if len(d.Warnings) != 1 || d.Warnings[0] != "App listens on port 3000, not on PORT=8080; traffic was routed to 3000. Set Target port to 3000 in Settings to make this permanent." {
+		t.Fatalf("warnings %v", d.Warnings)
+	}
+}
+
+// Discovery is asked for only for app and image services without a target
+// port; whatever port WaitHealthy returns reaches the route and the row.
+func TestDeployPortDiscoveryScope(t *testing.T) {
+	target := 5000
+	for _, c := range []struct {
+		name      string
+		typ       string
+		target    *int
+		result    WaitResult
+		discover  bool
+		wantPort  int
+		wantError string
+	}{
+		{"app", store.TypeApp, nil, WaitResult{Port: 3000, Warning: "w"}, true, 3000, ""},
+		{"image", store.TypeImage, nil, WaitResult{Port: 3000, Warning: "w"}, true, 3000, ""},
+		{"app answers on its port", store.TypeApp, nil, WaitResult{Port: 3080}, true, 3080, ""},
+		{"app with a target port", store.TypeApp, &target, WaitResult{Port: 3080}, false, 3080, ""},
+		{"legacy nodejs", store.TypeNodejs, nil, WaitResult{Port: 3080}, false, 3080, ""},
+		{"legacy docker", store.TypeDocker, nil, WaitResult{Port: 3080}, false, 3080, ""},
+		{"managed redis", store.TypeRedis, nil, WaitResult{Port: 3080}, false, 3080, ""},
+		// A zero result (the absent payload of a pre-Task 9 worker is
+		// TestDeployOldWorkerWaitHealthyFallsBack).
+		{"zero result", store.TypeApp, nil, WaitResult{}, true, 3080, ""},
+		{"other port without discovery", store.TypeApp, &target, WaitResult{Port: 3000}, false, 0, "unexpected port"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			env, tr := newWorkflowEnv(), &trace{}
+			var a *Activities
+			job := appJob()
+			job.ServiceType = c.typ
+			job.Settings.TargetPort = c.target
+			if c.typ == store.TypeImage {
+				job.Image = strp("nginx:alpine")
+			}
+			env.OnActivity(a.RunContainer, mock.Anything, mock.Anything).Return(func(_ context.Context, in RunInput) (RunResult, error) {
+				tr.rec("run", in)
+				return RunResult{ContainerID: "c1", ContainerName: "cp-d1", ContainerPort: 3080}, nil
+			}).Once()
+			var wait WaitInput
+			env.OnActivity(a.WaitHealthy, mock.Anything, mock.Anything).Return(func(_ context.Context, in WaitInput) (WaitResult, error) {
+				tr.rec("healthy", in)
+				wait = in
+				return c.result, nil
+			}).Once()
+			var route RouteInput
+			env.OnActivity(a.SwitchRoute, mock.Anything, mock.Anything).Return(func(_ context.Context, in RouteInput) (string, error) {
+				tr.rec("route", in)
+				route = in
+				return "http://s1.localhost", nil
+			}).Maybe()
+			var deployed DeployedInput
+			env.OnActivity(a.MarkDeployed, mock.Anything, mock.Anything).Return(func(_ context.Context, in DeployedInput) error {
+				tr.rec("deployed", in)
+				deployed = in
+				return nil
+			}).Maybe()
+			mockAll(env, tr, job)
+			env.ExecuteWorkflow(DeployWorkflow, "d1")
+
+			if wait.Discover != c.discover || wait.Port != 3080 || wait.DeploymentID != "d1" {
+				t.Fatalf("WaitHealthy input %+v", wait)
+			}
+			if c.wantError != "" {
+				if err := env.GetWorkflowError(); err == nil || !strings.Contains(err.Error(), c.wantError) || tr.has("route") || tr.has("deployed") {
+					t.Fatalf("err=%v steps=%v", err, tr.get())
+				}
+				return
+			}
+			if err := env.GetWorkflowError(); err != nil {
+				t.Fatal(err)
+			}
+			if deployed.ContainerPort != c.wantPort || (!store.IsManaged(c.typ) && route.Port != c.wantPort) {
+				t.Fatalf("route %d, stored %d, want %d", route.Port, deployed.ContainerPort, c.wantPort)
+			}
+		})
+	}
+}
+
+// Task 9 fix round STAFF-5: a v1 workflow whose WaitHealthy runs on a
+// pre-Task 9 worker gets no result payload (the old activity returns only
+// an error). The workflow routes and stores the container port.
+func TestDeployOldWorkerWaitHealthyFallsBack(t *testing.T) {
+	env, tr := newWorkflowEnv(), &trace{}
+	oldWait := func(_ context.Context, in WaitInput) error {
+		tr.rec("healthy", in)
+		return nil
+	}
+	env.RegisterActivityWithOptions(oldWait, activity.RegisterOptions{Name: "WaitHealthy", DisableAlreadyRegisteredCheck: true})
+	var route RouteInput
+	var a *Activities
+	env.OnActivity(a.SwitchRoute, mock.Anything, mock.Anything).Return(func(_ context.Context, in RouteInput) (string, error) {
+		tr.rec("route", in)
+		route = in
+		return "http://s1.localhost", nil
+	}).Once()
+	var deployed DeployedInput
+	env.OnActivity(a.MarkDeployed, mock.Anything, mock.Anything).Return(func(_ context.Context, in DeployedInput) error {
+		tr.rec("deployed", in)
+		deployed = in
+		return nil
+	}).Once()
+	job := appJob()
+	job.ServiceType = store.TypeApp
+	mockActivities(env, tr, job, true)
+	env.ExecuteWorkflow(DeployWorkflow, "d1")
+
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	if !tr.has("healthy") {
+		t.Fatalf("the error-only WaitHealthy did not run: %v", tr.get())
+	}
+	if route.Port != 3000 || deployed.ContainerPort != 3000 { // mockAll's RunResult port
+		t.Fatalf("route %d stored %d, want 3000", route.Port, deployed.ContainerPort)
+	}
+}
+
+// Task 9 fix round VER-1: a history from before "port-discovery" (version
+// forced to DefaultVersion) runs the old branch: no discovery fields, the
+// container port routed and stored, whatever the activity returns.
+func TestDeployPortDiscoveryOldBranch(t *testing.T) {
+	env, tr := newWorkflowEnv(), &trace{}
+	env.OnGetVersion("port-discovery", workflow.DefaultVersion, portDiscoveryVersion).Return(workflow.DefaultVersion)
+	var a *Activities
+	var wait WaitInput
+	env.OnActivity(a.WaitHealthy, mock.Anything, mock.Anything).Return(func(_ context.Context, in WaitInput) (WaitResult, error) {
+		tr.rec("healthy", in)
+		wait = in
+		return WaitResult{Port: 4000}, nil // ignored by the old branch
+	}).Once()
+	var route RouteInput
+	env.OnActivity(a.SwitchRoute, mock.Anything, mock.Anything).Return(func(_ context.Context, in RouteInput) (string, error) {
+		tr.rec("route", in)
+		route = in
+		return "http://s1.localhost", nil
+	}).Once()
+	var deployed DeployedInput
+	env.OnActivity(a.MarkDeployed, mock.Anything, mock.Anything).Return(func(_ context.Context, in DeployedInput) error {
+		tr.rec("deployed", in)
+		deployed = in
+		return nil
+	}).Once()
+	job := appJob()
+	job.ServiceType = store.TypeApp // would discover on the new branch
+	mockAll(env, tr, job)
+	env.ExecuteWorkflow(DeployWorkflow, "d1")
+
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	if wait != (WaitInput{Network: "cp-proj-p1", Host: "cp-d1", Port: 3000}) {
+		t.Fatalf("old-branch WaitHealthy input %+v", wait)
+	}
+	if route.Port != 3000 || deployed.ContainerPort != 3000 {
+		t.Fatalf("route %d stored %d, want RunResult.ContainerPort 3000", route.Port, deployed.ContainerPort)
 	}
 }

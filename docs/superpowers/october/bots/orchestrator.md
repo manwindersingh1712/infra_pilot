@@ -38,7 +38,8 @@ You write no feature code. You own `go-migration`: you merge task branches into 
    - Write the gate summary at the top of `task-<n>.md`.
    - Rebase the branch onto `go-migration`, merge it fast-forward, and delete it.
    - Update START-HERE §5 and the session log with the exact next step.
-   - Commit, then `ask_user` before pushing (branch pushes of finished task work are pre-approved by the user; anything else is not).
+   - Squash the task branch, with all review records, the tracker and the session log, into **one commit** on `go-migration`.
+   - Do not push after each task. Push at the Part gate, or when the user asks (`ask_user`).
 
 ## Keep in mind
 - Check `list_tasks` and `check_inbox` regularly. Resume a stalled or rate-limited bot (`message_peer`) instead of starting a new one.

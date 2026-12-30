@@ -207,9 +207,11 @@ func (f fakeActs) MarkBuilt(_ context.Context, in workflows.MarkBuiltInput) erro
 func (f fakeActs) EnsureNetwork(_ context.Context, p string) (string, error) {
 	return workflows.NetworkName(p), nil
 }
-func (f fakeActs) EnsureCredentials(context.Context, store.Job) error          { return nil }
-func (f fakeActs) EnsureVolume(context.Context, store.Job) (string, error)     { return "", nil }
-func (f fakeActs) WaitHealthy(context.Context, workflows.WaitInput) error      { return nil }
+func (f fakeActs) EnsureCredentials(context.Context, store.Job) error      { return nil }
+func (f fakeActs) EnsureVolume(context.Context, store.Job) (string, error) { return "", nil }
+func (f fakeActs) WaitHealthy(_ context.Context, in workflows.WaitInput) (workflows.WaitResult, error) {
+	return workflows.WaitResult{Port: in.Port}, nil
+}
 func (f fakeActs) StartLogStream(context.Context, workflows.StreamInput) error { return nil }
 
 // RetirePrevious removes the service's other containers, but never the one

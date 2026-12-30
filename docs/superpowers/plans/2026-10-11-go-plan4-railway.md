@@ -474,6 +474,7 @@ Must land before Task 7 makes clone errors user-visible (final gate 2026-12-23: 
 - [ ] **Step 1: Failing tests.** Parser golden cases: a real `/proc/net/tcp` sample with LISTEN on `0BB8` (3000) and ESTABLISHED sockets → `[3000]`; tcp6 `:::8080` → 8080; garbage lines are ignored. `WaitHealthy` with a fake runtime: expected closed, one other open → port and warning; two others → timeout error listing both; explicit target port → no `ListeningPorts` call. Integration (`-tags integration`, real Docker, background): run `busybox nc -lk -p 3000` as the "app" and `ListeningPorts` → `[3000]`.
 - [ ] **Step 2-4:** FAIL → implement → pass. **Step 5:** Real run: deploy the `ignores-port` fixture; it reaches `deployed`, the URL works, and the warning shows in the deployment.
 - [ ] **Step 6:** Commit `feat(go): route to the port the app really listens on`.
+- Task 9 as built (2026-12-30, `review/plan4/task-9.md`; commits `8585bfb`, `0102400`): loopback-bound sockets are skipped (Docker's embedded DNS listens on `127.0.0.11` in every container, so "exactly one other port" would never hold); `ListeningPorts` also runs `--read-only --user 65534:65534`; `DiscoverAfter` is capped at half of `HEALTH_TIMEOUT_SECONDS`; `Probe` returns `runtime.ErrNoAnswer` when nothing answered; the warning reads "App listens on port <p>, not on PORT=<e>; traffic was routed to <p>. Set Target port to <p> in Settings to make this permanent." (fix round 1, PROD-1); fix round 1 also: loopback sockets returned apart (`runtime.Listening`) for the failure text, no discovery in a round that lists PORT, the same single candidate in two consecutive listings, WARN once and an early stop when the container stopped, `Probe` 10 s timeout and extra heartbeats; the real check used `nginx:alpine` and the fastapi fixture with a PORT-ignoring `startCommand` (the `ignores-port` fixture has no public repo; the Part 1 gate deploys it).
 - Task 5 review carry-forwards (2026-12-30): `GetVersion("port-discovery")` gets its own history file (`testdata/deploy_history_port_discovery.json` via `recordedHistory`/`replayedHistories`, `scripts/e2e-temporal.sh --record`; never re-record an existing file; STAFF). Verifier OBS-2: the health-probe failure message names the port and says nothing answered there (with the "listening ports: [..]" list from this task), not the bare `docker run: exit status 1: `.
 - [ ] **Review gate.**
 
@@ -505,6 +506,8 @@ Must land before Task 7 makes clone errors user-visible (final gate 2026-12-23: 
 - Task 8 review carry-forwards (2026-12-30):
   - STAFF-1 (b): a non-retryable deploy-phase failure (`invalid_port_variable`, `invalid_target_port`, an invalid run spec `InvalidSpec`, `predeploy_failed`) writes one `[error]` line with a fixed sentence to the deployment's log (as Task 7 PROD-2 does for build failures), so the deployment view can say why it failed. Never the env value or the command.
   - STAFF-6: `PreDeploy` and `RunContainer` share one helper for the env and port decision (`appContainerPort`, the `NODE_ENV` rule, `PORT` injection, `merge`), so the pre-deploy command sees the same `PORT`/`NODE_ENV` as the app. `PreDeploy` fails with `invalid_port_variable` (or `invalid_target_port`) before running the command.
+- Task 9 review carry-forwards (2026-12-30, `review/plan4/task-9-*.md`, fix round 1):
+  - Product D3/D4 + Staff STAFF-1 (b): a failed health check writes one `[error]` line with `WaitHealthy`'s text (ports, loopback addresses from `/proc/net/tcp` and fixed words only; the "nothing answered", "listens only on", "nothing is listening", "could not read the app's ports" and "container stopped" sentences built in Task 9). Never the docker-error variant ("the probe of port <p> did not succeed …: <docker error>"): for it the line is `health check failed: the health probe could not run (an Infra Pilot problem, not your app); try deploying again`. Never an env value.
 - [ ] **Review gate.**
 
 ### Task 11: API: create by repo, settings, detect preview, build info
@@ -608,6 +611,12 @@ Behaviour:
   - Logs view: a production build log is summary mode (`[info]`/`[hint]`/`[error]` only). Keep Product's fallback text for a failed deployment with no `[error]` line (Redis head trimmed). Style `[info] Attempt N of M` as an attempt separator.
   - Help text: list the allowed `RAILPACK_*` names (ruling 6) and say that values under 8 characters are not masked (SEC-6).
 - Task 8 review carry-forward (2026-12-30), PROD-4: the Target port help text (and the disabled field on legacy services), the Variables-tab `PORT`/`NODE_ENV` lines, the `invalid_port_variable` UI sentence and the deployment-warning style (amber, stored text as is) are specified in `docs/superpowers/review/plan4/task-8-product.md` ("Task 12 help text (required)", D4, D6); use them verbatim.
+- Task 9 review carry-forwards (2026-12-30, `review/plan4/task-9-product.md`):
+  - Deployment warnings are shown as stored, amber (not red), in insertion order; the EXPOSE warning (Task 8) and the discovery warning can both appear, no merging or paraphrase.
+  - PROD-4: a "Set Target port to <p>" button on the discovery warning (explicit `PATCH /services/:id/settings {targetPort: p}`; the port may be read from the frozen sentence `^App listens on port (\d+),`). If it does not fit, backlog, not dropped.
+  - Target port help text gains: "If your app listens on another port, Infra Pilot finds it and routes there, with a warning; set Target port to skip the search."
+  - A failed deployment's Logs view shows the last `[error]` line, so the health-check text (Task 10 carry-forward) is the summary the user sees.
+  - SEC-3 (info): discovery runs `PROBE_IMAGE` inside tenant network namespaces; the busybox digest pin stays on the backlog (P1 T16 SEC-3).
 - [ ] **Review gate** (Product).
 
 ### Task 13: Convert existing services, remove the old generators, Part 1 gate

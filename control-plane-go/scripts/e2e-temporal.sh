@@ -16,7 +16,7 @@
 # (kept or purged), env rows and the Completed workflow. It names every Docker
 # object after fresh ids (label cp.e2e=teardown) and removes only those.
 #
-# --record also rewrites internal/workflows/testdata/deploy_history_build_info.json (recordedHistory in replay_test.go) from a
+# --record also rewrites internal/workflows/testdata/deploy_history_port_discovery.json (recordedHistory in replay_test.go) from a
 # fresh real DeployWorkflow run (RECORD_DEPLOY_HISTORY=1).
 #
 # Environment (optional):

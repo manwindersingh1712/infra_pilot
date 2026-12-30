@@ -2,15 +2,19 @@ package testutil
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"sync"
 )
 
-// Call is one command recorded by FakeRunner.
+// Call is one command recorded by FakeRunner. Env is what RunEnv added to the
+// command's environment (nil for Run); String never prints it, so values
+// (build secrets, tokens) never reach a test's command list.
 type Call struct {
 	Dir  string
 	Name string
 	Args []string
+	Env  map[string]string
 }
 
 func (c Call) String() string { return strings.TrimSpace(c.Name + " " + strings.Join(c.Args, " ")) }
@@ -26,7 +30,20 @@ type FakeRunner struct {
 }
 
 func (f *FakeRunner) Run(_ context.Context, dir, name string, args ...string) (string, error) {
-	c := Call{Dir: dir, Name: name, Args: append([]string(nil), args...)}
+	return f.record(Call{Dir: dir, Name: name, Args: append([]string(nil), args...)})
+}
+
+// RunEnv records the call with a copy of env (an empty, non-nil map when env
+// is empty, so a test can tell RunEnv from Run).
+func (f *FakeRunner) RunEnv(_ context.Context, dir string, env map[string]string, name string, args ...string) (string, error) {
+	e := maps.Clone(env)
+	if e == nil {
+		e = map[string]string{}
+	}
+	return f.record(Call{Dir: dir, Name: name, Args: append([]string(nil), args...), Env: e})
+}
+
+func (f *FakeRunner) record(c Call) (string, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, c)
 	f.mu.Unlock()
@@ -43,6 +60,19 @@ func (f *FakeRunner) Commands() []string {
 	out := make([]string, len(f.calls))
 	for i, c := range f.calls {
 		out[i] = c.String()
+	}
+	return out
+}
+
+// Calls returns a copy of every recorded call, env included.
+func (f *FakeRunner) Calls() []Call {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]Call, len(f.calls))
+	for i, c := range f.calls {
+		c.Args = append([]string(nil), c.Args...)
+		c.Env = maps.Clone(c.Env)
+		out[i] = c
 	}
 	return out
 }

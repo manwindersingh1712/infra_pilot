@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -38,8 +39,9 @@ type Spec struct {
 	// Settings are the service's settings as stored; Detect normalizes,
 	// merges the repo config file over them and validates the result.
 	Settings store.ServiceSettings
-	// BuildEnv are the decrypted service variables. Until Task 6 they only
-	// feed Detect's scrubber; they never reach an argv or a log line.
+	// BuildEnv are the decrypted service variables (Detect types only).
+	// buildx gets them as BuildKit secrets and prepare as process env (Task
+	// 6); a value never reaches an argv, a log line or the build info.
 	BuildEnv map[string]string
 }
 
@@ -98,10 +100,15 @@ type Builder struct {
 	// dirs) from everything it returns or logs (Task 4 step 7).
 	WorkRoot string
 
-	// githubToken is RAILPACK_GITHUB_TOKEN. Task 4 only scrubs it from
-	// prepare's output; Task 6 passes it to prepare as GITHUB_TOKEN through
-	// RunEnv (never os.Setenv) and wires it from the config.
-	githubToken string
+	// SecretsHashKey is the 32-byte key of the secrets-hash HMAC
+	// (secrets.DeriveKey(ENV_ENCRYPTION_KEY, "build-secrets-hash"); Task 6).
+	// Needed only by a build with variables. Never logged.
+	SecretsHashKey []byte
+
+	// GitHubToken is RAILPACK_GITHUB_TOKEN. Only `railpack prepare` gets it,
+	// as GITHUB_TOKEN through RunEnv (never os.Setenv, never an argv); it is
+	// scrubbed from prepare's output and never logged.
+	GitHubToken string
 
 	gitStepTimeout time.Duration // per git step; zero means defaultGitStepTimeout
 }
@@ -409,14 +416,20 @@ func (b Builder) BuildAndPush(ctx context.Context, s Spec) (BuildResult, error) 
 	var res BuildResult
 	var dir string // the build's working dir
 	var args []string
+	var buildEnv map[string]string // the secret values; nil runs buildx with Run
 	if UsesDetect(s.ServiceType) {
 		det, err := b.Detect(ctx, b.detectInput(s, repo))
 		if err != nil {
 			return BuildResult{}, err
 		}
 		res.Detect = det
-		if args, err = b.buildArgs(s, det); err != nil {
+		if args, buildEnv, err = b.buildArgs(s, det); err != nil {
 			return BuildResult{}, err
+		}
+		if len(buildEnv) > 0 {
+			if _, err := b.envRunner(); err != nil {
+				return BuildResult{}, err
+			}
 		}
 	} else {
 		// FS-2: bound the bytes a tenant repo can put on the build volume
@@ -434,17 +447,29 @@ func (b Builder) BuildAndPush(ctx context.Context, s Spec) (BuildResult, error) 
 		args = append(b.buildPrefix(), "--load", "-t", s.ImageTag, ".")
 	}
 
+	// SEC-1: a build step can print a secret it mounted, and the stderr tail
+	// is in the runner's error. Every error from here on goes through the
+	// build's scrubber (variable values in every form, the token, repo URL
+	// credentials, worker paths) before it becomes the activity failure or
+	// a log line. Values under minSecretLen (8) bytes are not masked.
+	// sc.err drops the error chain (SEC-R2-3): test every typed error
+	// (ctx errors, ErrBuildTimeout, ErrWorkerMisconfigured, any new one that
+	// buildError maps) BEFORE scrubbing, or its non-retryable mapping is lost.
+	sc := b.detectScrubber(b.detectInput(s, repo), repo, s.WorkDir)
 	if err := b.EnsureBuilder(ctx); err != nil {
-		return BuildResult{}, b.fail(ctx, "docker buildx create", err, s.RepoURL)
+		return BuildResult{}, b.fail(ctx, "docker buildx create", sc.err(err), s.RepoURL)
 	}
 	b.Log.Info("building image", "image", s.ImageTag, "builder", res.Detect.Builder)
 	bctx, bcancel := context.WithTimeout(ctx, b.buildTimeout())
 	defer bcancel()
-	if _, err := b.R.Run(bctx, dir, "docker", args...); err != nil {
+	if _, err := b.runBuild(bctx, dir, buildEnv, args); err != nil {
 		if ctx.Err() == nil && bctx.Err() != nil {
 			return BuildResult{}, fmt.Errorf("docker buildx build: %w after %s", ErrBuildTimeout, b.buildTimeout())
 		}
-		return BuildResult{}, b.fail(ctx, "docker buildx build", err, s.RepoURL)
+		if errors.Is(err, ErrWorkerMisconfigured) {
+			return BuildResult{}, err
+		}
+		return BuildResult{}, b.fail(ctx, "docker buildx build", sc.err(err), s.RepoURL)
 	}
 	b.Log.Info("pushing image", "image", s.ImageTag)
 	pctx, cancel := context.WithTimeout(ctx, pushTimeout)
@@ -453,9 +478,23 @@ func (b Builder) BuildAndPush(ctx context.Context, s Spec) (BuildResult, error) 
 		if ctx.Err() == nil && pctx.Err() != nil {
 			return BuildResult{}, fmt.Errorf("docker push: timed out after %s", pushTimeout)
 		}
-		return BuildResult{}, b.fail(ctx, "docker push", err, s.RepoURL)
+		return BuildResult{}, b.fail(ctx, "docker push", sc.err(err), s.RepoURL)
 	}
 	return res, nil
+}
+
+// runBuild runs `docker <args>`; with secret values, through RunEnv so they
+// travel only in the process env (a runner without RunEnv is a misconfigured
+// worker, never a fallback to Run).
+func (b Builder) runBuild(ctx context.Context, dir string, env map[string]string, args []string) (string, error) {
+	if len(env) == 0 {
+		return b.R.Run(ctx, dir, "docker", args...)
+	}
+	er, err := b.envRunner()
+	if err != nil {
+		return "", err
+	}
+	return er.RunEnv(ctx, dir, env, "docker", args...)
 }
 
 // detectInput is Detect's input for a build: Railpack's files go to
@@ -502,11 +541,15 @@ func CacheKey(secret []byte, serviceID string) string {
 //	            --build-arg BUILDKIT_SYNTAX=<frontend tag@digest> -f <PlanPath>
 //	            --build-arg cache-key=<CacheKey(secret, serviceId)> --load -t <image> <ContextDir>
 //
+// With service variables, both get --secret id=<K>,env=CP_BUILD_SECRET_<n> per
+// valid key and --build-arg secrets-hash=<SecretsHash> before --load; procEnv
+// then holds the values (nil without variables).
+//
 // The Railpack path fails closed (ErrWorkerMisconfigured, before buildx) with
 // no frontend, a secret that is not 32 bytes, or no service ID: an empty ID
 // would give every such build the same cache prefix.
-func (b Builder) buildArgs(s Spec, d DetectResult) ([]string, error) {
-	args := b.buildPrefix()
+func (b Builder) buildArgs(s Spec, d DetectResult) (args []string, procEnv map[string]string, err error) {
+	args = b.buildPrefix()
 	switch d.Builder {
 	case BuilderDockerfile:
 		// The Dockerfile frontend ignores cache-key: none is passed.
@@ -514,16 +557,60 @@ func (b Builder) buildArgs(s Spec, d DetectResult) ([]string, error) {
 	case BuilderRailpack:
 		switch {
 		case b.RailpackFrontend == "":
-			return nil, fmt.Errorf("railpack frontend is not set: %w", ErrWorkerMisconfigured)
+			return nil, nil, fmt.Errorf("railpack frontend is not set: %w", ErrWorkerMisconfigured)
 		case len(b.CacheKeySecret) != 32:
-			return nil, fmt.Errorf("railpack cache-key secret is not set: %w", ErrWorkerMisconfigured)
+			return nil, nil, fmt.Errorf("railpack cache-key secret is not set: %w", ErrWorkerMisconfigured)
 		case s.ServiceID == "":
-			return nil, fmt.Errorf("railpack cache-key needs the service ID: %w", ErrWorkerMisconfigured)
+			return nil, nil, fmt.Errorf("railpack cache-key needs the service ID: %w", ErrWorkerMisconfigured)
 		}
 		args = append(args, "--build-arg", "BUILDKIT_SYNTAX="+b.RailpackFrontend, "-f", d.PlanPath,
 			"--build-arg", "cache-key="+CacheKey(b.CacheKeySecret, s.ServiceID))
 	default:
-		return nil, fmt.Errorf("detect: unknown builder %q", d.Builder)
+		return nil, nil, fmt.Errorf("detect: unknown builder %q", d.Builder)
 	}
-	return append(args, "--load", "-t", s.ImageTag, d.ContextDir), nil
+	// Build secrets (Task 6, CTO-2): ids in the argv, values only in
+	// procEnv. A Dockerfile build gets every valid variable (it reads one
+	// with RUN --mount=type=secret,id=K); a Railpack build gets exactly the
+	// plan's secrets, which its frontend requires (STAFF-1).
+	ids, supplied, err := b.secretValues(s, d)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(ids) > 0 {
+		if len(b.SecretsHashKey) != 32 {
+			return nil, nil, fmt.Errorf("secrets-hash key is not set: %w", ErrWorkerMisconfigured)
+		}
+		var secretArgs []string
+		secretArgs, procEnv = buildSecrets(ids, supplied)
+		args = append(args, secretArgs...)
+		args = append(args, "--build-arg", "secrets-hash="+SecretsHash(b.SecretsHashKey, s.ServiceID, ids, supplied))
+	}
+	return append(args, "--load", "-t", s.ImageTag, d.ContextDir), procEnv, nil
+}
+
+// secretValues are the build secrets: the sorted ids and their values. The
+// Dockerfile builder gets every valid variable. The Railpack builder gets one
+// per plan secret (d.PlanSecrets): the user's variable, or for
+// RAILPACK_BUILD_CMD/RAILPACK_START_CMD the effective command prepare got.
+// The secrets-hash covers exactly these values, commands included: a changed
+// command already changes the plan, so it reruns nothing extra. Detect has
+// refused a plan id nobody can supply; one here is a non-retryable detect
+// failure all the same, naming the id only.
+func (b Builder) secretValues(s Spec, d DetectResult) (ids []string, supplied map[string]string, err error) {
+	keys := secretKeys(s.BuildEnv, nil) // Detect already warned (STAFF-5)
+	if d.Builder != BuilderRailpack {
+		return keys, s.BuildEnv, nil
+	}
+	supplied = make(map[string]string, len(d.PlanSecrets))
+	for _, id := range d.PlanSecrets {
+		v, ok := planSecretValue(id, d.Effective.Settings, keys, s.BuildEnv)
+		if !ok {
+			// SEC-R2-2: the id comes from the repo; scrub it like Detect does.
+			sc := newScrubber(slices.Collect(maps.Values(s.BuildEnv)), nil)
+			return nil, nil, failDetect(sc.hint(fmt.Sprintf("the build needs the secret %q, but the service has no variable of that name", id)))
+		}
+		supplied[id] = v
+	}
+	ids = slices.Sorted(maps.Keys(supplied))
+	return ids, supplied, nil
 }

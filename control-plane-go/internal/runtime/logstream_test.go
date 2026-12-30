@@ -45,6 +45,18 @@ func waitFor(t *testing.T, cond func() bool) {
 	}
 }
 
+// SEC-2 (Plan 4 Task 6): `docker logs -f` gets only the allow-listed base
+// env, never the worker's secrets.
+func TestStreamerDefaultCommandUsesBaseEnv(t *testing.T) {
+	setWorkerEnv(t)
+	s := NewStreamer(context.Background(), &memorySink{}, slog.New(slog.DiscardHandler))
+	cmd := s.newCmd(context.Background(), "cp-x")
+	if cmd.Env == nil {
+		t.Fatal("docker logs inherits the whole worker env (cmd.Env is nil)")
+	}
+	checkChildEnv(t, strings.Join(cmd.Env, "\n"))
+}
+
 func TestStreamerForwardsStdoutStderrAndExit(t *testing.T) {
 	sink := &memorySink{}
 	s := NewStreamer(context.Background(), sink, slog.New(slog.DiscardHandler))

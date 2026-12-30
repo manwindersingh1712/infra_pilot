@@ -59,7 +59,7 @@ func (b Builder) railpackBin() string {
 // the variable values, the repo URL credentials, and the repo dir, work dir,
 // BUILD_WORKDIR and Railpack's mise dir.
 func (b Builder) detectScrubber(in DetectInput, repoDir, workDir string) scrubber {
-	secrets := []string{b.githubToken}
+	secrets := []string{b.GitHubToken}
 	secrets = append(secrets, urlSecrets(in.RepoURL)...)
 	keys := make([]string, 0, len(in.BuildEnv))
 	for k := range in.BuildEnv {
@@ -94,7 +94,11 @@ type resolvedPackage struct {
 
 // railpackPlan is the part of the --plan-out file Detect reads.
 type railpackPlan struct {
-	Deploy struct {
+	// Secrets are every `--env` name plus railpack.json "secrets"; the
+	// frontend mounts each into every step as a required secret (railpack
+	// 0.46.2 buildkit/build_llb/build_graph.go; Task 6 STAFF-1).
+	Secrets []string `json:"secrets"`
+	Deploy  struct {
 		StartCommand string `json:"startCommand"`
 	} `json:"deploy"`
 	Steps []struct {
@@ -123,14 +127,17 @@ func (p railpackPlan) stepCommands(name string) string {
 
 // RailpackVerboseEnv turns Railpack's debug log on, which prints the mise
 // env, GITHUB_TOKEN included (Task 3 SEC-R2-1). The worker refuses to start
-// with it set, and Detect refuses to run prepare.
+// with it set; the base env never passes it to prepare and prepareDenied
+// keeps a user variable of that name out (Task 6).
 const RailpackVerboseEnv = "RAILPACK_VERBOSE"
 
-// ErrWorkerMisconfigured means the worker's environment makes prepare unsafe
-// to run (RAILPACK_VERBOSE set). Retrying on the same worker cannot help:
+// ErrWorkerMisconfigured means the worker is wired so that a build cannot run
+// safely (no frontend or cache-key secret, a runner that cannot pass
+// variables through the env). Retrying on the same worker cannot help:
 // BuildImage (Task 5) maps it to a non-retryable worker_misconfigured. The
-// message says nothing about why, since it may reach a tenant's build log.
-var ErrWorkerMisconfigured = errors.New("railpack prepare refused: worker misconfigured")
+// message says nothing about why, since it may reach a tenant's build log,
+// and names no builder: it covers Dockerfile builds too (Task 6 STAFF-6).
+var ErrWorkerMisconfigured = errors.New("build refused: worker misconfigured")
 
 // errOutputTooLarge marks an info or plan file over maxRailpackFileBytes.
 var errOutputTooLarge = errors.New("larger than 4 MiB")
@@ -140,9 +147,16 @@ var errOutputTooLarge = errors.New("larger than 4 MiB")
 // The argv carries only the context dir, the output files and the build and
 // start commands (commands are not secret, Task 2 STAFF-7); never --verbose
 // or any log-level flag, because Railpack's debug log prints the mise env,
-// GITHUB_TOKEN included (Task 3 SEC-1). User variables are not passed yet
-// (Task 6: names in the argv, values only as process env).
-func (b Builder) railpack(ctx context.Context, ctxRoot *os.Root, workDir string, sc scrubber, res *DetectResult) error {
+// GITHUB_TOKEN included (Task 3 SEC-1). User variables pass as bare
+// `--env K` names with the values only in the process env, minus the
+// prepareDenied names; GITHUB_TOKEN is added when the worker has a token
+// (Task 6, through RunEnv).
+//
+// keys are the valid variable names, sorted (secretKeys, already warned
+// about). Every secret the plan names must be one buildx can supply
+// (planSecretValue): otherwise the build would fail in BuildKit with
+// "secret X: not found", so Detect fails first with a hint naming the id.
+func (b Builder) railpack(ctx context.Context, ctxRoot *os.Root, workDir string, sc scrubber, keys []string, env map[string]string, res *DetectResult) error {
 	fi, err := ctxRoot.Lstat(railpackConfigFile)
 	switch {
 	case err == nil && fi.Mode().IsRegular():
@@ -153,13 +167,12 @@ func (b Builder) railpack(ctx context.Context, ctxRoot *os.Root, workDir string,
 		return errors.New("detect: cannot check railpack.json")
 	}
 
-	// Task 3 SEC-R2-1: RAILPACK_VERBOSE turns Railpack's debug log on just
-	// like --verbose. ExecRunner passes the worker's environment to prepare
-	// (until Task 6's allow-listed base env), so refuse to run it at all.
-	// Worker startup refuses it too (cmd/worker); this is defence in depth,
-	// with a neutral message because it may reach a tenant's build log.
-	if _, set := os.LookupEnv(RailpackVerboseEnv); set {
-		return ErrWorkerMisconfigured
+	// RAILPACK_VERBOSE in the worker's env never reaches prepare: ExecRunner
+	// passes only the allow-listed base env (Task 6), worker startup refuses
+	// it anyway, and prepareDenied keeps a user variable of that name out.
+	er, err := b.envRunner()
+	if err != nil {
+		return err
 	}
 
 	if err := os.MkdirAll(workDir, 0o750); err != nil {
@@ -175,17 +188,19 @@ func (b Builder) railpack(ctx context.Context, ctxRoot *os.Root, workDir string,
 	args := []string{"prepare", res.ContextDir, "--hide-pretty-plan", "--plan-out", planPath, "--info-out", infoPath}
 	s := res.Effective.Settings
 	if s.BuildCommand != nil {
-		args = append(args, "--env", "RAILPACK_BUILD_CMD="+*s.BuildCommand)
+		args = append(args, "--env", railpackBuildCmdEnv+"="+*s.BuildCommand)
 	}
 	if s.StartCommand != nil {
-		args = append(args, "--env", "RAILPACK_START_CMD="+*s.StartCommand)
+		args = append(args, "--env", railpackStartCmdEnv+"="+*s.StartCommand)
 	}
+	envArgs, procEnv := b.prepareEnv(keys, env)
+	args = append(args, envArgs...)
 
 	b.Log.Info("detect: running railpack prepare")
 	pctx, cancel := context.WithTimeout(ctx, b.prepareTimeout())
 	defer cancel()
 	// stdout (the pretty plan, hidden anyway) is never used.
-	if _, err := b.R.Run(pctx, "", b.railpackBin(), args...); err != nil {
+	if _, err := er.RunEnv(pctx, "", procEnv, b.railpackBin(), args...); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -209,6 +224,28 @@ func (b Builder) railpack(ctx context.Context, ctxRoot *os.Root, workDir string,
 	if !info.Success || start == "" {
 		return failDetect(sc.hints(hints)...)
 	}
+	ids := slices.Compact(slices.Sorted(slices.Values(plan.Secrets)))
+	// SEC-R2-2: at most maxHints hints, and no formatting work per id past
+	// the cap (a railpack.json may list very many ids within the 4 MiB cap).
+	var missing []string
+	more := 0
+	for _, id := range ids {
+		if _, ok := planSecretValue(id, s, keys, env); ok {
+			continue
+		}
+		if len(missing) == maxHints-1 {
+			more++
+			continue
+		}
+		missing = append(missing, fmt.Sprintf("the build needs the secret %q (listed in railpack.json \"secrets\"?), but the service has no variable of that name; add it in Variables or remove it from railpack.json", id))
+	}
+	if more > 0 {
+		missing = append(missing, fmt.Sprintf("and %d more secrets the service has no variable for", more))
+	}
+	if len(missing) > 0 {
+		return failDetect(sc.hints(missing)...)
+	}
+	res.PlanSecrets = ids
 	if res.RailpackConfig != "" {
 		hints = append(hints, hintRailpackConfig)
 	}

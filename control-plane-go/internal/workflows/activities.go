@@ -289,8 +289,9 @@ func buildError(err error) error {
 		}
 		return temporal.NewNonRetryableApplicationError(msg, "DetectFailed", nil)
 	case errors.Is(err, build.ErrWorkerMisconfigured):
-		// Another attempt on this worker fails the same way (RAILPACK_VERBOSE
-		// set, no frontend); the message says nothing more (tenant-visible).
+		// Another attempt on this worker fails the same way (no frontend or
+		// key, a runner without RunEnv); the message says nothing more
+		// (tenant-visible).
 		return temporal.NewNonRetryableApplicationError("worker_misconfigured", "WorkerMisconfigured", nil)
 	case errors.Is(err, build.ErrBuildTimeout):
 		// STAFF-2: a hung build would hang again; fail the deployment now.

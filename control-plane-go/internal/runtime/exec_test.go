@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -71,7 +72,7 @@ func TestExecRunnerCapsStdout(t *testing.T) {
 }
 
 func TestExecRunnerKeepsStderrTail(t *testing.T) {
-	_, err := ExecRunner{}.Run(context.Background(), "", "sh", "-c", "head -c 8388608 /dev/zero >&2; echo LAST >&2; exit 1")
+	_, err := ExecRunner{}.Run(context.Background(), "", "sh", "-c", "head -c 8388608 /dev/zero >&2; echo >&2; echo LAST >&2; exit 1")
 	if err == nil || !strings.Contains(err.Error(), "LAST") || len(err.Error()) > 2300 {
 		t.Fatalf("err len %d: want the stderr tail containing LAST", len(err.Error()))
 	}
@@ -109,8 +110,33 @@ func TestFirstArgAndTail(t *testing.T) {
 	if firstArg([]string{"-c", "a=b"}) != "" || firstArg([]string{"-c"}) != "-c" {
 		t.Fatal("firstArg on dangling -c")
 	}
-	if tail("abcdef", 3) != "def" || tail("ab", 3) != "ab" {
+	if tail("ab", 3) != "ab" || tail("abc", 3) != "abc" {
 		t.Fatal("tail")
+	}
+	// SEC-R2-1: a cut drops the partial first line, so a value straddling
+	// the cut leaves no fragment the scrubber cannot match.
+	if got := tail("line1 SECRETVALUE-123\nline2\nline3", 18); got != "[stderr truncated]\nline2\nline3" {
+		t.Fatalf("tail cut = %q", got)
+	}
+	if got := tail("abcdef", 3); got != "[stderr truncated]" {
+		t.Fatalf("tail without a newline = %q", got)
+	}
+}
+
+// SEC-R2-1 end to end: a value printed across the 2000-byte cut does not
+// reach the error even in part.
+func TestExecRunnerStderrTailDropsPartialFirstLine(t *testing.T) {
+	// 1990 bytes after the value's line, so the cut falls inside it.
+	script := "printf 'x%.0s' $(seq 1 3000) >&2; printf '\\nprefix S3CRETVALUEabcdefghij0123456789\\n' >&2; " +
+		"printf 'y%.0s' $(seq 1 1990) >&2; printf '\\nLAST\\n' >&2; exit 1"
+	_, err := ExecRunner{}.Run(context.Background(), "", "sh", "-c", script)
+	if err == nil || !strings.Contains(err.Error(), "LAST") || !strings.Contains(err.Error(), "[stderr truncated]") {
+		t.Fatalf("err = %v", err)
+	}
+	for _, frag := range []string{"0123456789", "S3CRET", "prefix"} {
+		if strings.Contains(err.Error(), frag) {
+			t.Fatalf("fragment %q of the cut line left: %q", frag, err.Error()[:120])
+		}
 	}
 }
 
@@ -161,11 +187,121 @@ func TestExecRunnerGitDoesNotInheritAskPass(t *testing.T) {
 	}
 }
 
-// Other commands (docker needs DOCKER_HOST, DOCKER_CONFIG) still inherit.
-func TestExecRunnerNonGitInheritsEnv(t *testing.T) {
-	t.Setenv("CP_EXEC_TEST_MARKER", "kept")
+// CTO-2: every non-git command gets an allow-listed base env.
+func TestBaseEnvIsAllowListed(t *testing.T) {
+	parent := []string{
+		"PATH=/usr/bin:/bin", "TMPDIR=/tmp/x", "LANG=C.UTF-8", "LC_ALL=C", "HOME=/root",
+		"HTTPS_PROXY=http://p:3128", "https_proxy=http://p:3128", "HTTP_PROXY=http://p", "http_proxy=http://p",
+		"NO_PROXY=localhost", "no_proxy=localhost", "ALL_PROXY=socks://p", "all_proxy=socks://p",
+		"SSL_CERT_FILE=/etc/ssl/c.pem", "SSL_CERT_DIR=/etc/ssl/certs",
+		"DOCKER_HOST=unix:///run/d.sock", "DOCKER_CONFIG=/cfg", "DOCKER_CONTEXT=ctx", "DOCKER_CERT_PATH=/certs",
+		"DOCKER_TLS_VERIFY=1", "BUILDX_CONFIG=/bx",
+		"DATABASE_URL=postgres://secret", "ENV_ENCRYPTION_KEY=k", "JWT_SECRET=j", "CLICKHOUSE_PASSWORD=c",
+		"RAILPACK_GITHUB_TOKEN=ghp_x", "GITHUB_TOKEN=ghp_y", "RAILPACK_VERBOSE=1", "GIT_ASKPASS=/x",
+		"LD_PRELOAD=/evil.so", "BUILDKIT_HOST=tcp://x", "DOCKER_DEFAULT_PLATFORM=linux/arm64", "noequals",
+	}
+	got := baseEnv(parent)
+	want := parent[:21]
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("baseEnv:\n%s", strings.Join(got, "\n"))
+	}
+}
+
+// workerSecrets are worker variables no exec'd command may see (CTO-2).
+var workerSecrets = []string{"DATABASE_URL", "ENV_ENCRYPTION_KEY", "JWT_SECRET", "CLICKHOUSE_PASSWORD", "RAILPACK_GITHUB_TOKEN"}
+
+func setWorkerEnv(t *testing.T) {
+	t.Helper()
+	for _, k := range workerSecrets {
+		t.Setenv(k, "worker-secret-"+k)
+	}
+	t.Setenv("DOCKER_CONFIG", "/cp-test/docker-config")
+	t.Setenv("CP_EXEC_TEST_MARKER", "dropped")
+}
+
+func checkChildEnv(t *testing.T, out string) {
+	t.Helper()
+	for _, k := range append(slices.Clone(workerSecrets), "CP_EXEC_TEST_MARKER") {
+		if strings.Contains(out, k+"=") {
+			t.Fatalf("child saw %s:\n%s", k, out)
+		}
+	}
+	if !strings.Contains(out, "\nPATH=") && !strings.HasPrefix(out, "PATH=") {
+		t.Fatalf("child lost PATH:\n%s", out)
+	}
+	if !strings.Contains(out, "DOCKER_CONFIG=/cp-test/docker-config") {
+		t.Fatalf("child lost DOCKER_CONFIG:\n%s", out)
+	}
+}
+
+// End to end with the real ExecRunner: Run gives a non-git command only the
+// base env.
+func TestExecRunnerRunUsesBaseEnv(t *testing.T) {
+	setWorkerEnv(t)
 	out, err := ExecRunner{}.Run(context.Background(), "", "env")
-	if err != nil || !strings.Contains(out, "CP_EXEC_TEST_MARKER=kept") {
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkChildEnv(t, out)
+}
+
+// RunEnv adds the given variables on top of the base env, and nothing else.
+func TestExecRunnerRunEnvAddsOnlyTheGivenVars(t *testing.T) {
+	setWorkerEnv(t)
+	out, err := ExecRunner{}.RunEnv(context.Background(), "", map[string]string{
+		"CP_BUILD_SECRET_0": "s3ntinel-VALUE-9f", "GITHUB_TOKEN": "ghp_prepare",
+	}, "env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkChildEnv(t, out)
+	for _, kv := range []string{"CP_BUILD_SECRET_0=s3ntinel-VALUE-9f", "GITHUB_TOKEN=ghp_prepare"} {
+		if !strings.Contains(out, kv) {
+			t.Fatalf("child lacks %s:\n%s", kv, out)
+		}
+	}
+}
+
+// A given variable wins over the base env's value of the same name.
+func TestExecRunnerRunEnvOverridesBase(t *testing.T) {
+	t.Setenv("DOCKER_CONFIG", "/base")
+	out, err := ExecRunner{}.RunEnv(context.Background(), "", map[string]string{"DOCKER_CONFIG": "/given"}, "env")
+	if err != nil || !strings.Contains(out, "DOCKER_CONFIG=/given") || strings.Contains(out, "DOCKER_CONFIG=/base") {
 		t.Fatalf("out=%q err=%v", out, err)
 	}
+}
+
+// git keeps its own allow-listed env (PROD-F2): RunEnv refuses it, and a
+// name that would split or smuggle an env entry is refused without echoing
+// any value.
+func TestExecRunnerRunEnvRefuses(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cmd string
+		env map[string]string
+	}{
+		"git":        {"git", nil},
+		"empty key":  {"env", map[string]string{"": "s3ntinel-VALUE-9f"}},
+		"key with =": {"env", map[string]string{"A=B": "s3ntinel-VALUE-9f"}},
+		"key NUL":    {"env", map[string]string{"A\x00B": "s3ntinel-VALUE-9f"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ExecRunner{}.RunEnv(context.Background(), "", tc.env, tc.cmd, "--version")
+			if err == nil || strings.Contains(err.Error(), "s3ntinel") {
+				t.Fatalf("err = %v", err)
+			}
+		})
+	}
+}
+
+// RunEnv errors have Run's shape: name, subcommand, cause, stderr tail.
+func TestExecRunnerRunEnvErrorShape(t *testing.T) {
+	_, err := ExecRunner{}.RunEnv(context.Background(), "", map[string]string{"X": "1"}, "sh", "-c", "echo boom >&2; exit 3")
+	_, want := ExecRunner{}.Run(context.Background(), "", "sh", "-c", "echo boom >&2; exit 3")
+	if err == nil || want == nil || err.Error() != want.Error() || !strings.Contains(err.Error(), "exit status 3: boom") {
+		t.Fatalf("err = %v, Run's = %v", err, want)
+	}
+}
+
+func TestExecRunnerImplementsEnvRunner(t *testing.T) {
+	var _ EnvRunner = ExecRunner{}
 }

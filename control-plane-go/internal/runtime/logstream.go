@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"os/exec"
 	"sync"
 	"time"
@@ -58,7 +59,12 @@ func NewStreamer(ctx context.Context, sink LogSink, log *slog.Logger) *Streamer 
 			// --tail=100: a resumed stream (Resume after a worker restart)
 			// re-sends up to 100 lines the sink already has; dedupe via
 			// --since or timestamps is deferred to Plan 3 (STAFF-4(b) T19).
-			return exec.CommandContext(ctx, "docker", "logs", "-f", "--tail=100", containerID)
+			// SEC-2 (Plan 4 Task 6): only the allow-listed base env, like
+			// every other non-git command (ExecRunner); never the worker's
+			// secrets.
+			c := exec.CommandContext(ctx, "docker", "logs", "-f", "--tail=100", containerID)
+			c.Env = baseEnv(os.Environ())
+			return c
 		},
 		active: map[string]*stream{},
 	}

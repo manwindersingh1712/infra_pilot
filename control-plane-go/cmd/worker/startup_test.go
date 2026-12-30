@@ -711,13 +711,16 @@ func TestCheckRailpackVerbose(t *testing.T) {
 	}
 }
 
-// STAFF-4: every Builder field comes from the config, and the cache-key
-// secret is HKDF(ENV_ENCRYPTION_KEY, "build-cache-key").
+// STAFF-4: every Builder field comes from the config, the cache-key secret
+// is HKDF(ENV_ENCRYPTION_KEY, "build-cache-key"), the secrets-hash key
+// HKDF(ENV_ENCRYPTION_KEY, "build-secrets-hash") and GitHubToken is
+// RAILPACK_GITHUB_TOKEN (Task 6).
 func TestNewImageBuilderWiresTheConfig(t *testing.T) {
 	key := bytes.Repeat([]byte{5}, 32)
 	cfg := config.Config{BuilderName: "b1", BuilderMemory: "3g", BuilderCPUs: 3, BuildTimeout: 7 * time.Minute,
 		MaxRepoBytes: 1 << 20, RailpackBin: "/opt/railpack", RailpackVersion: "0.46.2",
-		RailpackPrepareTimeout: 90 * time.Second, BuildWorkdir: "/tmp/w", EnvEncryptionKey: key}
+		RailpackPrepareTimeout: 90 * time.Second, BuildWorkdir: "/tmp/w", EnvEncryptionKey: key,
+		RailpackGitHubToken: "ghp_wired"}
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	r := runtime.ExecRunner{}
@@ -728,6 +731,13 @@ func TestNewImageBuilderWiresTheConfig(t *testing.T) {
 	want, err := secrets.DeriveKey(key, "build-cache-key")
 	if err != nil {
 		t.Fatal(err)
+	}
+	wantHash, err := secrets.DeriveKey(key, "build-secrets-hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(b.SecretsHashKey, wantHash) || bytes.Equal(b.SecretsHashKey, b.CacheKeySecret) || b.GitHubToken != "ghp_wired" {
+		t.Fatalf("secrets-hash key or token not wired")
 	}
 	if b.Name != "b1" || b.Memory != "3g" || b.CPUs != 3 || b.BuildTimeout != 7*time.Minute || b.MaxRepoBytes != 1<<20 ||
 		b.RailpackBin != "/opt/railpack" || b.RailpackFrontend != cfg.RailpackFrontend() || b.PrepareTimeout != 90*time.Second ||

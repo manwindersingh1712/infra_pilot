@@ -26,10 +26,9 @@ type DetectInput struct {
 	RepoDir   string                // clone root
 	WorkDir   string                // where plan.json / info.json go (outside RepoDir)
 	Dashboard store.ServiceSettings // the service's settings as stored
-	// BuildEnv are the decrypted service variables. Task 4 passes none of
-	// them to prepare (that needs Task 6's RunEnv; values will travel only
-	// as process env, never in the argv). Their values are scrubbed from
-	// every output already.
+	// BuildEnv are the decrypted service variables. prepare gets the valid,
+	// not prepareDenied ones: names as bare `--env K`, values only in its
+	// process env (Task 6). Their values are scrubbed from every output.
 	BuildEnv map[string]string
 	// RepoURL is used only to scrub its credentials from the output.
 	RepoURL string
@@ -65,6 +64,10 @@ type DetectResult struct {
 	RailpackConfig string              `json:"railpackConfig,omitempty"` // "railpack.json" when present (CTO-7)
 	Ignored        []string            `json:"ignored"`                  // RepoConfig.Ignored
 	Warnings       []string            `json:"warnings"`                 // RepoConfig.Warnings
+	// PlanSecrets are the Railpack plan's secret ids, sorted (names only,
+	// never values; Task 6 STAFF-1). Railpack's frontend requires every one,
+	// so buildx gets exactly these. Not part of the JSON (not stored).
+	PlanSecrets []string `json:"-"`
 }
 
 // ErrInvalidRoot means the service's root directory is invalid, missing, not
@@ -140,6 +143,9 @@ func (b Builder) Detect(ctx context.Context, in DetectInput) (DetectResult, erro
 		return DetectResult{}, errors.New("detect: the work dir must be outside the repository")
 	}
 	sc := b.detectScrubber(in, repoDir, workDir)
+	// The one warning per build about an invalid variable name (STAFF-5):
+	// BuildAndPush's buildArgs recomputes the keys without logging.
+	keys := secretKeys(in.BuildEnv, b.Log)
 
 	repo, err := os.OpenRoot(repoDir)
 	if err != nil {
@@ -214,7 +220,7 @@ func (b Builder) Detect(ctx context.Context, in DetectInput) (DetectResult, erro
 		res.Hints = sc.hints([]string{notRegularHint(dockerfile) + "; building with Railpack"})
 	}
 	res.Builder = BuilderRailpack
-	if err := b.railpack(ctx, ctxRoot, workDir, sc, &res); err != nil {
+	if err := b.railpack(ctx, ctxRoot, workDir, sc, keys, in.BuildEnv, &res); err != nil {
 		// R2-1: the hints collected above (a skipped Dockerfile) stay in
 		// front of Railpack's own, under the same caps.
 		var df *ErrDetectFailed

@@ -3,6 +3,7 @@ package build
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -145,6 +146,11 @@ func (s scrubber) text(v string) string {
 		return r
 	}, v)
 }
+
+// err is e's message scrubbed, as a new error (the cause is dropped: its
+// text is what may carry a value; Task 6 SEC-1). Callers must test typed
+// errors (errors.Is/As) before calling it (SEC-R2-3).
+func (s scrubber) err(e error) error { return errors.New(s.text(e.Error())) }
 
 // hint is one scrubbed line of at most maxHintRunes runes. Scrubbing comes
 // first, so a secret is never cut in half before it is matched.

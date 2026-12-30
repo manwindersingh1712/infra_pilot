@@ -4,9 +4,11 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -21,9 +23,47 @@ type Runner interface {
 	Run(ctx context.Context, dir, name string, args ...string) (string, error)
 }
 
+// EnvRunner is a Runner that can also add variables to a command's
+// environment. Values travel only in the environment, never in the argv.
+type EnvRunner interface {
+	Runner
+	RunEnv(ctx context.Context, dir string, env map[string]string, name string, args ...string) (string, error)
+}
+
 // ExecRunner runs commands without a shell. git gets an allow-listed
-// environment (gitEnv); every other command inherits the process environment.
+// environment (gitEnv); every other command gets the allow-listed base env
+// (baseEnv), plus RunEnv's variables. Nothing else from the worker's
+// environment (DATABASE_URL, ENV_ENCRYPTION_KEY, JWT_SECRET,
+// RAILPACK_GITHUB_TOKEN, ...) reaches an exec'd command (CTO-2).
 type ExecRunner struct{}
+
+// basePassEnv are the parent variables every non-git command may see: what
+// it needs to find programs, temp space, locale, a proxy, CA certificates and
+// HOME, plus the operator's Docker client settings (buildx keeps the
+// cp-builder instance under the docker config dir, $HOME/.docker by default).
+var basePassEnv = []string{
+	"PATH", "TMPDIR", "LANG", "LC_ALL", "HOME",
+	"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy",
+	"SSL_CERT_FILE", "SSL_CERT_DIR",
+	"DOCKER_HOST", "DOCKER_CONFIG", "DOCKER_CONTEXT", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY", "BUILDX_CONFIG",
+}
+
+// baseEnv keeps the parent entries named in basePassEnv, in parent order.
+func baseEnv(parent []string) []string {
+	return passEnv(parent, basePassEnv)
+}
+
+// passEnv keeps the parent entries whose name is in allowed.
+func passEnv(parent, allowed []string) []string {
+	var env []string
+	for _, kv := range parent {
+		k, _, ok := strings.Cut(kv, "=")
+		if ok && slices.Contains(allowed, k) {
+			env = append(env, kv)
+		}
+	}
+	return env
+}
 
 // gitPassEnv are the parent variables git may see: what it needs to find
 // programs, temp space, a proxy and CA certificates. Everything else, notably
@@ -40,20 +80,7 @@ var gitPassEnv = []string{
 // config nor ~/.netrc (read by git's libcurl) can supply credentials. System
 // and global config are off and git never prompts.
 func gitEnv(parent []string, home string) []string {
-	var env []string
-	for _, kv := range parent {
-		k, _, ok := strings.Cut(kv, "=")
-		if !ok {
-			continue
-		}
-		for _, allowed := range gitPassEnv {
-			if k == allowed {
-				env = append(env, kv)
-				break
-			}
-		}
-	}
-	return append(env, "HOME="+home, "XDG_CONFIG_HOME="+home,
+	return append(passEnv(parent, gitPassEnv), "HOME="+home, "XDG_CONFIG_HOME="+home,
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_TERMINAL_PROMPT=0")
 }
 
@@ -69,7 +96,39 @@ func (ExecRunner) Run(ctx context.Context, dir, name string, args ...string) (st
 			return "", fmt.Errorf("git: create empty HOME: %w", err)
 		}
 		cmd.Env = gitEnv(os.Environ(), home)
+	} else {
+		cmd.Env = baseEnv(os.Environ())
 	}
+	return run(ctx, cmd, name, args)
+}
+
+// errRunEnvGit: git keeps its own allow-listed env (PROD-F2).
+var errRunEnvGit = errors.New("RunEnv: git must use Run")
+
+// RunEnv runs a non-git command with the base env plus env (sorted by name;
+// a name in env replaces the base value). Errors name a refused variable,
+// never a value.
+func (ExecRunner) RunEnv(ctx context.Context, dir string, env map[string]string, name string, args ...string) (string, error) {
+	if name == "git" {
+		return "", errRunEnvGit
+	}
+	extra := make([]string, 0, len(env))
+	for _, k := range sortedKeys(env) {
+		if k == "" || strings.ContainsAny(k, "=\x00") {
+			return "", fmt.Errorf("RunEnv: invalid variable name %q", k)
+		}
+		extra = append(extra, k+"="+env[k])
+	}
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = dir
+	// os/exec keeps the last entry of a duplicated name, so env wins.
+	cmd.Env = append(baseEnv(os.Environ()), extra...)
+	return run(ctx, cmd, name, args)
+}
+
+// run is Run's and RunEnv's shared tail: bounded buffers, WaitDelay and the
+// error shape "<name> <subcommand>: <cause>: <stderr tail>".
+func run(ctx context.Context, cmd *exec.Cmd, name string, args []string) (string, error) {
 	cmd.WaitDelay = waitDelay
 	// SEC-1: bounded buffers, so a flood of output (a tenant build) cannot OOM the worker.
 	stdout := &headBuffer{max: maxStdout}
@@ -104,11 +163,23 @@ func firstArg(args []string) string {
 	return ""
 }
 
+// stderrCutNote replaces the dropped start of a stderr tail.
+const stderrCutNote = "[stderr truncated]"
+
+// tail keeps the last n bytes of s. When it cuts, the first kept line is
+// incomplete and is dropped as well (Plan 4 Task 6 SEC-R2-1): a value printed
+// across the cut would otherwise leave a suffix no scrubber form matches.
+// With no newline in the window, only the note is left.
 func tail(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[len(s)-n:]
+	w := s[len(s)-n:]
+	i := strings.IndexByte(w, '\n')
+	if i < 0 {
+		return stderrCutNote
+	}
+	return stderrCutNote + "\n" + w[i+1:]
 }
 
 const (

@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -61,6 +63,46 @@ func copyGolden(t *testing.T, name, dst string) {
 	}
 }
 
+// copyPlan is copyGolden for the plan file, plus what railpack 0.46.2 does
+// with the environment (Task 6 STAFF-1): every `--env NAME[=value]` name
+// (FromEnvs' `[A-Za-z0-9_+-]*` prefix) and every railpack.json "secrets"
+// entry (extra) becomes a top-level plan secret.
+func copyPlan(t *testing.T, golden string, args, extra []string) {
+	t.Helper()
+	dst := argAfter(args, "--plan-out")
+	copyGolden(t, "railpack-plan-"+golden+".json", dst)
+	data, err := os.ReadFile(dst)
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan map[string]any
+	if err := json.Unmarshal(data, &plan); err != nil {
+		t.Fatal(err)
+	}
+	secrets := slices.Clone(extra)
+	nameRe := regexp.MustCompile(`^[A-Za-z0-9_+\-]*`)
+	for i, a := range args {
+		if a == "--env" && i+1 < len(args) {
+			secrets = append(secrets, nameRe.FindString(args[i+1]))
+		}
+	}
+	if len(secrets) == 0 {
+		return
+	}
+	slices.Sort(secrets)
+	plan["secrets"] = slices.Compact(secrets)
+	out, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dst, out, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func isPrepare(c testutil.Call) bool {
 	return filepath.Base(c.Name) == "railpack" && len(c.Args) > 0 && c.Args[0] == "prepare"
 }
@@ -71,7 +113,7 @@ func isPrepare(c testutil.Call) bool {
 func fakePrepare(t *testing.T, golden string, ret error) *testutil.FakeRunner {
 	return &testutil.FakeRunner{Handle: func(c testutil.Call) (string, error) {
 		if isPrepare(c) {
-			copyGolden(t, "railpack-plan-"+golden+".json", argAfter(c.Args, "--plan-out"))
+			copyPlan(t, golden, c.Args, nil)
 			copyGolden(t, "railpack-info-"+golden+".json", argAfter(c.Args, "--info-out"))
 		}
 		return "", ret
@@ -635,7 +677,9 @@ func TestDetectPrepareArgs(t *testing.T) {
 			b := newDetectBuilder(r)
 			b.RailpackBin = "/opt/bin/railpack"
 			in := e.input(tc.dash)
-			in.BuildEnv = map[string]string{"API_KEY": sentinel, sentinel: "x"}
+			// Task 6: user variables pass as bare names after the commands,
+			// values only in the env record.
+			in.BuildEnv = map[string]string{"API_KEY": sentinel, "OTHER": "x"}
 			if _, err := b.Detect(context.Background(), in); err != nil {
 				t.Fatal(err)
 			}
@@ -645,8 +689,12 @@ func TestDetectPrepareArgs(t *testing.T) {
 			for _, kv := range tc.env {
 				want = append(want, "--env", kv)
 			}
+			want = append(want, "--env", "API_KEY", "--env", "OTHER")
 			if got.Name != "/opt/bin/railpack" || !slices.Equal(got.Args, want) {
 				t.Fatalf("argv = %s %q\nwant %q", got.Name, got.Args, want)
+			}
+			if !maps.Equal(got.Env, map[string]string{"API_KEY": sentinel, "OTHER": "x"}) {
+				t.Fatalf("prepare env %v", got.Env)
 			}
 			for i, a := range got.Args {
 				if strings.Contains(a, sentinel) {
@@ -662,25 +710,6 @@ func TestDetectPrepareArgs(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// Task 3 SEC-R2-1: Railpack turns debug logging on from RAILPACK_VERBOSE, and
-// its debug log prints GITHUB_TOKEN. ExecRunner passes the worker's env to
-// prepare (until Task 6's base env), so Detect refuses to run prepare at all
-// while the worker has it set.
-func TestDetectRefusesRailpackVerbose(t *testing.T) {
-	for _, v := range []string{"1", "", "false"} {
-		t.Setenv("RAILPACK_VERBOSE", v)
-		e := newDetectEnv(t, "express")
-		r := fakePrepare(t, "express", nil)
-		_, err := newDetectBuilder(r).Detect(context.Background(), e.input(store.ServiceSettings{}))
-		if !errors.Is(err, ErrWorkerMisconfigured) || err.Error() != "railpack prepare refused: worker misconfigured" {
-			t.Fatalf("%q: err = %v", v, err)
-		}
-		if len(prepareCalls(r)) != 0 {
-			t.Fatal("prepare must not run")
-		}
 	}
 }
 
@@ -804,7 +833,7 @@ func TestDetectScrubsPrepareOutput(t *testing.T) {
 			b := newDetectBuilder(r)
 			b.Log = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 			b.WorkRoot = workRoot
-			b.githubToken = token
+			b.GitHubToken = token
 			in := e.input(store.ServiceSettings{})
 			in.BuildEnv = map[string]string{"API_KEY": userVal, "ENV": short}
 			in.RepoURL = "https://u:" + repoPass + "@git.example.com/r.git"

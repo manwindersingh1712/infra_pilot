@@ -204,19 +204,28 @@ func registerWorkflowsAndActivities(r registry, acts *workflows.Activities) {
 // (CTO ruling 2026-12-30, SEC-1).
 const cacheKeyLabel = "build-cache-key"
 
+// secretsHashLabel is the DeriveKey label of the secrets-hash HMAC key
+// (Plan 4 Task 6).
+const secretsHashLabel = "build-secrets-hash"
+
 // newImageBuilder wires build.Builder from the config (STAFF-4: a field
 // dropped here would only fail at the first Railpack build). It derives the
-// cache-key secret from ENV_ENCRYPTION_KEY; the key and the derived secret
-// are never logged.
+// cache-key secret and the secrets-hash key from ENV_ENCRYPTION_KEY and sets
+// the Railpack GitHub token; none of them is ever logged.
 func newImageBuilder(cfg config.Config, r runtime.Runner, logger *slog.Logger) (build.Builder, error) {
 	secret, err := secrets.DeriveKey(cfg.EnvEncryptionKey, cacheKeyLabel)
 	if err != nil {
 		return build.Builder{}, fmt.Errorf("build cache key: %w", err)
 	}
+	hashKey, err := secrets.DeriveKey(cfg.EnvEncryptionKey, secretsHashLabel)
+	if err != nil {
+		return build.Builder{}, fmt.Errorf("build secrets-hash key: %w", err)
+	}
 	return build.Builder{R: r, Name: cfg.BuilderName, Memory: cfg.BuilderMemory, CPUs: cfg.BuilderCPUs,
 		BuildTimeout: cfg.BuildTimeout, MaxRepoBytes: cfg.MaxRepoBytes, Log: logger,
 		RailpackBin: cfg.RailpackBin, RailpackFrontend: cfg.RailpackFrontend(), PrepareTimeout: cfg.RailpackPrepareTimeout,
-		WorkRoot: cfg.BuildWorkdir, CacheKeySecret: secret}, nil
+		WorkRoot: cfg.BuildWorkdir, CacheKeySecret: secret, SecretsHashKey: hashKey,
+		GitHubToken: cfg.RailpackGitHubToken}, nil
 }
 
 // activityDeps are the collaborators of workflows.Activities.

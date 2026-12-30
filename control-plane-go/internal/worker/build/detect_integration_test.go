@@ -208,3 +208,35 @@ func TestDetectRealRefusesSymlinkEscape(t *testing.T) {
 		})
 	}
 }
+
+// Task 6: with the real CLI, a bare `--env K` takes K's value from prepare's
+// process env (RunEnv): the plan lists the allowed names as secrets, honours
+// a documented RAILPACK_* name, never holds a value, and a denied name stays
+// out of the plan.
+func TestDetectRealPassesVariablesByName(t *testing.T) {
+	bin := railpackForTest(t)
+	e := newDetectEnv(t, "express")
+	b := Builder{R: runtime.ExecRunner{}, Name: "cp-builder", RailpackBin: bin, Log: slog.New(slog.DiscardHandler)}
+	in := e.input(store.ServiceSettings{})
+	in.BuildEnv = map[string]string{"MY_VAR": "s3ntinel-VALUE-9f", "RAILPACK_PACKAGES": "jq", "DOCKER_HOST": "tcp://s3ntinel-VALUE-9f"}
+	res, err := b.Detect(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(res.PlanPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan struct {
+		Secrets []string `json:"secrets"`
+	}
+	if err := json.Unmarshal(raw, &plan); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(plan.Secrets, []string{"MY_VAR", "RAILPACK_PACKAGES"}) {
+		t.Fatalf("plan secrets %q", plan.Secrets)
+	}
+	if strings.Contains(string(raw), "s3ntinel") || !strings.Contains(string(raw), "jq") {
+		t.Fatalf("plan: value present or RAILPACK_PACKAGES ignored")
+	}
+}

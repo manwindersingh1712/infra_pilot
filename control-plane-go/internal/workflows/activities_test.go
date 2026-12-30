@@ -500,6 +500,26 @@ func realBuildRunner(t *testing.T, extra map[string]string) *testutil.FakeRunner
 		case c.Name == "railpack":
 			copyFile(filepath.Join(buildTestdata, "railpack-plan-express.json"), argAfter(c.Args, "--plan-out"))
 			copyFile(filepath.Join(buildTestdata, "railpack-info-express.json"), argAfter(c.Args, "--info-out"))
+			// Like railpack 0.46.2: every --env name is a plan secret (Task 6
+			// STAFF-1), and buildx must supply each.
+			var names []string
+			for i, a := range c.Args {
+				if a == "--env" && i+1 < len(c.Args) {
+					name, _, _ := strings.Cut(c.Args[i+1], "=")
+					names = append(names, name)
+				}
+			}
+			if len(names) > 0 {
+				p := argAfter(c.Args, "--plan-out")
+				var plan map[string]any
+				data, _ := os.ReadFile(p)
+				if err := json.Unmarshal(data, &plan); err != nil {
+					t.Error(err)
+				}
+				plan["secrets"] = names
+				data, _ = json.Marshal(plan)
+				_ = os.WriteFile(p, data, 0o600)
+			}
 		}
 		return "", nil
 	}}
@@ -519,7 +539,8 @@ func TestBuildImageWithRealBuilderCarriesRepoFileSettings(t *testing.T) {
 	e.acts.Cfg.BuildWorkdir = work
 	r := realBuildRunner(t, map[string]string{"railway.json": `{"deploy":{"healthcheckPath":"/health"}}`})
 	e.acts.Builder = build.Builder{R: r, Name: "cp-builder", Log: slog.New(slog.DiscardHandler), RailpackBin: "railpack",
-		RailpackFrontend: "ghcr.io/railwayapp/railpack-frontend:v0.46.2", WorkRoot: work, CacheKeySecret: bytes.Repeat([]byte{3}, 32)}
+		RailpackFrontend: "ghcr.io/railwayapp/railpack-frontend:v0.46.2", WorkRoot: work, CacheKeySecret: bytes.Repeat([]byte{3}, 32),
+		SecretsHashKey: bytes.Repeat([]byte{4}, 32)}
 	val, err := e.run(t, e.acts.BuildImage, BuildInput{DeploymentID: j.DeploymentID})
 	if err != nil {
 		t.Fatal(err)
@@ -544,6 +565,23 @@ func TestBuildImageWithRealBuilderCarriesRepoFileSettings(t *testing.T) {
 			strings.Contains(c, " --build-arg cache-key="+build.CacheKey(bytes.Repeat([]byte{3}, 32), j.ServiceID)+" ")
 	}) {
 		t.Fatalf("commands:\n%s", strings.Join(r.Commands(), "\n"))
+	}
+	// Task 6: the decrypted variable reaches buildx as a BuildKit secret
+	// (value only in the env record) and prepare by name.
+	for _, c := range r.Calls() {
+		switch {
+		case c.Name == "docker" && len(c.Args) > 1 && c.Args[1] == "build":
+			if !slices.Contains(c.Args, "id=API_KEY,env=CP_BUILD_SECRET_0") || c.Env["CP_BUILD_SECRET_0"] != sentinel {
+				t.Fatalf("buildx %q env keys %d", c.Args, len(c.Env))
+			}
+		case c.Name == "railpack":
+			if !slices.Contains(c.Args, "API_KEY") || c.Env["API_KEY"] != sentinel {
+				t.Fatalf("prepare %q", c.Args)
+			}
+		}
+		if slices.ContainsFunc(c.Args, func(a string) bool { return strings.Contains(a, sentinel) }) {
+			t.Fatalf("%s: a value reached the argv", c)
+		}
 	}
 }
 

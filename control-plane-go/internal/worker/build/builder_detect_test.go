@@ -38,6 +38,12 @@ type detectRunner struct {
 	buildArgs []string
 	buildDir  string
 	plan      string
+	// planSecrets stand for a railpack.json "secrets" list: the fake
+	// prepare adds them to the plan's secrets (STAFF-1).
+	planSecrets []string
+	// buildErr, pushErr and ensureErr make the buildx build, docker push and
+	// buildx inspect/create fail.
+	buildErr, pushErr, ensureErr error
 }
 
 func newDetectRunner(t *testing.T, fixture, golden string, extra map[string]string) *detectRunner {
@@ -60,7 +66,7 @@ func newDetectRunner(t *testing.T, fixture, golden string, extra map[string]stri
 		case c.Name == "git" && gitSub(c.Args) == "rev-parse":
 			return fakeSha, nil
 		case isPrepare(c):
-			copyGolden(t, "railpack-plan-"+golden+".json", argAfter(c.Args, "--plan-out"))
+			copyPlan(t, golden, c.Args, d.planSecrets)
 			copyGolden(t, "railpack-info-"+golden+".json", argAfter(c.Args, "--info-out"))
 		case c.Name == "docker" && len(c.Args) > 1 && c.Args[1] == "build":
 			d.buildArgs, d.buildDir = slices.Clone(c.Args), c.Dir
@@ -68,6 +74,11 @@ func newDetectRunner(t *testing.T, fixture, golden string, extra map[string]stri
 				b, _ := os.ReadFile(p)
 				d.plan = string(b)
 			}
+			return "", d.buildErr
+		case c.Name == "docker" && len(c.Args) > 0 && c.Args[0] == "push":
+			return "", d.pushErr
+		case c.Name == "docker" && len(c.Args) > 1 && (c.Args[1] == "inspect" || c.Args[1] == "create"):
+			return "", d.ensureErr
 		}
 		return "", nil
 	}}
@@ -77,6 +88,7 @@ func newDetectRunner(t *testing.T, fixture, golden string, extra map[string]stri
 func newRailpackBuilder(r *testutil.FakeRunner) Builder {
 	b := newBuilder(r)
 	b.RailpackBin, b.RailpackFrontend, b.CacheKeySecret = "railpack", testFrontend, testCacheSecret
+	b.SecretsHashKey = testHashKey
 	return b
 }
 

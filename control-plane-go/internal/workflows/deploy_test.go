@@ -214,6 +214,53 @@ func TestDeployCarriesBuildOutputToTheDeployPhase(t *testing.T) {
 	}
 }
 
+// Plan 4 Task 8 (Task 1 review STAFF-1): LoadJob has no providers yet, the
+// build's providers reach the real RunContainer, so a node build's container
+// gets NODE_ENV=production and a python build's does not; both get PORT=8080.
+func TestDeployNodeEnvFollowsBuildProviders(t *testing.T) {
+	for _, tc := range []struct {
+		provider string
+		wantNode bool
+	}{{"node", true}, {"python", false}} {
+		t.Run(tc.provider, func(t *testing.T) {
+			e := newEnv(t)
+			e.docker.portErr = errors.New("no exposed ports") // a Railpack image exposes none
+			job := e.job(t, store.TypeApp)
+			job.RepoURL = nil
+			job.Providers = []string{}
+
+			env, tr := newWorkflowEnv(), &trace{}
+			var a *Activities
+			env.OnActivity(a.BuildImage, mock.Anything, mock.Anything).Return(func(_ context.Context, in BuildInput) (BuildOutput, error) {
+				tr.rec("build", in)
+				return BuildOutput{Image: "reg/" + job.ServiceID + ":main", Builder: "railpack", Providers: []string{tc.provider}}, nil
+			}).Once()
+			var ran store.Job
+			env.OnActivity(a.RunContainer, mock.Anything, mock.Anything).Return(func(ctx context.Context, in RunInput) (RunResult, error) {
+				tr.rec("run", in)
+				ran = in.Job
+				return e.acts.RunContainer(ctx, in)
+			}).Once()
+			mockAll(env, tr, job)
+			env.ExecuteWorkflow(DeployWorkflow, job.DeploymentID)
+
+			if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+				t.Fatalf("err = %v", env.GetWorkflowError())
+			}
+			if !slices.Equal(ran.Providers, []string{tc.provider}) {
+				t.Fatalf("RunContainer providers %v", ran.Providers)
+			}
+			spec := e.docker.specs[0]
+			if node, ok := spec.Env["NODE_ENV"]; ok != tc.wantNode || (ok && node != "production") {
+				t.Fatalf("NODE_ENV %q set=%v", node, ok)
+			}
+			if spec.Env["PORT"] != "8080" || spec.ContainerPort != DefaultAppPort {
+				t.Fatalf("PORT %q port %d", spec.Env["PORT"], spec.ContainerPort)
+			}
+		})
+	}
+}
+
 // A run from before Task 5 (no "build-info" marker) keeps the old path: only
 // the image is used, MarkBuilt gets no builder or info, the loaded providers
 // and settings stay. Its BuildImage may run on an upgraded worker and return

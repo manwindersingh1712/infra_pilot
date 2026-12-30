@@ -46,6 +46,7 @@ type fakeDocker struct {
 	volumes   map[string]bool
 	probeFail int // failing probes before success; -1 = always fail
 	port      int
+	exposed   []int // ExposedPorts result; nil means [port]
 	portErr   error
 	used      map[int]bool
 	usedErr   error
@@ -61,7 +62,20 @@ func (f *fakeDocker) rec(s string) {
 
 func (f *fakeDocker) Pull(_ context.Context, image string) error { f.rec("pull " + image); return nil }
 func (f *fakeDocker) DetectContainerPort(context.Context, string) (int, error) {
+	f.rec("detect")
 	return f.port, f.portErr
+}
+
+// ExposedPorts returns exposed when set, else the single detect port.
+func (f *fakeDocker) ExposedPorts(context.Context, string) ([]int, error) {
+	f.rec("exposed")
+	if f.portErr != nil {
+		return nil, f.portErr
+	}
+	if f.exposed != nil {
+		return f.exposed, nil
+	}
+	return []int{f.port}, nil
 }
 func (f *fakeDocker) Run(_ context.Context, s runtime.RunSpec) (string, error) {
 	if err := s.Validate(); err != nil { // the real Docker.Run validates first
@@ -1052,6 +1066,158 @@ func TestRunContainerTwiceForOneDeployment(t *testing.T) {
 	}
 	if len(e.docker.specs) != 2 || e.docker.specs[0].Name != e.docker.specs[1].Name {
 		t.Fatalf("specs %+v", e.docker.specs)
+	}
+}
+
+// Plan 4 Task 8: app (and image) services get PORT and the container port
+// from the target port, else the owner's PORT, else DefaultAppPort; NODE_ENV
+// only for a node build. Legacy types keep EXPOSE, then DEFAULT_CONTAINER_PORT.
+func TestRunContainerPort(t *testing.T) {
+	type row struct {
+		name      string
+		typ       string
+		target    *int
+		userPort  *string
+		providers []string
+		exposed   []int // nil: the image exposes nothing
+		wantPort  int
+		wantEnv   string // PORT in the container env; "" = not set
+		wantNode  bool
+		wantWarn  []string
+	}
+	p := func(n int) *int { return &n }
+	s := func(v string) *string { return &v }
+	rows := []row{
+		{name: "app default", typ: store.TypeApp, providers: []string{}, wantPort: 8080, wantEnv: "8080"},
+		{name: "app target port", typ: store.TypeApp, target: p(3000), providers: []string{}, wantPort: 3000, wantEnv: "3000"},
+		{name: "app user PORT", typ: store.TypeApp, userPort: s("5000"), providers: []string{}, wantPort: 5000, wantEnv: "5000"},
+		{name: "target beats user PORT", typ: store.TypeApp, target: p(3000), userPort: s("5000"), providers: []string{}, wantPort: 3000, wantEnv: "5000"},
+		{name: "node build", typ: store.TypeApp, providers: []string{"node"}, wantPort: 8080, wantEnv: "8080", wantNode: true},
+		{name: "python build", typ: store.TypeApp, providers: []string{"python"}, wantPort: 8080, wantEnv: "8080"},
+		{name: "image exposes another port", typ: store.TypeApp, providers: []string{}, exposed: []int{80}, wantPort: 8080, wantEnv: "8080",
+			wantWarn: []string{"Image declares port 80 (EXPOSE); the app was given PORT=8080. This is fine if the app reads PORT. If it does not answer, set Target port to 80 in Settings."}},
+		{name: "exposed port with user PORT", typ: store.TypeApp, userPort: s("5000"), providers: []string{}, exposed: []int{80}, wantPort: 5000, wantEnv: "5000",
+			wantWarn: []string{"Image declares port 80 (EXPOSE); the app was given PORT=5000. This is fine if the app reads PORT. If it does not answer, set Target port to 80 in Settings."}},
+		{name: "exposes the same port", typ: store.TypeApp, providers: []string{}, exposed: []int{8080}, wantPort: 8080, wantEnv: "8080"},
+		{name: "exposes several ports", typ: store.TypeApp, providers: []string{}, exposed: []int{80, 443}, wantPort: 8080, wantEnv: "8080"},
+		{name: "target port silences the warning", typ: store.TypeApp, target: p(3000), providers: []string{}, exposed: []int{80}, wantPort: 3000, wantEnv: "3000"},
+		{name: "legacy react EXPOSE 80", typ: store.TypeReact, target: p(3000), providers: []string{}, exposed: []int{80}, wantPort: 80, wantNode: true},
+		{name: "legacy nodejs no EXPOSE", typ: store.TypeNodejs, providers: []string{}, wantPort: 3080, wantNode: true},
+		{name: "legacy docker keeps NODE_ENV", typ: store.TypeDocker, providers: []string{}, exposed: []int{5000}, wantPort: 5000, wantNode: true},
+		{name: "legacy keeps user PORT as is", typ: store.TypeNodejs, userPort: s("abc"), providers: []string{}, exposed: []int{3000}, wantPort: 3000, wantEnv: "abc", wantNode: true},
+	}
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			e := newEnv(t)
+			ctx := context.Background()
+			if r.exposed == nil {
+				e.docker.portErr = errors.New("no exposed ports")
+			} else {
+				e.docker.port, e.docker.exposed = r.exposed[0], r.exposed
+			}
+			j := e.job(t, r.typ)
+			image := "reg:5001/" + j.ServiceID + ":main"
+			j.Image = &image
+			j.Settings.TargetPort = r.target
+			j.Providers = r.providers
+			if r.userPort != nil {
+				enc, err := e.acts.Secrets.Encrypt(*r.userPort)
+				mustT(t, err)
+				mustT(t, upsertErr(e.st.UpsertEnvVar(ctx, j.ServiceID, "PORT", enc)))
+			}
+			val, err := e.run(t, e.acts.RunContainer, RunInput{Job: j, Network: "n"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var res RunResult
+			mustT(t, val.Get(&res))
+			spec := e.docker.specs[0]
+			gotEnv, hasPort := spec.Env["PORT"]
+			if spec.ContainerPort != r.wantPort || res.ContainerPort != r.wantPort || gotEnv != r.wantEnv || hasPort != (r.wantEnv != "") {
+				t.Fatalf("port %d/%d env PORT %q (set %v), want %d %q", spec.ContainerPort, res.ContainerPort, gotEnv, hasPort, r.wantPort, r.wantEnv)
+			}
+			if node, ok := spec.Env["NODE_ENV"]; ok != r.wantNode || (ok && node != "production") {
+				t.Fatalf("NODE_ENV %q set=%v, want set=%v", node, ok, r.wantNode)
+			}
+			// STAFF-3: the warning's inspect runs only for app/image without a
+			// target port; legacy types use DetectContainerPort only.
+			legacy := store.IsLegacyBuildType(r.typ)
+			if got := slices.Contains(e.docker.calls, "exposed"); got != (!legacy && r.target == nil) {
+				t.Fatalf("ExposedPorts called=%v, calls %v", got, e.docker.calls)
+			}
+			if got := slices.Contains(e.docker.calls, "detect"); got != legacy {
+				t.Fatalf("DetectContainerPort called=%v, calls %v", got, e.docker.calls)
+			}
+			d, err := e.st.GetDeployment(ctx, j.DeploymentID)
+			mustT(t, err)
+			if !slices.Equal(d.Warnings, r.wantWarn) && (len(d.Warnings) != 0 || len(r.wantWarn) != 0) {
+				t.Fatalf("warnings %q, want %q", d.Warnings, r.wantWarn)
+			}
+		})
+	}
+}
+
+// A retried RunContainer records its warning once.
+func TestRunContainerPortWarningOnceOnRetry(t *testing.T) {
+	e := newEnv(t)
+	e.docker.port, e.docker.exposed = 80, []int{80}
+	j := e.job(t, store.TypeApp)
+	image := "reg:5001/" + j.ServiceID + ":main"
+	j.Image = &image
+	for range 2 {
+		if _, err := e.run(t, e.acts.RunContainer, RunInput{Job: j, Network: "n"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d, err := e.st.GetDeployment(context.Background(), j.DeploymentID)
+	mustT(t, err)
+	if !slices.Equal(d.Warnings, []string{"Image declares port 80 (EXPOSE); the app was given PORT=8080. This is fine if the app reads PORT. If it does not answer, set Target port to 80 in Settings."}) {
+		t.Fatalf("warnings %q", d.Warnings)
+	}
+}
+
+// An owner PORT that is not a port fails the deploy, non-retryable, before
+// the pull, and the error does not echo the value.
+func TestRunContainerInvalidPortVariable(t *testing.T) {
+	for _, bad := range []string{"abc", "0", "65536", "", " 80", "+80", "80.0", "-1", "99999999999999999999"} {
+		e := newEnv(t)
+		ctx := context.Background()
+		j := e.job(t, store.TypeApp)
+		image := "reg:5001/" + j.ServiceID + ":main"
+		j.Image = &image
+		enc, err := e.acts.Secrets.Encrypt(bad)
+		mustT(t, err)
+		mustT(t, upsertErr(e.st.UpsertEnvVar(ctx, j.ServiceID, "PORT", enc)))
+		_, err = e.run(t, e.acts.RunContainer, RunInput{Job: j, Network: "n"})
+		if !isNonRetryableType(err, "InvalidPortVariable") || !strings.Contains(err.Error(), "invalid_port_variable") {
+			t.Fatalf("PORT=%q: err %v", bad, err)
+		}
+		var appErr *temporal.ApplicationError
+		if !errors.As(err, &appErr) || (bad != "" && strings.Contains(appErr.Message(), bad)) {
+			t.Fatalf("PORT=%q: error echoes the value: %v", bad, err)
+		}
+		if len(e.docker.calls) != 0 {
+			t.Fatalf("PORT=%q: docker called: %v", bad, e.docker.calls)
+		}
+	}
+}
+
+// SEC-2 (Plan 4 Task 8): the target port is range-checked where it is used,
+// not only by the DB CHECK and svcconfig.Validate.
+func TestRunContainerInvalidTargetPort(t *testing.T) {
+	for _, bad := range []int{0, -1, 65536, 70000} {
+		e := newEnv(t)
+		j := e.job(t, store.TypeApp)
+		image := "reg:5001/" + j.ServiceID + ":main"
+		j.Image = &image
+		j.Settings.TargetPort = &bad
+		_, err := e.run(t, e.acts.RunContainer, RunInput{Job: j, Network: "n"})
+		if !isNonRetryableType(err, "InvalidTargetPort") || !strings.Contains(err.Error(), "invalid_target_port") {
+			t.Fatalf("target %d: err %v", bad, err)
+		}
+		if len(e.docker.calls) != 0 {
+			t.Fatalf("target %d: docker called: %v", bad, e.docker.calls)
+		}
 	}
 }
 

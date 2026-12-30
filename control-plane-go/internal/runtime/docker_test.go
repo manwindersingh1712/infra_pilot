@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,13 +17,32 @@ func newDocker(r Runner) Docker {
 }
 
 func TestParseExposedPortsPicksLowest(t *testing.T) {
-	p, err := parseExposedPorts(`{"8080/tcp":{},"3000/tcp":{},"9229/udp":{}}` + "\n")
-	if err != nil || p != 3000 {
-		t.Fatalf("p=%d err=%v", p, err)
+	p, err := parseExposedPorts(`{"8080/tcp":{},"3000/tcp":{},"9229/udp":{},"8080/udp":{}}` + "\n")
+	if err != nil || !slices.Equal(p, []int{3000, 8080, 9229}) {
+		t.Fatalf("p=%v err=%v", p, err)
 	}
-	for _, raw := range []string{"", "null\n", "{}"} {
+	// SEC-1 (Plan 4 Task 8): EXPOSE keys come from the image; a key that is
+	// not a plain 1..65535 number is ignored like a non-numeric one.
+	p, err = parseExposedPorts(`{"-5/tcp":{},"0/tcp":{},"70000/tcp":{},"+81/tcp":{}," 82/tcp":{},"083/tcp":{},"8080/tcp":{}}`)
+	if err != nil || !slices.Equal(p, []int{83, 8080}) {
+		t.Fatalf("bad keys kept: p=%v err=%v", p, err)
+	}
+	for _, raw := range []string{"", "null\n", "{}", `{"-5/tcp":{},"0/tcp":{},"70000/tcp":{}}`} {
 		if _, err := parseExposedPorts(raw); err == nil {
 			t.Errorf("parseExposedPorts(%q) should fail", raw)
+		}
+	}
+}
+
+func TestParsePort(t *testing.T) {
+	for v, want := range map[string]int{"1": 1, "80": 80, "08080": 8080, "65535": 65535} {
+		if p, ok := ParsePort(v); !ok || p != want {
+			t.Errorf("ParsePort(%q) = %d, %v", v, p, ok)
+		}
+	}
+	for _, v := range []string{"", "0", "-5", "+80", " 80", "80 ", "80.0", "65536", "70000", "000080", "abc", "99999999999999999999"} {
+		if _, ok := ParsePort(v); ok {
+			t.Errorf("ParsePort(%q) accepted", v)
 		}
 	}
 }
@@ -212,10 +232,14 @@ func TestDetectContainerPortAndPull(t *testing.T) {
 	if p, err := d.DetectContainerPort(context.Background(), "img"); err != nil || p != 8080 {
 		t.Fatalf("p=%d err=%v", p, err)
 	}
+	if p, err := d.ExposedPorts(context.Background(), "img"); err != nil || !slices.Equal(p, []int{8080}) {
+		t.Fatalf("ExposedPorts p=%v err=%v", p, err)
+	}
 	if err := d.Pull(context.Background(), "img"); err != nil {
 		t.Fatal(err)
 	}
 	cmds := r.Commands()
+	cmds = slices.Delete(cmds, 1, 2) // the ExposedPorts inspect
 	if cmds[0] != "docker image inspect img --format {{json .Config.ExposedPorts}}" || cmds[1] != "docker pull img" {
 		t.Fatalf("cmds = %v", cmds)
 	}
@@ -337,6 +361,7 @@ func TestRejectsUnsafeArgumentsBeforeDocker(t *testing.T) {
 		"run empty image": func(d Docker) error { _, err := d.Run(ctx, spec(func(s *RunSpec) { s.Image = "" })); return err },
 		"pull":            func(d Docker) error { return d.Pull(ctx, "--all-tags") },
 		"detect port":     func(d Docker) error { _, err := d.DetectContainerPort(ctx, "-f"); return err },
+		"exposed ports":   func(d Docker) error { _, err := d.ExposedPorts(ctx, "-f"); return err },
 		"remove":          func(d Docker) error { return d.Remove(ctx, "-v") },
 		"network":         func(d Docker) error { return d.EnsureNetwork(ctx, "--internal") },
 		"attach nginx":    func(d Docker) error { return d.AttachNginx(ctx, "--internal") },

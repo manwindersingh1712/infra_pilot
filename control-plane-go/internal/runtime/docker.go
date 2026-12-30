@@ -58,35 +58,60 @@ func (d Docker) Pull(ctx context.Context, image string) error {
 
 // DetectContainerPort returns the lowest port the image EXPOSEs.
 func (d Docker) DetectContainerPort(ctx context.Context, image string) (int, error) {
-	if err := checkImage(image); err != nil {
+	ports, err := d.ExposedPorts(ctx, image)
+	if err != nil {
 		return 0, err
+	}
+	return ports[0], nil
+}
+
+// ExposedPorts returns the image's EXPOSEd ports, sorted and without
+// duplicates (tcp and udp of one number count once). An image that exposes
+// none is an error.
+func (d Docker) ExposedPorts(ctx context.Context, image string) ([]int, error) {
+	if err := checkImage(image); err != nil {
+		return nil, err
 	}
 	out, err := d.R.Run(ctx, "", "docker", "image", "inspect", image, "--format", "{{json .Config.ExposedPorts}}")
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	return parseExposedPorts(out)
 }
 
-func parseExposedPorts(raw string) (int, error) {
+func parseExposedPorts(raw string) ([]int, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || raw == "null" {
-		return 0, errNoExposedPorts
+		return nil, errNoExposedPorts
 	}
 	var exposed map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(raw), &exposed); err != nil {
-		return 0, fmt.Errorf("parse exposed ports: %w", err)
+		return nil, fmt.Errorf("parse exposed ports: %w", err)
 	}
+	// The keys come from the image config, which the image author controls:
+	// keep only plain 1..65535 numbers (SEC-1, Plan 4 Task 8).
 	var ports []int
 	for k := range exposed {
-		if p, err := strconv.Atoi(strings.SplitN(k, "/", 2)[0]); err == nil {
+		if p, ok := ParsePort(strings.SplitN(k, "/", 2)[0]); ok {
 			ports = append(ports, p)
 		}
 	}
 	if len(ports) == 0 {
-		return 0, errNoExposedPorts
+		return nil, errNoExposedPorts
 	}
-	return slices.Min(ports), nil
+	slices.Sort(ports)
+	return slices.Compact(ports), nil
+}
+
+// ParsePort accepts only ASCII digits (no sign, space or "+"; at most 5)
+// with a value from 1 to 65535. It is the one port rule for EXPOSE keys and
+// a service's PORT variable.
+func ParsePort(v string) (int, bool) {
+	if v == "" || len(v) > 5 || strings.TrimLeft(v, "0123456789") != "" {
+		return 0, false
+	}
+	p, err := strconv.Atoi(v)
+	return p, err == nil && p >= 1 && p <= 65535
 }
 
 // Run replaces any container with the same name and starts a new one

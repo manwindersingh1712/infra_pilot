@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,6 +32,8 @@ import (
 type ContainerRuntime interface {
 	Pull(ctx context.Context, image string) error
 	DetectContainerPort(ctx context.Context, image string) (int, error)
+	// ExposedPorts lists the image's EXPOSEd ports, sorted, without duplicates.
+	ExposedPorts(ctx context.Context, image string) ([]int, error)
 	Run(ctx context.Context, spec runtime.RunSpec) (string, error)
 	Remove(ctx context.Context, name string) error
 	EnsureNetwork(ctx context.Context, name string) error
@@ -80,7 +83,7 @@ type ActivityConfig struct {
 
 	RegistryHost         string
 	BuildWorkdir         string
-	DefaultContainerPort int
+	DefaultContainerPort int // legacy types without EXPOSE; app/image use DefaultAppPort
 	PortStart, PortEnd   int
 	ExposeManagedPorts   bool
 	LegacyVolumeRoot     string
@@ -726,7 +729,19 @@ func (a *Activities) RunContainer(ctx context.Context, in RunInput) (RunResult, 
 			return RunResult{}, temporal.NewNonRetryableApplicationError("image_not_built_yet", "ImageMissing", nil)
 		}
 		spec.Image = *job.Image
-		spec.Env = merge(map[string]string{"NODE_ENV": "production"}, env)
+		legacy := store.IsLegacyBuildType(job.ServiceType)
+		base := map[string]string{}
+		if legacy || slices.Contains(job.Providers, "node") {
+			base["NODE_ENV"] = "production"
+		}
+		appPort := 0 // app/image services only (Plan 4 Task 8); legacy types keep EXPOSE
+		if !legacy {
+			if appPort, err = appContainerPort(job.Settings.TargetPort, env); err != nil {
+				return RunResult{}, err
+			}
+			base["PORT"] = strconv.Itoa(appPort) // the owner's own PORT (merged below) wins
+		}
+		spec.Env = merge(base, env)
 		// Node-era env rows were never validated: fail before the slow pull.
 		if err := spec.Validate(); err != nil {
 			return RunResult{}, temporal.NewNonRetryableApplicationError(err.Error(), "InvalidSpec", nil)
@@ -734,11 +749,18 @@ func (a *Activities) RunContainer(ctx context.Context, in RunInput) (RunResult, 
 		if err := a.Docker.Pull(ctx, spec.Image); err != nil {
 			return RunResult{}, err
 		}
-		port, err := a.Docker.DetectContainerPort(ctx, spec.Image)
-		if err != nil {
-			port = a.Cfg.DefaultContainerPort
+		if legacy {
+			port, err := a.Docker.DetectContainerPort(ctx, spec.Image)
+			if err != nil {
+				port = a.Cfg.DefaultContainerPort
+			}
+			spec.ContainerPort = port
+		} else {
+			spec.ContainerPort = appPort
+			if job.Settings.TargetPort == nil {
+				a.warnExposedPort(ctx, job, spec.Image, appPort)
+			}
 		}
-		spec.ContainerPort = port
 		spec.CapAdd = TenantCaps
 	}
 
@@ -756,6 +778,53 @@ func (a *Activities) RunContainer(ctx context.Context, in RunInput) (RunResult, 
 		res.HostPort = &p
 	}
 	return res, nil
+}
+
+// DefaultAppPort is the PORT an app or image service gets when neither a
+// target port nor its own PORT variable is set (Railway's default). Legacy
+// types keep DEFAULT_CONTAINER_PORT (ActivityConfig.DefaultContainerPort).
+const DefaultAppPort = 8080
+
+// appContainerPort picks an app/image service's port: the target port
+// setting, else the owner's PORT variable, else DefaultAppPort. A PORT that is
+// not a plain number from 1 to 65535, or a target port outside that range, is
+// a non-retryable error; the message never repeats the value.
+func appContainerPort(target *int, env map[string]string) (int, error) {
+	if target != nil {
+		// The DB CHECK and svcconfig.Validate already bound it; checked again
+		// here because the value arrives as workflow input (SEC-2).
+		if *target < 1 || *target > 65535 {
+			return 0, temporal.NewNonRetryableApplicationError(
+				"invalid_target_port: the target port must be from 1 to 65535", "InvalidTargetPort", nil)
+		}
+		return *target, nil
+	}
+	v, ok := env["PORT"]
+	if !ok {
+		return DefaultAppPort, nil
+	}
+	if p, ok := runtime.ParsePort(v); ok {
+		return p, nil
+	}
+	return 0, temporal.NewNonRetryableApplicationError(
+		"invalid_port_variable: the PORT variable must be a whole number from 1 to 65535", "InvalidPortVariable", nil)
+}
+
+// warnExposedPort records a deployment warning when the image EXPOSEs exactly
+// one port and it is not the port the app was told. The text holds ports and
+// fixed wording only. An image without EXPOSE, or a failed inspect, records
+// nothing; a failed store write is logged. Neither fails the deploy: the
+// warning is advice.
+func (a *Activities) warnExposedPort(ctx context.Context, job store.Job, image string, port int) {
+	exposed, err := a.Docker.ExposedPorts(ctx, image)
+	if err != nil || len(exposed) != 1 || exposed[0] == port {
+		return
+	}
+	msg := fmt.Sprintf("Image declares port %d (EXPOSE); the app was given PORT=%d. This is fine if the app reads PORT. "+
+		"If it does not answer, set Target port to %d in Settings.", exposed[0], port, exposed[0])
+	if err := a.Store.AddDeploymentWarning(ctx, job.DeploymentID, msg); err != nil {
+		a.Log.Warn("recording the exposed-port warning failed", "deploymentId", job.DeploymentID, "serviceId", job.ServiceID, "error", err)
+	}
 }
 
 // WaitHealthy polls a TCP probe until the container accepts connections or

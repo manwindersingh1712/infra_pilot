@@ -29,3 +29,6 @@ IMPLEMENTATION_PLAN.md
 /control-plane-go/api
 /control-plane-go/worker
 /control-plane-go/migrate
+
+# per-bot scratch space (October flow)
+.scratch/

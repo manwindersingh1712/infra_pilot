@@ -45,3 +45,8 @@
   - The user asked about october.dev (a multi-agent desktop harness) as a possible harness for this role process. Suggested piloting it on one small task; no decision yet.
   - The user chose to keep the old commits that carry the Claude co-author line (2026-10-07..15); no history rewrite.
   - **Exact next step: Plan 4 Task 8** (`PORT` injection and target port). Normal gate, plus Product.
+- 2026-12-30: Task 8 DONE.
+  - Commits: `408200a`, `a1d4113`, then fix round `511cf88`..`fd89de1`. Record: `review/plan4/task-8.md`.
+  - App and image services get `PORT` (default 8080); legacy types are unchanged.
+  - October setup docs written (`docs/superpowers/october/`, `29be5e7`) at the user's request; suggested piloting on Task 9 or later.
+  - **Exact next step: Plan 4 Task 9** (listening-port discovery). Normal gate, plus Product.

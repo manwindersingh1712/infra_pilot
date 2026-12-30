@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -629,6 +631,38 @@ func TestAddDeploymentWarning(t *testing.T) {
 	got, _ = st.GetDeployment(ctx, d.ID)
 	if len(got.Warnings) != 3 || got.Warnings[2] != odd {
 		t.Fatalf("warnings %#v", got.Warnings)
+	}
+	if err := st.AddDeploymentWarning(ctx, "missing", "x"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("missing: %v", err)
+	}
+}
+
+// Plan 4 Task 8 (Task 1 review SEC-4): at most 20 warnings per deployment
+// (later ones are dropped, not an error), each cut to 500 characters, and a
+// warning already present is not added again (an activity retry repeats it).
+func TestAddDeploymentWarningCapTruncateDedupe(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	d, _ := st.CreateDeployment(ctx, f.ServiceID, "main")
+
+	long := strings.Repeat("é", 600) // 600 characters, 1200 bytes
+	for _, w := range []string{long, long, "w1", "w1"} {
+		if err := st.AddDeploymentWarning(ctx, d.ID, w); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, _ := st.GetDeployment(ctx, d.ID)
+	if len(got.Warnings) != 2 || got.Warnings[0] != strings.Repeat("é", 500) || got.Warnings[1] != "w1" {
+		t.Fatalf("warnings %d %q", len(got.Warnings), got.Warnings)
+	}
+	for i := range 30 {
+		if err := st.AddDeploymentWarning(ctx, d.ID, fmt.Sprintf("n%d", i)); err != nil {
+			t.Fatalf("warning %d: %v", i, err)
+		}
+	}
+	got, _ = st.GetDeployment(ctx, d.ID)
+	if len(got.Warnings) != store.MaxDeploymentWarnings || got.Warnings[19] != "n17" {
+		t.Fatalf("warnings %d %q", len(got.Warnings), got.Warnings)
 	}
 	if err := st.AddDeploymentWarning(ctx, "missing", "x"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("missing: %v", err)

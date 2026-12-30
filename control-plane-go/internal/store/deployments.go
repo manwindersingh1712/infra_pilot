@@ -183,13 +183,36 @@ func (s *Store) MarkBuilt(ctx context.Context, id, image string, builder string,
 	return rowRequired(tag, err)
 }
 
-// AddDeploymentWarning appends msg to the deployment's warnings (a JSON
-// array of strings).
+// MaxDeploymentWarnings and MaxDeploymentWarningChars bound a deployment's
+// warnings (Plan 4 Task 8, Task 1 review SEC-4).
+const (
+	MaxDeploymentWarnings     = 20
+	MaxDeploymentWarningChars = 500
+)
+
+// AddDeploymentWarning appends msg, cut to MaxDeploymentWarningChars
+// characters, to the deployment's warnings (a JSON array of strings). Once
+// the deployment holds MaxDeploymentWarnings warnings, or when the same text
+// is already there (an activity retry repeats its warning), nothing is added
+// and nil is returned. A missing deployment is ErrNotFound. Callers pass
+// fixed wording and numbers only, never env values or paths.
 func (s *Store) AddDeploymentWarning(ctx context.Context, id, msg string) error {
-	tag, err := s.db.Exec(ctx,
-		`UPDATE "Deployment" SET "warnings" = "warnings" || to_jsonb($2::text), "updatedAt" = now() WHERE "id" = $1`,
-		id, msg)
-	return rowRequired(tag, err)
+	var exists bool
+	err := s.db.QueryRow(ctx,
+		`WITH upd AS (
+		   UPDATE "Deployment" SET "warnings" = "warnings" || to_jsonb(left($2::text, $3)), "updatedAt" = now()
+		   WHERE "id" = $1 AND jsonb_array_length("warnings") < $4
+		     AND NOT "warnings" @> jsonb_build_array(left($2::text, $3))
+		   RETURNING 1)
+		 SELECT EXISTS (SELECT 1 FROM "Deployment" WHERE "id" = $1)`,
+		id, msg, MaxDeploymentWarningChars, MaxDeploymentWarnings).Scan(&exists)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // MarkFailed records a failed deployment unless it already reached a final

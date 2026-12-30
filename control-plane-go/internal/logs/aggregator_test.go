@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,8 @@ type fakeHot struct {
 	cursors   map[string]string
 	setCalls  []string // every cursor value passed to SetFlushCursor
 	activeErr error    // returned by ActiveStreams when set
+	read      int      // entries returned by ReadAfter/ReadBefore
+	pages     int      // ReadAfter/ReadBefore calls
 }
 
 func newFakeHot(data map[string][]Entry) *fakeHot {
@@ -62,6 +65,25 @@ func (f *fakeHot) ReadAfter(_ context.Context, id, after string, count int64) ([
 		}
 		out = append(out, StreamEntry{ID: sid, Entry: e})
 	}
+	f.read += len(out)
+	f.pages++
+	return out, nil
+}
+
+// ReadBefore: stream IDs are "1", "2", ... by position; "" means past the end.
+func (f *fakeHot) ReadBefore(_ context.Context, id, before string, count int64) ([]StreamEntry, error) {
+	all := f.data[id]
+	end := len(all)
+	if before != "" {
+		end = mustAtoi(before) - 1
+	}
+	start := max(end-int(count), 0)
+	f.read += end - start
+	f.pages++
+	var out []StreamEntry
+	for i := start; i < end; i++ {
+		out = append(out, StreamEntry{ID: fmt.Sprint(i + 1), Entry: all[i]})
+	}
 	return out, nil
 }
 
@@ -87,6 +109,8 @@ type fakeWarm struct {
 	insertErr error // returned by every Insert when set
 	failOn    int   // 1-based Insert call that fails with insertErr or a default error
 	lastQ     Query
+	queries   int   // Query calls
+	queryErr  error // returned by Query when set
 }
 
 func (f *fakeWarm) Insert(_ context.Context, e []Entry) error {
@@ -106,6 +130,10 @@ func (f *fakeWarm) Insert(_ context.Context, e []Entry) error {
 }
 func (f *fakeWarm) Query(_ context.Context, q Query) ([]Entry, error) {
 	f.lastQ = q
+	f.queries++
+	if f.queryErr != nil {
+		return nil, f.queryErr
+	}
 	return f.rows, nil
 }
 func (f *fakeWarm) Count(context.Context, string) (int, error) { return len(f.rows) + 40, nil }
@@ -121,6 +149,91 @@ func TestQueryServesRecentLogsFromRedis(t *testing.T) {
 	res, err := a.Query(context.Background(), Query{DeploymentID: "d", Limit: 100})
 	if err != nil || res.Source != "redis" || len(res.Logs) != 2 || res.TotalCount != nil {
 		t.Fatalf("got %+v err %v", res, err)
+	}
+}
+
+// Plan 4 Task 7 VER-1: ?sources= applies on the Redis path too, and the
+// limit counts only matching lines (oldest first; newest for Newest).
+func TestQueryRedisFiltersSources(t *testing.T) {
+	b := func(m string) Entry { e := entry(m); e.Source = "build"; return e }
+	se := func(m string) Entry { e := entry(m); e.Source = "stderr"; return e }
+	hot := newFakeHot(map[string][]Entry{"d": {b("b1"), se("s1"), b("b2"), se("s2"), b("b3")}})
+	a := &Aggregator{Hot: hot, Warm: &fakeWarm{}, Now: func() time.Time { return now }}
+	msgs := func(es []Entry) string {
+		var out []string
+		for _, e := range es {
+			out = append(out, e.Message)
+		}
+		return strings.Join(out, ",")
+	}
+	res, err := a.Query(context.Background(), Query{DeploymentID: "d", Limit: 2, Sources: []string{"build"}})
+	if err != nil || res.Source != "redis" || msgs(res.Logs) != "b1,b2" {
+		t.Fatalf("got %+v err %v", res, err)
+	}
+	res, _ = a.Query(context.Background(), Query{DeploymentID: "d", Limit: 2, Sources: []string{"build"}, Newest: true})
+	if msgs(res.Logs) != "b2,b3" {
+		t.Fatalf("newest: %q", msgs(res.Logs))
+	}
+	res, _ = a.Query(context.Background(), Query{DeploymentID: "d", Limit: 100, Sources: []string{"stderr", "stdout"}})
+	if msgs(res.Logs) != "s1,s2" {
+		t.Fatalf("stderr: %q", msgs(res.Logs))
+	}
+	res, _ = a.Query(context.Background(), Query{DeploymentID: "d", Limit: 100})
+	if len(res.Logs) != 5 {
+		t.Fatalf("no filter: %q", msgs(res.Logs))
+	}
+}
+
+// SEC-R2-1: a ?sources= scan of a full stream with no match reads at most
+// hotScanEntries entries (and stops early at hotScanBytes of messages).
+func TestQueryRedisSourcesScanIsBounded(t *testing.T) {
+	var data []Entry
+	for range 10_000 {
+		data = append(data, entry("x"))
+	}
+	for _, newest := range []bool{false, true} {
+		hot := newFakeHot(map[string][]Entry{"d": data})
+		a := &Aggregator{Hot: hot, Warm: &fakeWarm{}, Now: func() time.Time { return now }}
+		res, err := a.Query(context.Background(), Query{DeploymentID: "d", Limit: 1000, Sources: []string{"build"}, Newest: newest})
+		if err != nil || len(res.Logs) != 0 { // no match: ClickHouse completes it (STAFF-R3-1)
+			t.Fatalf("newest=%v: %+v %v", newest, res, err)
+		}
+		if hot.read > hotScanEntries {
+			t.Fatalf("newest=%v: read %d entries", newest, hot.read)
+		}
+	}
+	big := strings.Repeat("y", 16<<10)
+	var large []Entry
+	for range 2000 {
+		e := entry(big)
+		large = append(large, e)
+	}
+	hot := newFakeHot(map[string][]Entry{"d": large})
+	a := &Aggregator{Hot: hot, Warm: &fakeWarm{}, Now: func() time.Time { return now }}
+	if _, err := a.Query(context.Background(), Query{DeploymentID: "d", Limit: 1000, Sources: []string{"build"}}); err != nil {
+		t.Fatal(err)
+	}
+	if hot.read*len(big) > hotScanBytes+hotScanPage*len(big) {
+		t.Fatalf("read %d entries of 16 KiB", hot.read)
+	}
+	// SEC-R3-1: the page size does not follow limit, so limit=1 with no
+	// match costs at most hotScanEntries/hotScanPage Redis calls.
+	for _, newest := range []bool{false, true} {
+		hot := newFakeHot(map[string][]Entry{"d": data})
+		a := &Aggregator{Hot: hot, Warm: &fakeWarm{}, Now: func() time.Time { return now }}
+		if _, err := a.Query(context.Background(), Query{DeploymentID: "d", Limit: 1, Sources: []string{"build"}, Newest: newest}); err != nil {
+			t.Fatal(err)
+		}
+		if hot.pages > hotScanEntries/hotScanPage {
+			t.Fatalf("newest=%v: %d Redis calls for limit=1", newest, hot.pages)
+		}
+	}
+	// Matches stop the scan at limit.
+	hot = newFakeHot(map[string][]Entry{"d": data})
+	a = &Aggregator{Hot: hot, Warm: &fakeWarm{}, Now: func() time.Time { return now }}
+	res, _ := a.Query(context.Background(), Query{DeploymentID: "d", Limit: 5, Sources: []string{"stdout"}})
+	if len(res.Logs) != 5 || hot.read > hotScanPage {
+		t.Fatalf("%d logs, read %d", len(res.Logs), hot.read)
 	}
 }
 
@@ -289,5 +402,85 @@ func TestQueryNewestReadsLatestHotLines(t *testing.T) {
 	res, err = a.Query(context.Background(), Query{DeploymentID: "d", Limit: 2})
 	if err != nil || len(res.Logs) != 2 || res.Logs[0].Message != "a" {
 		t.Fatalf("default: %+v %v", res, err)
+	}
+}
+
+// STAFF-R3-2: a newest-first source scan across several pages returns
+// exactly the newest `limit` matches, in stream order, without duplicates
+// (a wrong backward cursor re-reads a page).
+func TestQueryRedisSourcesNewestAcrossPages(t *testing.T) {
+	var data []Entry
+	for i := range 700 {
+		e := entry(fmt.Sprintf("m%d", i))
+		if i%2 == 0 {
+			e.Source = "build"
+		}
+		data = append(data, e)
+	}
+	a := &Aggregator{Hot: newFakeHot(map[string][]Entry{"d": data}), Warm: &fakeWarm{}, Now: func() time.Time { return now }}
+	res, err := a.Query(context.Background(), Query{DeploymentID: "d", Limit: 250, Sources: []string{"build"}, Newest: true})
+	if err != nil || res.Source != "redis" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	var want []string
+	for i := 700 - 500; i < 700; i += 2 {
+		want = append(want, fmt.Sprintf("m%d", i))
+	}
+	var got []string
+	for _, e := range res.Logs {
+		got = append(got, e.Message)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %d entries, first %q last %q; want %d", len(got), got[:min(3, len(got))], got[max(len(got)-3, 0):], len(want))
+	}
+}
+
+// STAFF-R3-1: a source scan that stops on its budget, or ends the hot stream
+// without filling limit, falls back to ClickHouse (WHERE source IN ...) and
+// merges, like the unfiltered path; a scan that fills limit does not.
+func TestQueryRedisSourcesFallsBackToClickHouse(t *testing.T) {
+	mk := func(src, msg, ts string) Entry {
+		return Entry{DeploymentID: "d", Source: src, Message: msg, Timestamp: ts}
+	}
+	// (a) a big build fills the scan budget; stdout lines exist only after it
+	// in Redis and (flushed) in ClickHouse.
+	var big []Entry
+	for i := range 2500 {
+		big = append(big, mk("build", fmt.Sprintf("b%d", i), "2026-01-01T11:58:00.000Z"))
+	}
+	big = append(big, mk("stdout", "app up", "2026-01-01T11:59:00.000Z"))
+	warm := &fakeWarm{rows: []Entry{mk("stdout", "app up", "2026-01-01T11:59:00.000Z")}}
+	a := &Aggregator{Hot: newFakeHot(map[string][]Entry{"d": big}), Warm: warm, Now: func() time.Time { return now }}
+	res, err := a.Query(context.Background(), Query{DeploymentID: "d", Limit: 100, Sources: []string{"stdout", "stderr"}})
+	if err != nil || res.Source != "clickhouse" || len(res.Logs) != 1 || res.Logs[0].Message != "app up" || warm.queries != 1 {
+		t.Fatalf("(a) %+v err %v queries %d", res, err, warm.queries)
+	}
+	if !slices.Equal(warm.lastQ.Sources, []string{"stdout", "stderr"}) {
+		t.Fatalf("(a) warm query lost the sources: %+v", warm.lastQ)
+	}
+	// (b) a noisy app trimmed the build lines out of Redis; ClickHouse has them.
+	var noisy []Entry
+	for i := range 300 {
+		noisy = append(noisy, mk("stdout", fmt.Sprintf("s%d", i), "2026-01-01T11:59:30.000Z"))
+	}
+	warm = &fakeWarm{rows: []Entry{mk("build", "[info] Attempt 2 of 6", "2026-01-01T11:50:00.000Z"), mk("build", "[error] x", "2026-01-01T11:51:00.000Z")}}
+	a = &Aggregator{Hot: newFakeHot(map[string][]Entry{"d": noisy}), Warm: warm, Now: func() time.Time { return now }}
+	res, err = a.Query(context.Background(), Query{DeploymentID: "d", Limit: 100, Sources: []string{"build"}})
+	if err != nil || res.Source != "clickhouse" || len(res.Logs) != 2 || res.TotalCount == nil {
+		t.Fatalf("(b) %+v err %v", res, err)
+	}
+	// limit filled from Redis: no ClickHouse query.
+	warm = &fakeWarm{}
+	a = &Aggregator{Hot: newFakeHot(map[string][]Entry{"d": noisy}), Warm: warm, Now: func() time.Time { return now }}
+	res, _ = a.Query(context.Background(), Query{DeploymentID: "d", Limit: 50, Sources: []string{"stdout"}})
+	if res.Source != "redis" || len(res.Logs) != 50 || warm.queries != 0 || res.Truncated {
+		t.Fatalf("filled: %+v queries %d", res, warm.queries)
+	}
+	// ClickHouse unavailable: the Redis part with Truncated (hasMore).
+	warm = &fakeWarm{queryErr: errors.New("clickhouse down")}
+	a = &Aggregator{Hot: newFakeHot(map[string][]Entry{"d": big}), Warm: warm, Now: func() time.Time { return now }}
+	res, err = a.Query(context.Background(), Query{DeploymentID: "d", Limit: 100, Sources: []string{"stdout"}})
+	if err != nil || res.Source != "redis" || !res.Truncated {
+		t.Fatalf("warm down: %+v err %v", res, err)
 	}
 }

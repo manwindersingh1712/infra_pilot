@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"maps"
@@ -45,6 +46,12 @@ type Spec struct {
 	// buildx gets them as BuildKit secrets and prepare as process env (Task
 	// 6); a value never reaches an argv, a log line or the build info.
 	BuildEnv map[string]string
+
+	// Log receives the tenant-visible build log (Task 7): the output of
+	// clone, prepare, buildx and push, scrubbed, with the prefixes [clone],
+	// [detect], [build], [push], and the hints as [hint] lines. Never a
+	// worker log line (Task 6a SEC-R2-3). nil discards.
+	Log LogSink
 }
 
 // BuildResult is what a build found. Detect is the zero value for a legacy
@@ -117,6 +124,14 @@ type Builder struct {
 	Resolver gitsrc.Resolver
 
 	gitStepTimeout time.Duration // per git step; zero means defaultGitStepTimeout
+
+	// cloneOut, set on BuildAndPush's copy of the Builder, receives the
+	// output of the remote and checkout git steps ([clone]); nil runs them
+	// with Run and shows nothing.
+	cloneOut *stepWriter
+	// detectOut receives `railpack prepare`'s output ([detect]); nil runs
+	// prepare with RunEnv and shows nothing (Task 11's detect preview).
+	detectOut *stepWriter
 }
 
 const (
@@ -330,7 +345,7 @@ func (b Builder) clone(ctx context.Context, repoURL, branch, dst string) ([]stri
 	pin := pinArgs(host, port, ip)
 	b.Log.Info("cloning", "repo", gitsrc.RedactURL(repoURL), "branch", branch)
 	args := append(slices.Clone(pin), "clone", "--depth", "1", "--single-branch", "--no-tags", "--branch", branch, "--", repoURL, dst)
-	if _, err := b.git(ctx, "", "git clone", repoURL, args...); err != nil {
+	if err := b.gitStep(ctx, "", "git clone", repoURL, args...); err != nil {
 		return nil, err
 	}
 	return pin, nil
@@ -399,10 +414,157 @@ func (b Builder) git(ctx context.Context, dir, op, repoURL string, args ...strin
 	if err == nil {
 		return out, nil
 	}
-	if ctx.Err() == nil && sctx.Err() != nil {
-		return out, fmt.Errorf("%s: timed out after %s", op, b.stepTimeout())
+	return out, b.gitFailure(ctx, sctx, op, repoURL, err)
+}
+
+// gitStep runs a git step whose stdout is not needed: streamed to cloneOut
+// when it is set, else with Run.
+func (b Builder) gitStep(ctx context.Context, dir, op, repoURL string, args ...string) error {
+	if b.cloneOut != nil {
+		return b.gitStream(ctx, dir, op, repoURL, b.cloneOut, args...)
 	}
-	return out, b.fail(ctx, op, err, repoURL)
+	_, err := b.git(ctx, dir, op, repoURL, args...)
+	return err
+}
+
+// gitStream is git with its output streamed to w (the [clone] lines).
+func (b Builder) gitStream(ctx context.Context, dir, op, repoURL string, w *stepWriter, args ...string) error {
+	sctx, cancel := context.WithTimeout(ctx, b.stepTimeout())
+	defer cancel()
+	err := b.stream(sctx, dir, nil, w, "git", gitArgs(args...)...)
+	if err == nil {
+		return nil
+	}
+	return b.gitFailure(ctx, sctx, op, repoURL, err)
+}
+
+// gitFailure maps a failed git step: the caller's cancellation, the step
+// timeout, a typed *RepoUnreachableError read from git's stderr, or the
+// scrubbed error.
+func (b Builder) gitFailure(ctx, sctx context.Context, op, repoURL string, err error) error {
+	if ctx.Err() == nil && sctx.Err() != nil {
+		return fmt.Errorf("%s: timed out after %s", op, b.stepTimeout())
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	var ee *runtime.ExitError
+	if errors.As(err, &ee) {
+		if reason := gitUnreachableReason(ee.Stderr); reason != "" {
+			return &RepoUnreachableError{Reason: reason}
+		}
+	}
+	return b.fail(ctx, op, err, repoURL)
+}
+
+// ErrRepoUnreachable means git reached the host but the repository cannot
+// be cloned as given: missing, private, or moved (a refused redirect).
+// Retrying the same URL gives the same result, so BuildImage fails
+// non-retryable repo_unreachable (Task 7, CTO-4; Task 6a STAFF-2).
+var ErrRepoUnreachable = errors.New("repo_unreachable")
+
+// Reasons of a RepoUnreachableError: fixed text, never git's own words.
+const (
+	ReasonRepoNotFound = "repository not found or not public"
+	ReasonRepoRedirect = "repository URL redirects; enter its current URL"
+	ReasonHostNotFound = "repository host not found"
+)
+
+// RepoUnreachableError is ErrRepoUnreachable with its fixed reason.
+type RepoUnreachableError struct{ Reason string }
+
+func (e *RepoUnreachableError) Error() string { return "repo_unreachable: " + e.Reason }
+func (e *RepoUnreachableError) Unwrap() error { return ErrRepoUnreachable }
+
+var (
+	// git's words for a repository that is missing or needs credentials
+	// (GitHub, GitLab, Bitbucket and plain git-http-backend answer a private
+	// repo like a missing one).
+	gitNotFoundRe = regexp.MustCompile(`(?i)repository not found|repository '[^']*' not found|authentication failed|could not read username`)
+	// Redirects are refused since Task 6a (http.followRedirects=false).
+	gitRedirectRe = regexp.MustCompile(`The requested URL returned error: 30[1-8]\b`)
+)
+
+// gitUnreachableReason classifies git's stderr; "" when it is not one of
+// the non-retryable cases.
+func gitUnreachableReason(stderr string) string {
+	switch {
+	case gitNotFoundRe.MatchString(stderr):
+		return ReasonRepoNotFound
+	case gitRedirectRe.MatchString(stderr):
+		return ReasonRepoRedirect
+	}
+	return ""
+}
+
+// BuildStepFailedError means a step of the user's own build (a RUN in the
+// Dockerfile or the Railpack plan) exited non-zero: BuildKit's final error
+// line says "did not complete successfully: exit code: N" (Plan 4 Task 7
+// ruling 1). Retrying the same source gives the same result, so BuildImage
+// fails non-retryable build_failed (exit 137, usually the builder's memory
+// cap, is retried once). Error() is fixed text: no stderr, no exit code (a
+// RUN step picks its exit code, so showing it to tenants would be a readback
+// channel; the code goes only to the Temporal message).
+type BuildStepFailedError struct{ Code int }
+
+func (e *BuildStepFailedError) Error() string {
+	return "build_failed: a build step exited with an error"
+}
+
+var (
+	// buildStepExitRe is BuildKit's text for a failed step.
+	buildStepExitRe = regexp.MustCompile(`did not complete successfully: exit code: (\d+)`)
+)
+
+// buildStepExitCode reads buildx's stderr: only the LAST line containing
+// "failed to solve:" counts (BuildKit's final error line), and it must name a
+// step that exited non-zero. Pull, daemon/rpc and other infra failures never
+// carry that text, so they stay retryable.
+func buildStepExitCode(stderr string) (int, bool) {
+	lines := strings.Split(stderr, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if !strings.Contains(lines[i], "failed to solve:") {
+			continue
+		}
+		m := buildStepExitRe.FindStringSubmatch(lines[i])
+		if m == nil {
+			return 0, false
+		}
+		code, err := strconv.Atoi(m[1])
+		if err != nil || code <= 0 || code > 255 {
+			return 0, false
+		}
+		return code, true
+	}
+	return 0, false
+}
+
+// stream runs one step with its output going to w; w is flushed afterwards.
+// A runner without RunStream (not the worker's) runs the step with Run, or
+// RunEnv when there are variables, and w gets its stdout and, on failure,
+// the stderr tail.
+func (b Builder) stream(ctx context.Context, dir string, env map[string]string, w *stepWriter, name string, args ...string) error {
+	defer func() { _ = w.Close() }()
+	if sr, ok := b.R.(runtime.StreamRunner); ok {
+		return sr.RunStream(ctx, dir, env, w, name, args...)
+	}
+	var out string
+	var err error
+	if len(env) > 0 {
+		er, eerr := b.envRunner()
+		if eerr != nil {
+			return eerr
+		}
+		out, err = er.RunEnv(ctx, dir, env, name, args...)
+	} else {
+		out, err = b.R.Run(ctx, dir, name, args...)
+	}
+	_, _ = io.WriteString(w, out+"\n")
+	var ee *runtime.ExitError
+	if errors.As(err, &ee) {
+		_, _ = io.WriteString(w, ee.Stderr+"\n")
+	}
+	return err
 }
 
 // legacyDefaultRef is the Node API placeholder (control-plane/apps/api
@@ -427,13 +589,13 @@ func (b Builder) checkoutRef(ctx context.Context, repo string, s Spec, pin []str
 		return nil
 	}
 	fetch := append(slices.Clone(pin), "fetch", "--depth", "50", "--no-tags", "--end-of-options", "origin", ref)
-	if _, err := b.git(ctx, repo, "git fetch", s.RepoURL, fetch...); err != nil {
+	if err := b.gitStep(ctx, repo, "git fetch", s.RepoURL, fetch...); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		b.Log.Warn("git fetch failed, continuing", "error", err.Error())
 	}
-	if _, err := b.git(ctx, repo, "git switch", s.RepoURL, "switch", "--detach", "--end-of-options", ref); err != nil {
+	if err := b.gitStep(ctx, repo, "git switch", s.RepoURL, "switch", "--detach", "--end-of-options", ref); err != nil {
 		return err
 	}
 	if !hexRefRe.MatchString(ref) {
@@ -454,13 +616,42 @@ func (b Builder) checkoutRef(ctx context.Context, repo string, s Spec, pin []str
 // has none; every other type goes through Detect, which picks the repo's
 // Dockerfile or Railpack (root directory applied) and also runs the size cap
 // and the symlink guard. Nothing writes into the clone after that walk.
-func (b Builder) BuildAndPush(ctx context.Context, s Spec) (BuildResult, error) {
+func (b Builder) BuildAndPush(ctx context.Context, s Spec) (_ BuildResult, retErr error) {
 	if err := gitsrc.Validate(s.RepoURL, s.Branch, s.CommitSha); err != nil {
 		return BuildResult{}, err
 	}
 	if err := gitsrc.ValidImageTag(s.ImageTag, s.CommitSha); err != nil {
 		return BuildResult{}, err
 	}
+	// Staff nit (Task 5): BuildAndPush's own worker log lines carry the IDs.
+	// b is a copy, so this and the writers below stay with this build.
+	if s.DeploymentID != "" {
+		b.Log = b.Log.With("deploymentId", s.DeploymentID)
+	}
+	if s.ServiceID != "" {
+		b.Log = b.Log.With("serviceId", s.ServiceID)
+	}
+	repo := filepath.Join(s.WorkDir, "repo")
+	// Every error leaving BuildAndPush is typed (fixed text, mapped by
+	// BuildImage) or scrubbed: it becomes the tenant-visible [error] line
+	// (Task 7, Task 5 SEC-4). sc below is the build's scrubber.
+	var sc scrubber
+	defer func() {
+		if retErr != nil {
+			retErr = sc.untyped(retErr)
+		}
+	}()
+
+	// SEC-1: a build step can print a secret it mounted, and the stderr tail
+	// is in the runner's error. One scrubber per build (variable values in
+	// every form, the token, repo URL credentials, the cache-key, worker
+	// paths; the secrets-hash is added once it is known) serves every
+	// streamed line and every error from here on. Values under minSecretLen
+	// (8) bytes are not masked. sc.err drops the error chain (SEC-R2-3):
+	// test every typed error (ctx errors, ErrBuildTimeout,
+	// ErrWorkerMisconfigured, any new one that buildError maps) BEFORE
+	// scrubbing, or its non-retryable mapping is lost.
+	sc = b.detectScrubber(b.detectInput(s, repo), repo, s.WorkDir, b.cacheKeyFor(s.ServiceID))
 	if err := os.RemoveAll(s.WorkDir); err != nil {
 		return BuildResult{}, err
 	}
@@ -468,7 +659,15 @@ func (b Builder) BuildAndPush(ctx context.Context, s Spec) (BuildResult, error) 
 		return BuildResult{}, err
 	}
 	defer func() { _ = os.RemoveAll(s.WorkDir) }()
-	repo := filepath.Join(s.WorkDir, "repo")
+	// STAFF-9: again now that the work dir exists, so its EvalSymlinks form
+	// (/private/... on macOS) is masked too.
+	sc = b.detectScrubber(b.detectInput(s, repo), repo, s.WorkDir, b.cacheKeyFor(s.ServiceID))
+	sink := s.Log
+	if sink == nil {
+		sink = NopSink{}
+	}
+	b.cloneOut = newStepWriter(sink, "[clone]", &sc)
+	b.detectOut = newStepWriter(sink, "[detect]", &sc)
 
 	pin, err := b.clone(ctx, s.RepoURL, s.Branch, repo)
 	if err != nil {
@@ -488,6 +687,9 @@ func (b Builder) BuildAndPush(ctx context.Context, s Spec) (BuildResult, error) 
 			return BuildResult{}, err
 		}
 		res.Detect = det
+		for _, h := range det.TaggedHints() { // scrubbed one-liners; raw ones only in full mode
+			sink.Notice(SourceBuild, "[hint] "+h.Text, h.Raw)
+		}
 		if args, buildEnv, err = b.buildArgs(s, det); err != nil {
 			return BuildResult{}, err
 		}
@@ -496,6 +698,9 @@ func (b Builder) BuildAndPush(ctx context.Context, s Spec) (BuildResult, error) 
 				return BuildResult{}, err
 			}
 		}
+		// Task 5 R2-6 / CTO SEC-1 item 4: the build log shows BuildKit's own
+		// output only, never the secrets-hash build arg.
+		sc = b.detectScrubber(b.detectInput(s, repo), repo, s.WorkDir, b.cacheKeyFor(s.ServiceID), argValue(args, "secrets-hash="))
 	} else {
 		// FS-2: bound the bytes a tenant repo can put on the build volume
 		// (the work dir is removed on return); CTO-7: refuse symlinks out of
@@ -512,34 +717,35 @@ func (b Builder) BuildAndPush(ctx context.Context, s Spec) (BuildResult, error) 
 		args = append(b.buildPrefix(), "--load", "-t", s.ImageTag, ".")
 	}
 
-	// SEC-1: a build step can print a secret it mounted, and the stderr tail
-	// is in the runner's error. Every error from here on goes through the
-	// build's scrubber (variable values in every form, the token, repo URL
-	// credentials, worker paths) before it becomes the activity failure or
-	// a log line. Values under minSecretLen (8) bytes are not masked.
-	// sc.err drops the error chain (SEC-R2-3): test every typed error
-	// (ctx errors, ErrBuildTimeout, ErrWorkerMisconfigured, any new one that
-	// buildError maps) BEFORE scrubbing, or its non-retryable mapping is lost.
-	sc := b.detectScrubber(b.detectInput(s, repo), repo, s.WorkDir)
 	if err := b.EnsureBuilder(ctx); err != nil {
 		return BuildResult{}, b.fail(ctx, "docker buildx create", sc.err(err), s.RepoURL)
 	}
 	b.Log.Info("building image", "image", s.ImageTag, "builder", res.Detect.Builder)
 	bctx, bcancel := context.WithTimeout(ctx, b.buildTimeout())
 	defer bcancel()
-	if _, err := b.runBuild(bctx, dir, buildEnv, args); err != nil {
+	if err := b.stream(bctx, dir, buildEnv, newStepWriter(sink, "[build]", &sc), "docker", args...); err != nil {
 		if ctx.Err() == nil && bctx.Err() != nil {
 			return BuildResult{}, fmt.Errorf("docker buildx build: %w after %s", ErrBuildTimeout, b.buildTimeout())
 		}
 		if errors.Is(err, ErrWorkerMisconfigured) {
 			return BuildResult{}, err
 		}
+		if ctx.Err() == nil {
+			var ee *runtime.ExitError
+			if errors.As(err, &ee) {
+				if code, ok := buildStepExitCode(ee.Stderr); ok {
+					// Task 7 ruling 1: a step of the user's build failed.
+					// The stderr is never echoed; the code goes to Temporal only.
+					return BuildResult{}, &BuildStepFailedError{Code: code}
+				}
+			}
+		}
 		return BuildResult{}, b.fail(ctx, "docker buildx build", sc.err(err), s.RepoURL)
 	}
 	b.Log.Info("pushing image", "image", s.ImageTag)
 	pctx, cancel := context.WithTimeout(ctx, pushTimeout)
 	defer cancel()
-	if _, err := b.R.Run(pctx, "", "docker", "push", s.ImageTag); err != nil {
+	if err := b.stream(pctx, "", nil, newStepWriter(sink, "[push]", &sc), "docker", "push", s.ImageTag); err != nil {
 		if ctx.Err() == nil && pctx.Err() != nil {
 			return BuildResult{}, fmt.Errorf("docker push: timed out after %s", pushTimeout)
 		}
@@ -548,18 +754,23 @@ func (b Builder) BuildAndPush(ctx context.Context, s Spec) (BuildResult, error) 
 	return res, nil
 }
 
-// runBuild runs `docker <args>`; with secret values, through RunEnv so they
-// travel only in the process env (a runner without RunEnv is a misconfigured
-// worker, never a fallback to Run).
-func (b Builder) runBuild(ctx context.Context, dir string, env map[string]string, args []string) (string, error) {
-	if len(env) == 0 {
-		return b.R.Run(ctx, dir, "docker", args...)
+// cacheKeyFor is the service's Railpack cache-key, or "" when the worker
+// has no key secret or there is no service ID; a scrub value only here.
+func (b Builder) cacheKeyFor(serviceID string) string {
+	if len(b.CacheKeySecret) != 32 || serviceID == "" {
+		return ""
 	}
-	er, err := b.envRunner()
-	if err != nil {
-		return "", err
+	return CacheKey(b.CacheKeySecret, serviceID)
+}
+
+// argValue is the value of the first "<prefix><value>" argument, or "".
+func argValue(args []string, prefix string) string {
+	for _, a := range args {
+		if v, ok := strings.CutPrefix(a, prefix); ok {
+			return v
+		}
 	}
-	return er.RunEnv(ctx, dir, env, "docker", args...)
+	return ""
 }
 
 // detectInput is Detect's input for a build: Railpack's files go to
@@ -583,7 +794,8 @@ func (b Builder) detectInput(s Spec, repo string) DetectInput {
 var noAttestations = []string{"--provenance=false", "--sbom=false"}
 
 func (b Builder) buildPrefix() []string {
-	return append([]string{"buildx", "build", "--builder", b.Name}, noAttestations...)
+	// --progress plain: line-oriented output for the build log (Task 7).
+	return append([]string{"buildx", "build", "--builder", b.Name, "--progress", "plain"}, noAttestations...)
 }
 
 // CacheKey is the Railpack cache-key of a service: the first 32 hex

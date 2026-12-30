@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -33,7 +34,7 @@ func TestParseLogQuery(t *testing.T) {
 }
 
 // Search is user input for ClickHouse ILIKE: wildcards are escaped and the
-// length is capped; sources are limited to the three real values.
+// length is capped; sources are limited to the four real values.
 func TestParseLogQueryHardensSearchAndSources(t *testing.T) {
 	q, err := parseLogQuery("d1", url.Values{"search": {`100%_done\`}})
 	if err != nil || q.Search != `100\%\_done\\` {
@@ -48,7 +49,11 @@ func TestParseLogQueryHardensSearchAndSources(t *testing.T) {
 	if _, err := parseLogQuery("d1", url.Values{"sources": {"stdout,bogus"}}); err == nil {
 		t.Fatal("unknown source must be rejected")
 	}
-	if _, err := parseLogQuery("d1", url.Values{"sources": {"stdout,stdout,stdout,stdout"}}); err == nil {
+	// Plan 4 Task 7: the build log source is accepted.
+	if q, err := parseLogQuery("d1", url.Values{"sources": {"build"}}); err != nil || !slices.Equal(q.Sources, []string{"build"}) {
+		t.Fatalf("sources=build: %v %v", q.Sources, err)
+	}
+	if _, err := parseLogQuery("d1", url.Values{"sources": {"stdout,stdout,stdout,stdout,stdout"}}); err == nil {
 		t.Fatal("more sources than exist must be rejected")
 	}
 }
@@ -89,6 +94,10 @@ func TestGetLogsIsOwnerScoped(t *testing.T) {
 	expectStatus(t, rec, 404)
 	expectBody(t, rec, `{"error":"deployment not found"}`)
 	expectStatus(t, hs.do("GET", "/logs/deployments/"+dep.ID+"?after=nope", tok, nil), 400)
+	// Plan 4 Task 7: the build log is a source (was 400).
+	expectStatus(t, hs.do("GET", "/logs/deployments/"+dep.ID+"?sources=build", tok, nil), 200)
+	expectStatus(t, hs.do("GET", "/logs/deployments/"+dep.ID+"?sources=build,stdout", tok, nil), 200)
+	expectStatus(t, hs.do("GET", "/logs/deployments/"+dep.ID+"?sources=predeploy", tok, nil), 400)
 	expectStatus(t, hs.do("GET", "/logs/deployments/"+dep.ID, "", nil), 401)
 	expectBody(t, hs.do("GET", "/logs/health", tok, nil), `{"activeLogStreams":0,"status":"healthy"}`)
 	expectStatus(t, hs.do("GET", "/logs/health", "", nil), 401)

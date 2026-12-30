@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"slices"
@@ -115,18 +116,104 @@ func (ExecRunner) RunEnv(ctx context.Context, dir string, env map[string]string,
 	if name == "git" {
 		return "", errRunEnvGit
 	}
-	extra := make([]string, 0, len(env))
-	for _, k := range sortedKeys(env) {
-		if k == "" || strings.ContainsAny(k, "=\x00") {
-			return "", fmt.Errorf("RunEnv: invalid variable name %q", k)
-		}
-		extra = append(extra, k+"="+env[k])
+	extra, err := envList(env)
+	if err != nil {
+		return "", err
 	}
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
 	// os/exec keeps the last entry of a duplicated name, so env wins.
 	cmd.Env = append(baseEnv(os.Environ()), extra...)
 	return run(ctx, cmd, name, args)
+}
+
+// StreamRunner runs a command and copies its stdout and stderr to out as
+// they come (Plan 4 Task 7: live build logs). The error is an *ExitError with
+// the bounded stderr tail, like Run's. env works as in RunEnv; git takes no
+// extra variables and keeps its own allow-listed env.
+type StreamRunner interface {
+	RunStream(ctx context.Context, dir string, env map[string]string, out io.Writer, name string, args ...string) error
+}
+
+// ExitError is the error of a command that failed (STAFF-12): Code is its
+// exit status (-1 when it did not exit normally: never started, killed),
+// Stderr the trimmed, bounded stderr tail (tail()). Error() keeps the shape
+// "<name> <subcommand>: <cause>: <stderr tail>"; Unwrap gives the cause (the
+// caller's ctx error when it ended first, then the os/exec error).
+type ExitError struct {
+	Code   int
+	Stderr string
+	msg    string
+	err    error
+}
+
+// NewExitError builds an ExitError with the given message and no cause; for
+// fake runners in tests of other packages.
+func NewExitError(code int, stderr, msg string) *ExitError {
+	return &ExitError{Code: code, Stderr: stderr, msg: msg}
+}
+
+func (e *ExitError) Error() string { return e.msg }
+func (e *ExitError) Unwrap() error { return e.err }
+
+// ExitCode is Code, for callers that match interface{ ExitCode() int }.
+func (e *ExitError) ExitCode() int { return e.Code }
+
+// RunStream runs name with out receiving stdout and stderr (serialised: out
+// need not be safe for concurrent writes). A non-git command gets the base
+// env plus env (SEC-2), exactly like RunEnv; git gets gitEnv and refuses env.
+func (ExecRunner) RunStream(ctx context.Context, dir string, env map[string]string, out io.Writer, name string, args ...string) error {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = dir
+	if name == "git" {
+		if len(env) > 0 {
+			return errRunEnvGit
+		}
+		home, err := gitHome()
+		if err != nil {
+			return fmt.Errorf("git: create empty HOME: %w", err)
+		}
+		cmd.Env = gitEnv(os.Environ(), home)
+	} else {
+		extra, err := envList(env)
+		if err != nil {
+			return err
+		}
+		cmd.Env = append(baseEnv(os.Environ()), extra...)
+	}
+	cmd.WaitDelay = waitDelay
+	w := &syncWriter{w: out}
+	stderr := &tailBuffer{max: maxStderr}
+	cmd.Stdout = w
+	cmd.Stderr = io.MultiWriter(stderr, w)
+	return exitError(ctx, cmd.Run(), stderr, name, args)
+}
+
+// syncWriter serialises the stdout and stderr copies into one writer. Write
+// never fails: a failing out must not kill the command.
+type syncWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (s *syncWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, _ = s.w.Write(p)
+	return len(p), nil
+}
+
+// envList is env as sorted "K=V" entries; a name that is empty or holds "="
+// or NUL is refused, naming the variable, never a value.
+func envList(env map[string]string) ([]string, error) {
+	extra := make([]string, 0, len(env))
+	for _, k := range sortedKeys(env) {
+		if k == "" || strings.ContainsAny(k, "=\x00") {
+			return nil, fmt.Errorf("RunEnv: invalid variable name %q", k)
+		}
+		extra = append(extra, k+"="+env[k])
+	}
+	return extra, nil
 }
 
 // run is Run's and RunEnv's shared tail: bounded buffers, WaitDelay and the
@@ -138,15 +225,27 @@ func run(ctx context.Context, cmd *exec.Cmd, name string, args []string) (string
 	stderr := &tailBuffer{max: maxStderr}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	if err := cmd.Run(); err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			// Callers (Temporal activities) need errors.Is(err, context.Canceled).
-			err = fmt.Errorf("%w (%w)", ctxErr, err)
-		}
-		return stdout.result(), fmt.Errorf("%s %s: %w: %s",
-			name, firstArg(args), err, tail(strings.TrimSpace(stderr.String()), 2000))
+	err := exitError(ctx, cmd.Run(), stderr, name, args)
+	return stdout.result(), err
+}
+
+// exitError turns cmd.Run's error into an *ExitError (nil stays nil).
+func exitError(ctx context.Context, err error, stderr *tailBuffer, name string, args []string) error {
+	if err == nil {
+		return nil
 	}
-	return stdout.result(), nil
+	code := -1
+	var xe *exec.ExitError
+	if errors.As(err, &xe) {
+		code = xe.ExitCode()
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		// Callers (Temporal activities) need errors.Is(err, context.Canceled).
+		err = fmt.Errorf("%w (%w)", ctxErr, err)
+	}
+	st := tail(strings.TrimSpace(stderr.String()), 2000)
+	return &ExitError{Code: code, Stderr: st, err: err,
+		msg: fmt.Sprintf("%s %s: %s: %s", name, firstArg(args), err.Error(), st)}
 }
 
 // firstArg names the subcommand in errors without echoing every argument

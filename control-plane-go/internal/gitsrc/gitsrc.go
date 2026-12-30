@@ -130,6 +130,50 @@ func RedactURL(s string) string {
 	return u.String()
 }
 
+// URLSecrets are the credentials in a repo URL in the forms a tool may print
+// them (Plan 4 Task 7 STAFF-5): userinfo holds the userinfo text, the user
+// name and the password (plain, path- and query-escaped, and as the caller
+// wrote them); query holds every query value, raw and decoded. No length
+// policy is applied: Scrub and the build scrubber each apply their own.
+// An unparseable URL has none.
+func URLSecrets(rawURL string) (userinfo, query []string) {
+	u, err := url.Parse(rawURL)
+	if rawURL == "" || err != nil {
+		return nil, nil
+	}
+	if u.User != nil {
+		userinfo = append(userinfo, u.User.String(), u.User.Username())
+		if pw, ok := u.User.Password(); ok {
+			userinfo = append(userinfo, url.PathEscape(pw), url.QueryEscape(pw), pw)
+		}
+		// The raw userinfo text, as the caller wrote it.
+		if rest, ok := strings.CutPrefix(rawURL, "https://"); ok {
+			auth, _, _ := strings.Cut(rest, "/")
+			auth, _, _ = strings.Cut(auth, "?")
+			if i := strings.LastIndex(auth, "@"); i >= 0 {
+				user, pw, hasPw := strings.Cut(auth[:i], ":")
+				userinfo = append(userinfo, auth[:i], user)
+				if hasPw {
+					userinfo = append(userinfo, pw)
+				}
+			}
+		}
+	}
+	if u.RawQuery != "" {
+		for _, p := range strings.Split(u.RawQuery, "&") {
+			_, v, ok := strings.Cut(p, "=")
+			if !ok {
+				v = p
+			}
+			if dec, err := url.QueryUnescape(v); err == nil {
+				query = append(query, dec)
+			}
+			query = append(query, v)
+		}
+	}
+	return userinfo, query
+}
+
 // minQuerySecret is the shortest query value Scrub masks; shorter ones would
 // mangle unrelated text.
 const minQuerySecret = 3
@@ -142,33 +186,9 @@ func Scrub(msg, rawURL string) string {
 	if err != nil || (u.User == nil && u.RawQuery == "") {
 		return msg
 	}
-	secrets := []string{rawURL}
-	if u.User != nil {
-		secrets = append(secrets, u.User.String(), u.User.Username())
-		if pw, ok := u.User.Password(); ok {
-			secrets = append(secrets, url.PathEscape(pw), url.QueryEscape(pw), pw)
-		}
-		// The raw userinfo text, as the caller wrote it.
-		if rest, ok := strings.CutPrefix(rawURL, "https://"); ok {
-			auth, _, _ := strings.Cut(rest, "/")
-			auth, _, _ = strings.Cut(auth, "?")
-			if i := strings.LastIndex(auth, "@"); i >= 0 {
-				user, pw, hasPw := strings.Cut(auth[:i], ":")
-				secrets = append(secrets, auth[:i], user)
-				if hasPw {
-					secrets = append(secrets, pw)
-				}
-			}
-		}
-	}
-	for _, p := range strings.Split(u.RawQuery, "&") {
-		_, v, ok := strings.Cut(p, "=")
-		if !ok {
-			v = p
-		}
-		if dec, err := url.QueryUnescape(v); err == nil && len(dec) >= minQuerySecret {
-			secrets = append(secrets, dec)
-		}
+	userinfo, query := URLSecrets(rawURL)
+	secrets := append([]string{rawURL}, userinfo...)
+	for _, v := range query {
 		if len(v) >= minQuerySecret {
 			secrets = append(secrets, v)
 		}

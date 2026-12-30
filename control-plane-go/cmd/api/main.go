@@ -172,6 +172,7 @@ func run(cfg config.Config, logger *slog.Logger) error {
 		Logs: &logs.Aggregator{Hot: rdb, Warm: ch, Now: time.Now, Logger: logger}, Live: rdb, Tickets: tix,
 		Metrics: m, Log: logger, CORSOrigins: cfg.CORSOrigins, DevLogin: cfg.IsDevelopment(),
 		TrustedProxies: cfg.TrustedProxies, Stream: api.StreamConfig{Shutdown: streamCtx},
+		BuildLogsFull: cfg.IsDevelopment(),
 	})
 	addr := listenAddr(cfg.IsDevelopment(), cfg.APIPort)
 	if cfg.IsDevelopment() {

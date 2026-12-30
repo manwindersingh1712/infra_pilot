@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -55,8 +56,33 @@ func (f *fakeHot) ActiveStreams(context.Context) ([]string, error) {
 	}
 	return ids, nil
 }
-func (f *fakeHot) ReadAfter(context.Context, string, string, int64) ([]logs.StreamEntry, error) {
-	return nil, nil
+
+// ReadAfter and ReadBefore: stream IDs are "1", "2", ... by position.
+func (f *fakeHot) ReadAfter(_ context.Context, id, after string, count int64) ([]logs.StreamEntry, error) {
+	all, start := f.entries[id], 0
+	if after != "" {
+		start, _ = strconv.Atoi(after)
+	}
+	end := min(start+int(count), len(all))
+	var out []logs.StreamEntry
+	for i := start; i < end; i++ {
+		out = append(out, logs.StreamEntry{ID: strconv.Itoa(i + 1), Entry: all[i]})
+	}
+	return out, nil
+}
+func (f *fakeHot) ReadBefore(_ context.Context, id, before string, count int64) ([]logs.StreamEntry, error) {
+	all := f.entries[id]
+	end := len(all)
+	if before != "" {
+		end, _ = strconv.Atoi(before)
+		end--
+	}
+	start := max(end-int(count), 0)
+	var out []logs.StreamEntry
+	for i := start; i < end; i++ {
+		out = append(out, logs.StreamEntry{ID: strconv.Itoa(i + 1), Entry: all[i]})
+	}
+	return out, nil
 }
 func (f *fakeHot) FlushCursor(context.Context, string) (string, error)  { return "", nil }
 func (f *fakeHot) SetFlushCursor(context.Context, string, string) error { return nil }

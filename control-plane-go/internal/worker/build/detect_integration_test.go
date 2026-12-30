@@ -163,17 +163,20 @@ func TestDetectReal(t *testing.T) {
 	}
 }
 
-// countingRunner runs commands for real and counts railpack invocations.
+// countingRunner runs commands for real and counts railpack invocations
+// through every method (STAFF-3: prepare runs through RunEnv or RunStream,
+// never Run, so counting in Run alone made the assertion vacuous).
 type countingRunner struct {
-	runtime.ExecRunner
 	railpack atomic.Int32
 }
 
-func (c *countingRunner) Run(ctx context.Context, dir, name string, args ...string) (string, error) {
-	if filepath.Base(name) == "railpack" {
-		c.railpack.Add(1)
-	}
-	return c.ExecRunner.Run(ctx, dir, name, args...)
+func (c *countingRunner) runner() hookRunner {
+	return hookRunner{inner: runtime.ExecRunner{}, hook: func(_ context.Context, name string, _ []string) (bool, string, error) {
+		if filepath.Base(name) == "railpack" {
+			c.railpack.Add(1)
+		}
+		return false, "", nil
+	}}
 }
 
 // SEC-1/VER-1 with the real CLI: links that are lexically inside the repo but
@@ -197,7 +200,7 @@ func TestDetectRealRefusesSymlinkEscape(t *testing.T) {
 				e.link(t, l[0], l[1])
 			}
 			r := &countingRunner{}
-			b := Builder{R: r, Name: "cp-builder", RailpackBin: bin, Log: slog.New(slog.DiscardHandler)}
+			b := Builder{R: r.runner(), Name: "cp-builder", RailpackBin: bin, Log: slog.New(slog.DiscardHandler)}
 			_, err := b.Detect(context.Background(), e.input(store.ServiceSettings{}))
 			if !errors.Is(err, ErrSymlinkEscape) {
 				t.Fatalf("want ErrSymlinkEscape, got %v", err)
@@ -206,6 +209,16 @@ func TestDetectRealRefusesSymlinkEscape(t *testing.T) {
 				t.Fatalf("railpack ran %d times", n)
 			}
 		})
+	}
+	// STAFF-3 control: the counter does see prepare (RunEnv), so the 0 above
+	// is not vacuous.
+	r := &countingRunner{}
+	b := Builder{R: r.runner(), Name: "cp-builder", RailpackBin: bin, Log: slog.New(slog.DiscardHandler)}
+	if _, err := b.Detect(context.Background(), newDetectEnv(t, "express").input(store.ServiceSettings{})); err != nil {
+		t.Fatal(err)
+	}
+	if n := r.railpack.Load(); n != 1 {
+		t.Fatalf("control: railpack counted %d times, want 1", n)
 	}
 }
 

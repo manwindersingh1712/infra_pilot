@@ -140,6 +140,26 @@ func TestAppEnv(t *testing.T) {
 	}
 }
 
+// Plan 4 Task 7 SEC-5: build logs default on in development only, can be
+// turned off there, and default off elsewhere.
+func TestBuildLogsDefault(t *testing.T) {
+	for name, tc := range map[string]struct {
+		env  map[string]string
+		want bool
+	}{
+		"unset":           {map[string]string{}, false},
+		"production":      {map[string]string{"APP_ENV": "production"}, false},
+		"development":     {map[string]string{"APP_ENV": "development"}, true},
+		"development off": {map[string]string{"APP_ENV": "development", "BUILD_LOGS": "false"}, false},
+		"production off":  {map[string]string{"APP_ENV": "production", "BUILD_LOGS": "false"}, false},
+	} {
+		tc.env["DATABASE_URL"] = "x"
+		if c := mustLoad(t, tc.env); c.BuildLogs != tc.want {
+			t.Errorf("%s: BuildLogs = %v, want %v", name, c.BuildLogs, tc.want)
+		}
+	}
+}
+
 func TestCORSOriginFallback(t *testing.T) {
 	c := mustLoad(t, map[string]string{"DATABASE_URL": "x", "CORS_ORIGIN": "https://old.test"})
 	if got := strings.Join(c.CORSOrigins, ","); got != "https://old.test" {
@@ -191,6 +211,10 @@ func TestLoadErrors(t *testing.T) {
 		{"non-boolean expose", map[string]string{"EXPOSE_MANAGED_PORTS": "maybe"}, "EXPOSE_MANAGED_PORTS must be true or false"},
 		{"expose in production", map[string]string{"APP_ENV": "production", "EXPOSE_MANAGED_PORTS": "true"}, "EXPOSE_MANAGED_PORTS=true is not allowed when APP_ENV=production"},
 		{"expose with env unset", map[string]string{"EXPOSE_MANAGED_PORTS": "true"}, "EXPOSE_MANAGED_PORTS=true is not allowed when APP_ENV=production"},
+		{"build logs in production", map[string]string{"APP_ENV": "production", "BUILD_LOGS": "true"}, "BUILD_LOGS=true is allowed only with APP_ENV=development until the host egress firewall exists (backlog FS-6)"},
+		{"build logs in staging", map[string]string{"APP_ENV": "staging", "BUILD_LOGS": "true"}, "BUILD_LOGS=true is allowed only with APP_ENV=development"},
+		{"build logs with env unset", map[string]string{"BUILD_LOGS": "true"}, "BUILD_LOGS=true is allowed only with APP_ENV=development"},
+		{"non-boolean build logs", map[string]string{"BUILD_LOGS": "yes"}, "BUILD_LOGS must be true or false"},
 		{"unknown APP_ENV", map[string]string{"APP_ENV": "prod"}, "APP_ENV (or NODE_ENV) must be one of development, production"},
 		{"unknown NODE_ENV", map[string]string{"NODE_ENV": "test"}, "APP_ENV (or NODE_ENV) must be one of development, production"},
 		{"unknown LOG_FORMAT", map[string]string{"LOG_FORMAT": "logfmt"}, "LOG_FORMAT must be one of text, json"},

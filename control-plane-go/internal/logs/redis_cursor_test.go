@@ -43,6 +43,15 @@ func TestReadAfterAndFlushCursor(t *testing.T) {
 	if err != nil || len(all) != 3 || all[0].Message != "a" || all[0].ID == "" {
 		t.Fatalf("all = %+v err %v", all, err)
 	}
+	// Plan 4 Task 7 SEC-R2-1: ReadBefore pages backwards, oldest first per page.
+	last2, err := r.ReadBefore(ctx, "d1", "", 2)
+	if err != nil || len(last2) != 2 || last2[0].Message != "b" || last2[1].Message != "c" {
+		t.Fatalf("ReadBefore newest = %+v err %v", last2, err)
+	}
+	first, err := r.ReadBefore(ctx, "d1", last2[0].ID, 5)
+	if err != nil || len(first) != 1 || first[0].Message != "a" {
+		t.Fatalf("ReadBefore page 2 = %+v err %v", first, err)
+	}
 	if err := r.SetFlushCursor(ctx, "d1", all[1].ID); err != nil {
 		t.Fatal(err)
 	}

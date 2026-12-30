@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -99,6 +100,13 @@ type Activities struct {
 	Metrics  *metrics.Worker // may be nil
 	Log      *slog.Logger
 	Cfg      ActivityConfig
+	// BuildLogs receives the tenant-visible build log (Plan 4 Task 7;
+	// *logs.Redis in the worker, always wired). nil writes nothing (tests).
+	BuildLogs runtime.LogSink
+	// BuildLogsFull (BUILD_LOGS) shows the full build output; false is
+	// summary mode: only Infra Pilot's own [info]/[hint]/[error] lines
+	// (Task 7 ruling 2).
+	BuildLogsFull bool
 }
 
 type ClaimInput struct{ DeploymentID, From, To string }
@@ -237,15 +245,57 @@ func (a *Activities) BuildImage(ctx context.Context, in BuildInput) (BuildOutput
 	stop := keepAlive(ctx, 20*time.Second, "building")
 	defer stop()
 
+	// Task 7: one build log sink per attempt. Close (deferred) flushes it
+	// after the [error] lines below. Only BuildAndPush's output and its
+	// mapped error reach it: never this activity's own errors (store,
+	// decryption), never a worker log line (Task 6a SEC-R2-3).
+	//
+	// Summary mode (BuildLogsFull false: every non-development worker, Task 7
+	// ruling 2): only Infra Pilot's own [info]/[hint]/[error] lines.
+	info := activity.GetInfo(ctx)
+	attempt, maxAttempts := info.Attempt, int32(0)
+	if info.RetryPolicy != nil {
+		maxAttempts = info.RetryPolicy.MaximumAttempts
+	}
+	var sink build.LogSink = build.NopSink{}
+	summary := !a.BuildLogsFull
+	if a.BuildLogs != nil {
+		scrub := buildLogScrub(*job.RepoURL, env)
+		// Exactly one sink: each starts its drain goroutine (STAFF-R2-1).
+		var rs *build.RedisSink
+		if summary {
+			rs = build.NewSummarySink(a.BuildLogs, job.DeploymentID, scrub)
+		} else {
+			rs = build.NewRedisSink(a.BuildLogs, job.DeploymentID, scrub)
+		}
+		defer rs.Close()
+		sink = rs
+	}
+	if line := attemptLine(attempt, maxAttempts); line != "" {
+		sink.Notice(build.SourceBuild, line, false)
+	}
+	if summary {
+		sink.Notice(build.SourceBuild, "[info] "+msgSummaryMode, false)
+	}
+
 	start := time.Now()
 	image := a.Cfg.RegistryHost + "/" + job.ServiceID + ":" + job.CommitSha
 	res, err := a.Builder.BuildAndPush(ctx, build.Spec{
 		RepoURL: *job.RepoURL, Branch: job.Branch, CommitSha: job.CommitSha, ImageTag: image,
 		WorkDir: filepath.Join(a.Cfg.BuildWorkdir, job.DeploymentID), ServiceType: job.ServiceType,
 		ServiceID: job.ServiceID, DeploymentID: job.DeploymentID, Settings: job.Settings, BuildEnv: env,
+		Log: sink,
 	})
 	if err != nil {
-		return BuildOutput{}, buildError(err)
+		mapped := buildError(err, attempt)
+		// A cancelled build (teardown) is not a failure to explain.
+		if ctx.Err() == nil && !errors.Is(err, context.Canceled) {
+			last := isNonRetryableErr(mapped) || (maxAttempts > 0 && attempt >= maxAttempts)
+			for _, line := range failureLines(err, mapped, summary, last) {
+				sink.Notice(build.SourceBuild, "[error] "+line.Text, line.Raw)
+			}
+		}
+		return BuildOutput{}, mapped
 	}
 	a.Metrics.ObserveBuild(time.Since(start))
 
@@ -263,12 +313,47 @@ func (a *Activities) BuildImage(ctx context.Context, in BuildInput) (BuildOutput
 	return out, nil
 }
 
+// attemptLine starts attempts after the first (ruling 5 / STAFF-1): "[info]
+// Attempt N of M" (M from the retry policy, when set); "" on attempt 1.
+func attemptLine(attempt, maxAttempts int32) string {
+	switch {
+	case attempt <= 1:
+		return ""
+	case maxAttempts > 0:
+		return fmt.Sprintf("[info] Attempt %d of %d", attempt, maxAttempts)
+	}
+	return fmt.Sprintf("[info] Attempt %d", attempt)
+}
+
+// isNonRetryableErr reports whether err is a non-retryable application error.
+func isNonRetryableErr(err error) bool {
+	var appErr *temporal.ApplicationError
+	return errors.As(err, &appErr) && appErr.NonRetryable()
+}
+
 // buildError maps BuildAndPush's errors. The non-retryable ones carry no
 // cause: a wrapped message could carry something from the source. Order
 // matters: ErrSymlinkEscape and ErrInvalidRoot wrap gitsrc.ErrInvalid.
-func buildError(err error) error {
+//
+// attempt is the activity attempt (1-based): a build step killed with exit
+// 137 (usually the shared builder's memory cap, so another build may be the
+// cause) is retried once, then non-retryable (Task 7 ruling 1). The exit
+// code is in the Temporal message only, never in tenant-visible text.
+func buildError(err error, attempt int32) error {
+	var stepFailed *build.BuildStepFailedError
+	if errors.As(err, &stepFailed) {
+		if stepFailed.Code == 137 {
+			if attempt <= 1 {
+				return temporal.NewApplicationError("build_failed: a build step was killed (exit code 137); retrying", "BuildKilled")
+			}
+			return temporal.NewNonRetryableApplicationError("build_failed: a build step was killed (out of memory?) (exit code 137)", "BuildFailed", nil)
+		}
+		return temporal.NewNonRetryableApplicationError(fmt.Sprintf("build_failed: a build step exited with an error (exit code %d)", stepFailed.Code), "BuildFailed", nil)
+	}
 	var df *build.ErrDetectFailed
 	var tooLarge *build.RepoTooLargeError
+	var unreachable *build.RepoUnreachableError
+	var resolveErr *gitsrc.ResolveError
 	switch {
 	case errors.Is(err, build.ErrSymlinkEscape):
 		return temporal.NewNonRetryableApplicationError("invalid_build_source: symlink points outside the repository", "InvalidSource", nil)
@@ -284,6 +369,14 @@ func buildError(err error) error {
 		// address. Never the address itself (a readable internal probe).
 		// A DNS failure (*gitsrc.ResolveError) stays retryable below.
 		return temporal.NewNonRetryableApplicationError("repo_host_forbidden: repository host is not allowed", "RepoHostForbidden", nil)
+	case errors.As(err, &unreachable):
+		// Task 7 (CTO-4): git reached the host, but the repository is
+		// missing, private or moved. Fixed text, never git's own words.
+		return temporal.NewNonRetryableApplicationError(unreachable.Error(), "RepoUnreachable", nil)
+	case errors.As(err, &resolveErr) && resolveErr.NotFound:
+		// Task 6a STAFF-2: an authoritative NXDOMAIN does not heal on retry.
+		// SERVFAIL and timeouts stay retryable (below).
+		return temporal.NewNonRetryableApplicationError("repo_unreachable: "+build.ReasonHostNotFound, "RepoUnreachable", nil)
 	case errors.Is(err, gitsrc.ErrInvalid):
 		return temporal.NewNonRetryableApplicationError("invalid_build_source", "InvalidSource", nil)
 	case errors.As(err, &df):
@@ -307,6 +400,134 @@ func buildError(err error) error {
 		return temporal.NewNonRetryableApplicationError(tooLarge.Error(), "RepoTooLarge", nil)
 	}
 	return err // already scrubbed by the builder
+}
+
+// Tenant-visible sentences of the [error] lines (Task 5 PROD-2, Task 7
+// PROD-1/PROD-4/PROD-5, rulings 1, 4, 5). Fixed text only: never a stderr
+// tail, an exit code or a resolver answer. lib/errors.ts (Task 12) uses the
+// same sentences.
+const (
+	msgSymlink            = "The repository has a symlink that points outside it; remove or fix the link. [invalid_build_source]"
+	msgWorkerMisconfig    = "The build server is misconfigured; this is not a problem with your app. Contact the operator. [worker_misconfigured]"
+	msgRepoNotFound       = "Repository not found, or it is private. Check the URL and branch; private repositories are not supported yet. [repo_unreachable]"
+	msgRepoRedirect       = "The repository URL redirects (the repository was moved or renamed). Enter its current URL in Settings. [repo_unreachable]"
+	msgRepoHost           = "The repository host was not found or is not allowed. Check the repository URL; use a public Git host such as GitHub or GitLab. [repo_unreachable]"
+	msgInvalidSource      = "The repository or branch is not valid. Check the repository URL and branch in Settings. [invalid_build_source]"
+	msgBuildTimeout       = "The build ran longer than the build time limit and was stopped. [build_timeout]"
+	msgBuildStepFailed    = "The build failed: a build step exited with an error. [build_failed]"
+	msgBuildStepFailedLog = "The build failed: a build step exited with an error. The [build] lines above show its output. [build_failed]"
+	msgBuildKilled        = "The build failed: a build step was killed (out of memory?). [build_failed]"
+	msgPushFailed         = "Pushing the image to the registry failed; this is not a problem with your app. [push_failed]"
+	msgCloneFailed        = "Cloning the repository failed (network or host error). [clone_failed]"
+	msgBuildServer        = "The build failed on the build server. [build_failed]"
+	msgDetectFailed       = "Railpack could not create a build plan for this app. [detect_failed]"
+	msgSummaryMode        = "Build output is turned off on this server; only hints and the failure reason are shown."
+	tagDetectFailed       = " [detect_failed]"
+	retrying              = " Retrying."
+)
+
+// failureLines are the [error] lines of a failed build attempt, each with
+// its origin (raw lines are dropped by a summary sink). summary: the sink
+// shows no tool output (BUILD_LOGS off). last: no retry follows (the mapped
+// error is non-retryable, or this was the last attempt); otherwise the line
+// ends with " Retrying.".
+func failureLines(err, mapped error, summary, last bool) []build.Hint {
+	var df *build.ErrDetectFailed
+	var ire *build.InvalidRootError
+	var ru *build.RepoUnreachableError
+	var re *gitsrc.ResolveError
+	var bs *build.BuildStepFailedError
+	var tl *build.RepoTooLargeError
+	one := func(msg string) []build.Hint {
+		if !last {
+			msg += retrying
+		}
+		return []build.Hint{{Text: msg}}
+	}
+	switch {
+	case errors.Is(err, build.ErrSymlinkEscape):
+		return one(msgSymlink)
+	case errors.Is(err, build.ErrInvalidRoot):
+		reason := "is invalid"
+		if errors.As(err, &ire) && ire.Reason != "" {
+			reason = ire.Reason
+		}
+		return one("Root Directory " + reason + ". Fix it in Settings. [invalid_root_directory]")
+	case errors.As(err, &ru):
+		if ru.Reason == build.ReasonRepoRedirect {
+			return one(msgRepoRedirect)
+		}
+		return one(msgRepoNotFound)
+	case errors.Is(err, gitsrc.ErrHostForbidden), errors.As(err, &re) && re.NotFound:
+		// Ruling 4: one sentence for both, so a tenant cannot tell an
+		// internal name that resolves from one that does not.
+		return one(msgRepoHost)
+	case errors.Is(err, gitsrc.ErrInvalid):
+		return one(msgInvalidSource)
+	case errors.As(err, &df):
+		return detectFailedLines(df.Tagged(), summary)
+	case errors.Is(err, build.ErrWorkerMisconfigured):
+		return one(msgWorkerMisconfig)
+	case errors.Is(err, build.ErrBuildTimeout):
+		return one(msgBuildTimeout)
+	case errors.As(err, &tl):
+		return one("The " + tl.Error() + ". Remove large files from the repository or set a Root Directory. [repo_too_large]")
+	case errors.As(err, &bs):
+		switch {
+		case bs.Code == 137:
+			return one(msgBuildKilled)
+		case summary:
+			return one(msgBuildStepFailed)
+		}
+		return one(msgBuildStepFailedLog)
+	case errors.As(err, &re):
+		return one(msgCloneFailed) // SERVFAIL, timeout: retryable lookup
+	}
+	// Retryable infra failures (PROD-1): a short fixed sentence; the
+	// scrubbed error text stays in Temporal and the worker log.
+	switch msg := err.Error(); {
+	case strings.HasPrefix(msg, "docker push"):
+		return one(msgPushFailed)
+	case strings.HasPrefix(msg, "git "):
+		return one(msgCloneFailed)
+	}
+	return one(msgBuildServer)
+}
+
+// detectFailedLines are a detect failure's hints with " [detect_failed]" on
+// the last one (PROD-5). A summary sink drops raw hints, so in summary mode
+// only Infra Pilot's own are kept, and with none left the fixed sentence is
+// written instead (ruling 2).
+func detectFailedLines(hints []build.Hint, summary bool) []build.Hint {
+	var out []build.Hint
+	for _, h := range hints {
+		if summary && h.Raw {
+			continue
+		}
+		out = append(out, h)
+	}
+	if len(out) == 0 {
+		return []build.Hint{{Text: msgDetectFailed}}
+	}
+	out[len(out)-1].Text += tagDetectFailed
+	return out
+}
+
+// buildLogScrub are the values the build log sink masks on top of the
+// builder's own scrubber (defence in depth): the variable values and the
+// repo URL with its credentials (gitsrc.URLSecrets).
+func buildLogScrub(repoURL string, env map[string]string) []string {
+	userinfo, query := gitsrc.URLSecrets(repoURL)
+	var out []string
+	if len(userinfo)+len(query) > 0 { // a public URL is not a secret
+		out = append(out, repoURL)
+	}
+	out = append(out, userinfo...)
+	out = append(out, query...)
+	for _, k := range slices.Sorted(maps.Keys(env)) {
+		out = append(out, env[k])
+	}
+	return out
 }
 
 func (a *Activities) MarkBuilt(ctx context.Context, in MarkBuiltInput) error {

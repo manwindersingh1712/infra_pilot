@@ -4,7 +4,7 @@ import { ApiError, humanizeApiError } from "./errors.ts";
 
 export interface LogEntry {
   deploymentId: string;
-  source: "stdout" | "stderr" | "system";
+  source: "stdout" | "stderr" | "system" | "build";
   message: string;
   timestamp: string;
 }
@@ -47,7 +47,8 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-const SOURCES = new Set(["stdout", "stderr", "system"]);
+// "build": the build log (Plan 4 Task 7); Task 12 adds the build/deploy toggle.
+const SOURCES = new Set(["stdout", "stderr", "system", "build"]);
 
 export function isLogEntry(v: unknown): v is LogEntry {
   return (

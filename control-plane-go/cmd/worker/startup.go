@@ -244,6 +244,11 @@ type activityDeps struct {
 	Metrics  *metrics.Worker
 	Log      *slog.Logger
 	Cfg      workflows.ActivityConfig
+	// BuildLogs is the build log writer (*logs.Redis); nil writes none.
+	// BuildLogsFull is BUILD_LOGS: full output, else summary mode (Plan 4
+	// Task 7 SEC-5, ruling 2).
+	BuildLogs     runtime.LogSink
+	BuildLogsFull bool
 }
 
 // newActivities builds Activities and refuses a nil collaborator or a zero
@@ -270,7 +275,21 @@ func newActivities(d activityDeps) (*workflows.Activities, error) {
 	return &workflows.Activities{
 		Store: d.Store, Secrets: d.Secrets, Docker: d.Docker, Router: d.Router, Builder: d.Builder,
 		Logs: d.Logs, Temporal: d.Temporal, Metrics: d.Metrics, Log: d.Log, Cfg: d.Cfg,
+		BuildLogs: d.BuildLogs, BuildLogsFull: d.BuildLogsFull,
 	}, nil
+}
+
+// buildLogMode logs once at startup whether the build log is full
+// (BUILD_LOGS, development only: Task 7 SEC-5) or in summary mode (only
+// Infra Pilot's own [info]/[hint]/[error] lines; ruling 2), and returns
+// BuildLogsFull. The Redis writer is always wired.
+func buildLogMode(cfg config.Config, logger *slog.Logger) bool {
+	if !cfg.BuildLogs {
+		logger.Info("build logs: summary mode", "reason", "BUILD_LOGS is false (full output only in development until the host egress firewall exists, backlog FS-6)")
+		return false
+	}
+	logger.Info("build logs: full output", "source", "build")
+	return true
 }
 
 // supervisor runs the worker's background loops. Any loop that ends while the

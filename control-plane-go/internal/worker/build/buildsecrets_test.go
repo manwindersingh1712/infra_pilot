@@ -440,8 +440,22 @@ func TestPrepareDenied(t *testing.T) {
 		"MISE_DATA_DIR": true, "MISE_GITHUB_TOKEN": true,
 		"RAILPACK_CONFIG_FILE": true, "RAILPACK_BUILD_CMD": true, "RAILPACK_START_CMD": true,
 		"RAILPACK_VERBOSE": true, "RAILPACK_STATIC_FILE_ROOT": true, "RAILPACK_SPA_OUTPUT_DIR": true,
-		"RAILPACK_PHP_ROOT_DIR": true, "RAILPACK_NODE_VERSION": true, "RAILPACK_ANYTHING": true,
-		"railpack_verbose": true, "railpack_packages": true,
+		"RAILPACK_PHP_ROOT_DIR": true, "RAILPACK_ANYTHING": true,
+		// Ruling 6: still denied (paths, commands, unreviewed names, no PHP version at 0.46.2).
+		"RAILPACK_NX_APP": true, "RAILPACK_NODE_INSTALL_PATTERNS": true, "RAILPACK_NODE_NPM_INSTALL": true,
+		"RAILPACK_NODE_PRUNE_CMD": true, "RAILPACK_SHELL_SCRIPT": true, "RAILPACK_GO_BIN": true,
+		"RAILPACK_GO_WORKSPACE_MODULE": true, "RAILPACK_RUST_BIN": true, "RAILPACK_CARGO_WORKSPACE": true,
+		"RAILPACK_DJANGO_APP_NAME": true, "RAILPACK_PHP_EXTENSIONS": true, "RAILPACK_PHP_VERSION": true,
+		"railpack_node_version": true,
+		// Ruling 6: tier 1 (versions) and tier 2 pass the name check.
+		"RAILPACK_NODE_VERSION": false, "RAILPACK_BUN_VERSION": false, "RAILPACK_DENO_VERSION": false,
+		"RAILPACK_PYTHON_VERSION": false, "RAILPACK_GO_VERSION": false, "RAILPACK_RUBY_VERSION": false,
+		"RAILPACK_RUST_VERSION": false, "RAILPACK_ELIXIR_VERSION": false, "RAILPACK_ERLANG_VERSION": false,
+		"RAILPACK_JDK_VERSION": false, "RAILPACK_GRADLE_VERSION": false, "RAILPACK_DOTNET_VERSION": false,
+		"RAILPACK_NO_SPA": false, "RAILPACK_PRUNE_DEPS": false, "RAILPACK_NODE_PLAYWRIGHT_INSTALL": false,
+		"RAILPACK_PYTHON_PLAYWRIGHT_INSTALL": false, "RAILPACK_GLEAM_INCLUDE_SOURCE": false,
+		"RAILPACK_ANGULAR_PROJECT": false,
+		"railpack_verbose":         true, "railpack_packages": true,
 		// SEC-3: GOGC=off lifts prepare's memory bound. STAFF-4: what git or
 		// a shell that mise may spawn would read.
 		"GOGC": true, "gogc": true,
@@ -458,6 +472,73 @@ func TestPrepareDenied(t *testing.T) {
 	for k, want := range rows {
 		if got := prepareDenied(k); got != want {
 			t.Errorf("prepareDenied(%q) = %v, want %v", k, got, want)
+		}
+	}
+}
+
+// Task 7 ruling 6: the tier-1/2 values. Version values refuse every form
+// mise reads as a path, ref, prefix or backend.
+func TestPrepareValueOK(t *testing.T) {
+	long := strings.Repeat("1", 65)
+	for _, tc := range []struct {
+		k, v string
+		ok   bool
+	}{
+		{"RAILPACK_NODE_VERSION", "22", true}, {"RAILPACK_NODE_VERSION", "22.11.0", true},
+		{"RAILPACK_PYTHON_VERSION", "3.12", true}, {"RAILPACK_NODE_VERSION", "^20", true},
+		{"RAILPACK_NODE_VERSION", ">=18 <21", true}, {"RAILPACK_NODE_VERSION", "lts", true},
+		{"RAILPACK_RUBY_VERSION", strings.Repeat("1", 64), true},
+		{"RAILPACK_NODE_VERSION", "path:/etc", false}, {"RAILPACK_NODE_VERSION", "ref:main", false},
+		{"RAILPACK_NODE_VERSION", "prefix:1", false}, {"RAILPACK_NODE_VERSION", "sub-1:lts", false},
+		{"RAILPACK_NODE_VERSION", "22/x", false}, {"RAILPACK_NODE_VERSION", "-v", false},
+		{"RAILPACK_NODE_VERSION", " 22", false}, {"RAILPACK_NODE_VERSION", long, false},
+		{"RAILPACK_NODE_VERSION", "", false}, {"RAILPACK_NODE_VERSION", "22@x", false},
+		{"RAILPACK_NODE_VERSION", "$HOME", false}, {"RAILPACK_NODE_VERSION", `a\b`, false},
+		{"RAILPACK_NO_SPA", "1", true}, {"RAILPACK_NO_SPA", "TRUE", true}, {"RAILPACK_PRUNE_DEPS", "false", true},
+		{"RAILPACK_NO_SPA", "yes", false}, {"RAILPACK_NO_SPA", "1 ", false},
+		{"RAILPACK_ANGULAR_PROJECT", "my-app.web_1", true}, {"RAILPACK_ANGULAR_PROJECT", "../x", false},
+		{"RAILPACK_ANGULAR_PROJECT", "-x", false},
+		{"NODE_ENV", "path:/anything", true}, {"RAILPACK_PACKAGES", "node@22 python@3", true},
+	} {
+		if got := prepareValueOK(tc.k, tc.v); got != tc.ok {
+			t.Errorf("prepareValueOK(%s, %q) = %v, want %v", tc.k, tc.v, got, tc.ok)
+		}
+	}
+}
+
+// STAFF-R2-2: the advice fits the kind of name.
+func TestHintUnsupportedValueEndings(t *testing.T) {
+	for k, want := range map[string]string{
+		"RAILPACK_NODE_VERSION":    "`RAILPACK_NODE_VERSION` has an unsupported value; set a plain version such as 22 or 3.12.",
+		"RAILPACK_NO_SPA":          "`RAILPACK_NO_SPA` has an unsupported value; use true or false (or 1 or 0).",
+		"RAILPACK_ANGULAR_PROJECT": "`RAILPACK_ANGULAR_PROJECT` has an unsupported value; use the project name from angular.json.",
+	} {
+		if got := hintUnsupportedValue(k); got != want {
+			t.Errorf("%s: %q", k, got)
+		}
+	}
+}
+
+// A refused value or a denied RAILPACK_* name is not passed to prepare and
+// gives a key-only hint (Infra Pilot's own text); the value is nowhere.
+func TestPrepareEnvValueHints(t *testing.T) {
+	b := newDetectBuilder(&testutil.FakeRunner{})
+	env := map[string]string{"RAILPACK_NODE_VERSION": "path:/etc/s3ntinel", "RAILPACK_NO_SPA": "1",
+		"RAILPACK_VERBOSE": "1", "RAILPACK_PYTHON_VERSION": "3.12"}
+	args, procEnv, hints := b.prepareEnv(slices.Sorted(maps.Keys(env)), env)
+	if strings.Contains(strings.Join(args, " "), "RAILPACK_NODE_VERSION") || procEnv["RAILPACK_NODE_VERSION"] != "" {
+		t.Fatalf("refused value passed: %q %v", args, procEnv)
+	}
+	if procEnv["RAILPACK_NO_SPA"] != "1" || procEnv["RAILPACK_PYTHON_VERSION"] != "3.12" {
+		t.Fatalf("allowed values dropped: %v", procEnv)
+	}
+	want := []string{hintUnsupportedValue("RAILPACK_NODE_VERSION"), hintReservedRailpack("RAILPACK_VERBOSE")}
+	if !slices.Equal(hints, want) {
+		t.Fatalf("hints %q", hints)
+	}
+	for _, h := range hints {
+		if strings.Contains(h, "s3ntinel") {
+			t.Fatalf("value in hint %q", h)
 		}
 	}
 }

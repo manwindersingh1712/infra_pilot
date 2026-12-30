@@ -47,6 +47,12 @@ type Deps struct {
 	AuthBurst      int            // burst of the register/login limiter (10/min); 0 means 5
 	RefreshBurst   int            // burst of the refresh/logout limiter (60/min); 0 means 20
 	Stream         StreamConfig
+	// BuildLogsFull (APP_ENV=development) serves every build log line.
+	// Otherwise only build lines starting "[info] ", "[hint] " or "[error] "
+	// are served, in getLogs and the SSE stream (Plan 4 Task 7 ruling 3,
+	// SEC-4): defence in depth in front of the worker's summary mode. Lifted
+	// with the worker gate (FS-6).
+	BuildLogsFull bool
 }
 
 type Server struct {
@@ -54,6 +60,7 @@ type Server struct {
 	authLimit    *ipLimiter // register, login
 	refreshLimit *ipLimiter // refresh, logout
 	streamLimit  *ipLimiter // stream-ticket, stream (its own bucket, see routes)
+	logsLimit    *ipLimiter // GET /logs/deployments/{id} (its own bucket, see routes)
 	streams      *streamSlots
 }
 
@@ -79,6 +86,7 @@ func newServer(d Deps) *Server {
 		authLimit:    lim(strict, strictEvery),
 		refreshLimit: lim(refresh, refreshEvery),
 		streamLimit:  lim(streamBurst, streamEvery),
+		logsLimit:    lim(logsBurst, logsEvery),
 		streams:      newStreamSlots(d.Stream)}
 }
 
@@ -141,7 +149,10 @@ func (s *Server) routes(mux router) {
 
 	mux.Handle("GET /deployments", s.private(s.listDeployments))
 
-	mux.Handle("GET /logs/deployments/{id}", s.private(s.getLogs))
+	// Log history. Rate-limit bucket: logsLimit, one per client address
+	// (Plan 4 Task 7 SEC-R2-1: a ?sources= query scans Redis pages, bounded,
+	// and a client must not run many at once).
+	mux.Handle("GET /logs/deployments/{id}", s.logsLimit.wrap(s.private(s.getLogs)))
 	mux.Handle("GET /logs/health", s.private(s.logsHealth))
 
 	// Log stream tickets. Rate-limit bucket: streamLimit, one per client

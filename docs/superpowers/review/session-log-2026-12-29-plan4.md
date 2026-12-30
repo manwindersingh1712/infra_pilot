@@ -38,3 +38,10 @@
   - The worker now needs git 2.37 or later. The dev Mac has 2.39.5, which is fine.
   - Git ignores proxy variables now.
   - **Exact next step: Plan 4 Task 7** (live build logs). Read its carry-forwards first: the build scrubber, NXDOMAIN → `repo_unreachable`, redirect → non-retryable, `RunStream` uses `baseEnv`, no worker log lines in tenant logs, build logs off outside dev until FS-6. Normal gate; Product is needed because the change is user-visible.
+- 2026-12-30: Task 7 DONE.
+  - Commits: `c35b455`..`08b9218`, with three fix rounds. Record: `review/plan4/task-7.md`. CTO rulings: `1815ace`.
+  - Build logs run in full mode in development only. Every other mode is summary mode: `[info]`, `[hint]` and `[error]` lines only, with the API filtering too.
+  - Two agents were cut off by an API rate limit and resumed later.
+  - The user asked about october.dev (a multi-agent desktop harness) as a possible harness for this role process. Suggested piloting it on one small task; no decision yet.
+  - The user chose to keep the old commits that carry the Claude co-author line (2026-10-07..15); no history rewrite.
+  - **Exact next step: Plan 4 Task 8** (`PORT` injection and target port). Normal gate, plus Product.

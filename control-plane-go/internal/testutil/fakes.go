@@ -2,6 +2,7 @@ package testutil
 
 import (
 	"context"
+	"io"
 	"maps"
 	"strings"
 	"sync"
@@ -15,11 +16,18 @@ type Call struct {
 	Name string
 	Args []string
 	Env  map[string]string
+	// Stream is set for RunStream calls.
+	Stream bool
 }
 
 func (c Call) String() string { return strings.TrimSpace(c.Name + " " + strings.Join(c.Args, " ")) }
 
-// FakeRunner records commands instead of executing them.
+// FakeRunner records commands instead of executing them. It has Run, RunEnv
+// and RunStream; callers pick one by type assertion, so never embed it (or
+// runtime.ExecRunner) in a test runner that overrides only some of them: the
+// promoted methods bypass the override (Plan 4 Task 7 STAFF-3). Intercept
+// through Handle (Call.Stream says which method ran) or wrap without
+// embedding and forward all three.
 type FakeRunner struct {
 	mu    sync.Mutex
 	calls []Call
@@ -41,6 +49,16 @@ func (f *FakeRunner) RunEnv(_ context.Context, dir string, env map[string]string
 		e = map[string]string{}
 	}
 	return f.record(Call{Dir: dir, Name: name, Args: append([]string(nil), args...), Env: e})
+}
+
+// RunStream records the call (Stream set; Env a copy of env, nil for nil)
+// and writes Handle's stdout to out, so a test can feed a step's output.
+func (f *FakeRunner) RunStream(_ context.Context, dir string, env map[string]string, out io.Writer, name string, args ...string) error {
+	o, err := f.record(Call{Dir: dir, Name: name, Args: append([]string(nil), args...), Env: maps.Clone(env), Stream: true})
+	if o != "" {
+		_, _ = io.WriteString(out, o)
+	}
+	return err
 }
 
 func (f *FakeRunner) record(c Call) (string, error) {

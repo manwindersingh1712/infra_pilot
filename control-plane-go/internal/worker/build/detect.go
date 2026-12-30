@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"infrapilot/internal/gitsrc"
@@ -52,6 +51,10 @@ type DetectResult struct {
 	BuildCmd   string            `json:"buildCommand,omitempty"`
 	StartCmd   string            `json:"startCommand,omitempty"`
 	Hints      []string          `json:"hints"`
+	// HintRaw[i] says Hints[i] is not Infra Pilot's own text (Task 7 ruling
+	// 2): summary mode never shows it. Not part of the JSON (Task 11/12 decide
+	// how the API read path applies the same rule to buildInfo.hints).
+	HintRaw []bool `json:"-"`
 	// Effective is the merged, validated settings (effective.settings,
 	// effective.origin; STAFF-1). Unlike every other field it is not
 	// scrubbed: it holds the owner's own commands as they set them (Task 2
@@ -96,11 +99,47 @@ func (e *InvalidRootError) Unwrap() error { return ErrInvalidRoot }
 // Hints are scrubbed one-liners for the user.
 type ErrDetectFailed struct {
 	Hints []string
+	// Raw[i] says Hints[i] is not Infra Pilot's own text (ruling 2); nil
+	// means all are authored.
+	Raw []bool
 }
 
 func (e *ErrDetectFailed) Error() string { return "detect failed: " + strings.Join(e.Hints, "; ") }
 
+// Tagged is the hints with their origin.
+func (e *ErrDetectFailed) Tagged() []Hint { return tagged(e.Hints, e.Raw) }
+
+// TaggedHints is the hints with their origin.
+func (d DetectResult) TaggedHints() []Hint { return tagged(d.Hints, d.HintRaw) }
+
+func tagged(texts []string, raw []bool) []Hint {
+	out := make([]Hint, len(texts))
+	for i, t := range texts {
+		out[i] = Hint{Text: t, Raw: i < len(raw) && raw[i]}
+	}
+	return out
+}
+
+// split is the texts and the origin flags of hs.
+func split(hs []Hint) ([]string, []bool) {
+	texts, raw := make([]string, len(hs)), make([]bool, len(hs))
+	for i, h := range hs {
+		texts[i], raw[i] = h.Text, h.Raw
+	}
+	return texts, raw
+}
+
+// failDetect is a detect failure with Infra Pilot's own hints.
 func failDetect(hints ...string) error { return &ErrDetectFailed{Hints: hints} }
+
+// failDetectHints is a detect failure with tagged hints (already scrubbed).
+func failDetectHints(hs []Hint) error {
+	texts, raw := split(hs)
+	return &ErrDetectFailed{Hints: texts, Raw: raw}
+}
+
+// setHints stores tagged hints on res.
+func (d *DetectResult) setHints(hs []Hint) { d.Hints, d.HintRaw = split(hs) }
 
 // Detect picks the builder for a cloned repo and, for Railpack, runs
 // `railpack prepare` (static analysis: no repo code runs). Order matters:
@@ -206,18 +245,19 @@ func (b Builder) Detect(ctx context.Context, in DetectInput) (DetectResult, erro
 	}
 	switch {
 	case builder == BuilderDockerfile && dockerfileState == fileMissing:
-		return DetectResult{}, failDetect(sc.hint("builder is dockerfile but " + dockerfile + " was not found"))
+		return DetectResult{}, failDetect(sc.hint(missingDockerfileHint(eff, dockerfile)))
 	case builder == BuilderDockerfile && dockerfileState == fileNotRegular:
 		return DetectResult{}, failDetect(sc.hint(notRegularHint(dockerfile)))
 	case builder == BuilderDockerfile, builder == svcconfig.DefaultBuilder && dockerfileState == fileRegular:
 		res.Builder = BuilderDockerfile
 		res.Dockerfile = dockerfile
+		res.setHints(sc.taggedHints(authored(argHints(ctxRoot, dockerfile, keys)...)))
 		b.Log.Info("detect: building with the Dockerfile")
 		return res, nil
 	}
 	if builder == svcconfig.DefaultBuilder && dockerfileState == fileNotRegular {
 		// auto skipped a Dockerfile it may not follow: say so on the card.
-		res.Hints = sc.hints([]string{notRegularHint(dockerfile) + "; building with Railpack"})
+		res.setHints(sc.taggedHints(authored(notRegularHint(dockerfile) + "; building with Railpack")))
 	}
 	res.Builder = BuilderRailpack
 	if err := b.railpack(ctx, ctxRoot, workDir, sc, keys, in.BuildEnv, &res); err != nil {
@@ -225,7 +265,7 @@ func (b Builder) Detect(ctx context.Context, in DetectInput) (DetectResult, erro
 		// front of Railpack's own, under the same caps.
 		var df *ErrDetectFailed
 		if len(res.Hints) > 0 && errors.As(err, &df) {
-			return DetectResult{}, failDetect(sc.hints(append(slices.Clone(res.Hints), df.Hints...))...)
+			return DetectResult{}, failDetectHints(sc.taggedHints(append(res.TaggedHints(), df.Tagged()...)))
 		}
 		return DetectResult{}, err
 	}
@@ -280,6 +320,16 @@ func fileState(root *os.Root, name string) fileKind {
 	default:
 		return fileNotRegular
 	}
+}
+
+// missingDockerfileHint is the Task 5 PROD-1 wording; path is relative to
+// the root directory. When a repo config file chose the builder, it says so.
+func missingDockerfileHint(eff svcconfig.Effective, path string) string {
+	if src := eff.Origin["builder"]; src != "" && src != svcconfig.OriginDashboard && src != svcconfig.OriginDefault {
+		return src + " sets the builder to DOCKERFILE, but no Dockerfile was found at " + path +
+			". Add a Dockerfile there, or change build.builder in " + src + "." // PROD-5 (b)
+	}
+	return "No Dockerfile found at " + path + ". Add one to the repository, or change Dockerfile Path or the builder in Settings."
 }
 
 func notRegularHint(path string) string {

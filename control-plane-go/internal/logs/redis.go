@@ -195,6 +195,24 @@ func (r *Redis) ReadAfter(ctx context.Context, deploymentID, afterID string, cou
 	return out, nil
 }
 
+// ReadBefore returns up to count entries with IDs lower than beforeID (the
+// newest ones when beforeID is empty), oldest first.
+func (r *Redis) ReadBefore(ctx context.Context, deploymentID, beforeID string, count int64) ([]StreamEntry, error) {
+	end := "+"
+	if beforeID != "" {
+		end = "(" + beforeID // exclusive range, Redis 6.2+
+	}
+	msgs, err := r.c.XRevRangeN(ctx, streamPrefix+deploymentID, end, "-", count).Result()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]StreamEntry, len(msgs))
+	for i, m := range msgs {
+		out[len(msgs)-1-i] = StreamEntry{ID: m.ID, Entry: toEntry(deploymentID, m)}
+	}
+	return out, nil
+}
+
 // FlushCursor returns the last stream ID copied to ClickHouse, or "".
 func (r *Redis) FlushCursor(ctx context.Context, deploymentID string) (string, error) {
 	v, err := r.c.Get(ctx, cursorPrefix+deploymentID).Result()

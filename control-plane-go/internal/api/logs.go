@@ -24,7 +24,10 @@ const (
 	truncatedSuffix = "...[truncated]"
 )
 
-var validSources = map[string]bool{"stdout": true, "stderr": true, "system": true}
+// validSources are the logs.Entry sources a ?sources= filter may name:
+// container stdout/stderr, the worker's system lines and the build log
+// (Plan 4 Task 7; Task 10 adds predeploy).
+var validSources = map[string]bool{"stdout": true, "stderr": true, "system": true, "build": true}
 
 type logsMeta struct {
 	Source     string `json:"source"`
@@ -90,7 +93,7 @@ func parseLogQuery(deploymentID string, v url.Values) (logs.Query, error) {
 		}
 		for _, s := range q.Sources {
 			if !validSources[s] {
-				return q, errors.New("invalid sources: use stdout, stderr or system")
+				return q, errors.New("invalid sources: use stdout, stderr, system or build")
 			}
 		}
 	}
@@ -145,6 +148,38 @@ func (s *Server) streamTicket(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"ticket": ticket})
 }
 
+// summaryPrefixes are the build line prefixes served outside development
+// (ruling 3): Infra Pilot's own lines, never tool output.
+var summaryPrefixes = []string{"[info] ", "[hint] ", "[error] "}
+
+// servable reports whether e may be served: every non-build line; a build
+// line in full mode, or when it is one of Infra Pilot's own.
+func (s *Server) servable(e logs.Entry) bool {
+	if e.Source != "build" || s.BuildLogsFull {
+		return true
+	}
+	for _, p := range summaryPrefixes {
+		if strings.HasPrefix(e.Message, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// servableEntries is in without the entries servable refuses.
+func (s *Server) servableEntries(in []logs.Entry) []logs.Entry {
+	if s.BuildLogsFull {
+		return in
+	}
+	out := make([]logs.Entry, 0, len(in))
+	for _, e := range in {
+		if s.servable(e) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 // getLogs returns history from the right tier (Redis for the last 10 minutes,
 // ClickHouse otherwise; the aggregator decides). Same JSON as the Node API.
 func (s *Server) getLogs(w http.ResponseWriter, r *http.Request) {
@@ -162,10 +197,13 @@ func (s *Server) getLogs(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	entries := capEntries(res.Logs)
+	entries := capEntries(s.servableEntries(res.Logs))
 	meta := logsMeta{Source: res.Source, Count: len(entries), TotalCount: res.TotalCount}
 	if res.TotalCount != nil && *res.TotalCount > 0 {
 		meta.HasMore = len(entries) < *res.TotalCount
+	}
+	if res.Truncated { // a bounded Redis scan ClickHouse could not complete (STAFF-R3-1)
+		meta.HasMore = true
 	}
 	writeJSON(w, http.StatusOK, struct {
 		Logs []logs.Entry `json:"logs"`

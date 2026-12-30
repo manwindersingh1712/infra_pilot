@@ -46,7 +46,7 @@ func TestHintsGolden(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.fixture, func(t *testing.T) {
-			got := noScrub.hints(hintsFor(readInfo(t, tc.fixture), tc.noStart))
+			got := noScrub.hints(hintTexts(hintsFor(readInfo(t, tc.fixture), tc.noStart)))
 			if !slices.Equal(got, tc.want) {
 				t.Fatalf("hints = %q, want %q", got, tc.want)
 			}
@@ -89,7 +89,7 @@ func TestHintRules(t *testing.T) {
 			if tc.success {
 				info.DetectedProviders = []string{"node"}
 			}
-			got := noScrub.hints(hintsFor(info, tc.noStart))
+			got := noScrub.hints(hintTexts(hintsFor(info, tc.noStart)))
 			if !slices.Equal(got, tc.want) {
 				t.Fatalf("hints = %q, want %q", got, tc.want)
 			}
@@ -104,12 +104,50 @@ func TestHintsForStopsAtMaxHints(t *testing.T) {
 	for i := range 200_000 {
 		logs = append(logs, railpackLog{Level: "warn", Msg: "warning " + strconv.Itoa(i)})
 	}
-	got := hintsFor(railpackInfo{Success: true, DetectedProviders: []string{"node"}, Logs: logs}, true)
+	got := hintTexts(hintsFor(railpackInfo{Success: true, DetectedProviders: []string{"node"}, Logs: logs}, true))
 	if len(got) != maxHints || got[0] != "warning 0" || got[maxHints-1] != hintNoStart {
 		t.Fatalf("%d hints, first %q, last %q", len(got), got[0], got[len(got)-1])
 	}
-	got = hintsFor(railpackInfo{Success: true, DetectedProviders: []string{"node"}, Logs: logs}, false)
+	got = hintTexts(hintsFor(railpackInfo{Success: true, DetectedProviders: []string{"node"}, Logs: logs}, false))
 	if len(got) != maxHints || got[maxHints-1] != "warning 19" {
 		t.Fatalf("last %q", got[len(got)-1])
+	}
+}
+
+// Task 7 ruling 2: every rule's hint is Infra Pilot's own text, except a
+// passed-through message and a version hint whose captures are not plain.
+func TestHintOrigin(t *testing.T) {
+	for name, tc := range map[string]struct {
+		msg string
+		raw bool
+	}{
+		"no start":          {"No start command detected.", false},
+		"lockfile":          {"Add a lockfile for more deterministic installs", false},
+		"version plain":     {"package `node` not available in Mise after trying versions: 22.1.0", false},
+		"version not plain": {"package `node` not available in Mise after trying versions: http://169.254.169.254/x", true},
+		"version odd pkg":   {"failed to resolve version 1.0 of vfox:http://x", true},
+		"pass-through":      {"warn: http://169.254.169.254 says SECRET", true},
+		// SEC-R2-2: a version phrase inside a longer message (mise's wrapped
+		// output) is not matched, so it stays raw pass-through text.
+		"framed tail": {"mise said: failed to resolve version 6d657461 of AKIAEXAMPLE0123456789", true},
+		"second line": {"something odd\nfailed to resolve version 1.0 of node", true},
+	} {
+		h, ok := hintFor(railpackLog{Level: "warn", Msg: tc.msg})
+		if !ok || h.Raw != tc.raw {
+			t.Errorf("%s: %+v ok=%v, raw want %v", name, h, ok, tc.raw)
+		}
+	}
+	// SEC-R2-2 probe: the wrapped mise error carries attacker-framed text; the
+	// anchored rule 3 matches the message start, and nothing from the tail
+	// reaches an authored hint.
+	probe := "failed to get latest version for package `node` after trying versions: x.y: failed to run mise command '...': stderr: failed to resolve version 6d657461646174612d736563726574 of AKIAEXAMPLE0123456789"
+	h, ok := hintFor(railpackLog{Level: "error", Msg: probe})
+	if !ok || h.Raw || strings.Contains(h.Text, "AKIA") || strings.Contains(h.Text, "6d6574") || h.Text != hintVersion("node", "x.y") {
+		t.Fatalf("probe: %+v", h)
+	}
+	for _, h := range hintsFor(railpackInfo{}, true) {
+		if h.Raw {
+			t.Fatalf("authored fallback marked raw: %+v", h)
+		}
 	}
 }

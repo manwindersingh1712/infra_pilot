@@ -105,7 +105,7 @@ func TestBuildAndPushCreatesBuilderAndGeneratesDockerfile(t *testing.T) {
 		"git " + safe + " rev-parse HEAD",
 		"docker buildx inspect cp-builder",
 		"docker buildx create --name cp-builder --driver docker-container --driver-opt memory=2g --driver-opt cpu-period=100000 --driver-opt cpu-quota=200000 --bootstrap",
-		"docker buildx build --builder cp-builder --provenance=false --sbom=false --load -t localhost:5001/svc:abc1234 .",
+		"docker buildx build --builder cp-builder --progress plain --provenance=false --sbom=false --load -t localhost:5001/svc:abc1234 .",
 		"docker push localhost:5001/svc:abc1234",
 	}
 	if got := r.Commands(); strings.Join(got, "\n") != strings.Join(want, "\n") {
@@ -577,23 +577,25 @@ func TestBuildAndPushLegacyDefaultRef(t *testing.T) {
 
 // STAFF-2: a hung buildx must not run until the activity's StartToClose.
 // The build step has its own deadline and reports ErrBuildTimeout.
-type hangingBuildRunner struct{ testutil.FakeRunner }
-
-func (r *hangingBuildRunner) Run(ctx context.Context, dir, name string, args ...string) (string, error) {
-	if name == "docker" && len(args) > 1 && args[0] == "buildx" && args[1] == "build" {
-		<-ctx.Done()
-		return "", errors.New("docker buildx: signal: killed")
-	}
-	if name == "git" && gitSub(args) == "rev-parse" {
-		return fakeSha, nil
-	}
-	return r.FakeRunner.Run(ctx, dir, name, args...)
+// hangingBuild hangs buildx until its ctx ends and answers rev-parse; the
+// rest goes to the FakeRunner (STAFF-3: no embedding).
+func hangingBuild(f *testutil.FakeRunner) hookRunner {
+	return hookRunner{inner: f, hook: func(ctx context.Context, name string, args []string) (bool, string, error) {
+		switch {
+		case isBuildxArgs(name, args):
+			<-ctx.Done()
+			return true, "", errors.New("docker buildx: signal: killed")
+		case name == "git" && gitSub(args) == "rev-parse":
+			return true, fakeSha, nil
+		}
+		return false, "", nil
+	}}
 }
 
 func TestBuildAndPushBuildTimesOut(t *testing.T) {
-	r := &hangingBuildRunner{}
-	b := newBuilder(withClone(&r.FakeRunner))
-	b.R = r
+	f := withClone(&testutil.FakeRunner{})
+	b := newBuilder(f)
+	b.R = hangingBuild(f)
 	b.BuildTimeout = 50 * time.Millisecond
 	s := gitSpec("main")
 	s.WorkDir = t.TempDir() + "/w"
@@ -610,7 +612,7 @@ func TestBuildAndPushBuildTimesOut(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("build did not time out")
 	}
-	if slices.ContainsFunc(r.Commands(), func(c string) bool { return strings.HasPrefix(c, "docker push") }) {
+	if slices.ContainsFunc(f.Commands(), func(c string) bool { return strings.HasPrefix(c, "docker push") }) {
 		t.Fatal("push ran after a build timeout")
 	}
 }

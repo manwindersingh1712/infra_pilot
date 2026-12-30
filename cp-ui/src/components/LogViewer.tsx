@@ -9,13 +9,15 @@ interface LogViewerProps {
 const sourceColors: Record<LogEntry["source"], string> = {
   stdout: "#e5e7eb",
   stderr: "#fca5a5",
-  system: "#93c5fd"
+  system: "#93c5fd",
+  build: "#c4b5fd"
 };
 
 const sourceLabels: Record<LogEntry["source"], string> = {
   stdout: "OUT",
   stderr: "ERR",
-  system: "SYS"
+  system: "SYS",
+  build: "BLD"
 };
 
 const badges: Record<LogStatus, { label: string; color: string; rgb: string }> = {

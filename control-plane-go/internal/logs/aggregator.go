@@ -3,6 +3,7 @@ package logs
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"time"
 )
 
@@ -11,6 +12,9 @@ type HotStore interface {
 	ReadLatest(ctx context.Context, deploymentID string, count int64) ([]Entry, error)
 	ActiveStreams(ctx context.Context) ([]string, error)
 	ReadAfter(ctx context.Context, deploymentID, afterID string, count int64) ([]StreamEntry, error)
+	// ReadBefore returns up to count entries with IDs lower than beforeID
+	// (the newest ones when beforeID is empty), oldest first.
+	ReadBefore(ctx context.Context, deploymentID, beforeID string, count int64) ([]StreamEntry, error)
 	FlushCursor(ctx context.Context, deploymentID string) (string, error)
 	SetFlushCursor(ctx context.Context, deploymentID, id string) error
 }
@@ -38,6 +42,10 @@ type Result struct {
 	Logs       []Entry
 	Source     string // "redis" | "clickhouse"
 	TotalCount *int
+	// Truncated: more matching lines may exist than Logs shows (a bounded
+	// Redis source scan that ClickHouse could not complete; STAFF-R3-1).
+	// The API reports it as hasMore.
+	Truncated bool
 }
 
 const (
@@ -61,12 +69,34 @@ func (a *Aggregator) Query(ctx context.Context, q Query) (Result, error) {
 	}
 
 	if q.Start == nil || q.Start.After(cutoff) {
-		hot, err := readHot(ctx, q.DeploymentID, int64(q.Limit))
-		if err != nil {
-			return Result{}, err
-		}
-		if len(hot) > 0 {
-			return Result{Logs: hot, Source: "redis"}, nil
+		if len(q.Sources) > 0 {
+			// Plan 4 Task 7 VER-1: Redis has no source index, so the
+			// filter is applied here, like ClickHouse's WHERE source IN
+			// (...). SEC-R2-1: paged and bounded, never the whole stream.
+			hot, found, filled, err := a.scanHotSources(ctx, q)
+			if err != nil {
+				return Result{}, err
+			}
+			if filled {
+				return Result{Logs: hot, Source: "redis"}, nil
+			}
+			if found {
+				// STAFF-R3-1: the scan hit its budget, or the hot stream
+				// ended without `limit` matches (a big build in front of
+				// the app's lines, or a noisy app that trimmed the build
+				// lines): ClickHouse completes it, merged like the
+				// unfiltered path.
+				return a.completeFromWarm(ctx, q, hot), nil
+			}
+			// An empty hot stream: ClickHouse below, as unfiltered.
+		} else {
+			hot, err := readHot(ctx, q.DeploymentID, int64(q.Limit))
+			if err != nil {
+				return Result{}, err
+			}
+			if len(hot) > 0 {
+				return Result{Logs: hot, Source: "redis"}, nil
+			}
 		}
 	}
 
@@ -86,6 +116,96 @@ func (a *Aggregator) Query(ctx context.Context, q Query) (Result, error) {
 		return Result{Logs: mergeTiers(warm, hot, q.Limit), Source: "clickhouse", TotalCount: &total}, nil
 	}
 	return Result{Logs: warm, Source: "clickhouse"}, nil
+}
+
+// Bounds of one ?sources= scan of the Redis tier (SEC-R2-1): it stops at
+// q.Limit matches, or once this many entries or message bytes were read,
+// whichever comes first, and returns what it found. Without the bound one
+// request could pull a whole stream (10,000 entries of up to 16 KiB).
+const (
+	hotScanEntries = 2000
+	hotScanBytes   = 8 << 20
+	hotScanPage    = 200
+)
+
+// scanHotSources pages through the deployment's Redis stream (oldest first,
+// or newest first for a Newest query) and keeps the entries whose source is
+// in q.Sources, at most q.Limit, in stream order. found reports whether the
+// stream had any entry at all (the tier choice, as for an unfiltered read).
+//
+// filled reports that the scan found q.Limit matches (a complete answer);
+// otherwise it stopped on its budget or at the end of the stream.
+func (a *Aggregator) scanHotSources(ctx context.Context, q Query) (out []Entry, found, filled bool, err error) {
+	// A fixed page (SEC-R3-1): a small limit must not turn the scan into
+	// thousands of Redis round trips; the over-read is at most one page.
+	page := int64(hotScanPage)
+	scanned, size := 0, 0
+	cursor := ""
+	for {
+		var batch []StreamEntry
+		if q.Newest {
+			batch, err = a.Hot.ReadBefore(ctx, q.DeploymentID, cursor, page)
+		} else {
+			batch, err = a.Hot.ReadAfter(ctx, q.DeploymentID, cursor, page)
+		}
+		if err != nil {
+			return nil, false, false, err
+		}
+		if len(batch) == 0 {
+			break
+		}
+		found = true
+		for i := range batch {
+			e := batch[i]
+			if q.Newest {
+				e = batch[len(batch)-1-i] // newest first
+			}
+			scanned++
+			size += len(e.Message)
+			if slices.Contains(q.Sources, e.Source) {
+				out = append(out, e.Entry)
+			}
+			if len(out) == q.Limit || scanned >= hotScanEntries || size >= hotScanBytes {
+				return orderHot(out, q.Newest), found, len(out) == q.Limit, nil
+			}
+		}
+		if q.Newest {
+			cursor = batch[0].ID
+		} else {
+			cursor = batch[len(batch)-1].ID
+		}
+		if int64(len(batch)) < page {
+			break
+		}
+	}
+	return orderHot(out, q.Newest), found, false, nil
+}
+
+// orderHot puts a newest-first scan back in stream order (oldest first).
+func orderHot(in []Entry, newest bool) []Entry {
+	if newest {
+		slices.Reverse(in)
+	}
+	return in
+}
+
+// completeFromWarm merges ClickHouse's matching lines (q.Sources is a WHERE
+// there) with a partial Redis source scan. When ClickHouse fails, the Redis
+// part is returned with Truncated set, never as a complete answer.
+func (a *Aggregator) completeFromWarm(ctx context.Context, q Query, hot []Entry) Result {
+	log := a.Logger
+	if log == nil {
+		log = slog.Default()
+	}
+	warm, err := a.Warm.Query(ctx, q)
+	if err == nil {
+		var total int
+		if total, err = a.Warm.Count(ctx, q.DeploymentID); err == nil {
+			return Result{Logs: mergeTiers(warm, hot, q.Limit), Source: "clickhouse", TotalCount: &total}
+		}
+	}
+	log.WarnContext(ctx, "log query: ClickHouse fallback failed; returning the Redis part", "deploymentId", q.DeploymentID, "err", err)
+	return Result{Logs: hot, Source: "redis", Truncated: true}
 }
 
 // mergeTiers appends hot after warm, drops warm entries already in hot (same

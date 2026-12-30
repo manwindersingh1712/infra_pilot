@@ -18,23 +18,16 @@ import (
 	"time"
 
 	"infrapilot/internal/gitsrc"
+	"infrapilot/internal/runtime"
 	"infrapilot/internal/store"
 	"infrapilot/internal/svcconfig"
 	"infrapilot/internal/testutil"
 )
 
-// exitErr stands in for the *exec.ExitError that runtime.ExecRunner wraps:
-// Detect only looks at ExitCode().
-type exitErr struct {
-	code int
-	msg  string
-}
-
-func (e exitErr) Error() string { return e.msg }
-func (e exitErr) ExitCode() int { return e.code }
-
+// exitError is what runtime.ExecRunner returns for a failed command: Detect
+// reads Code and Stderr through errors.As (STAFF-12), never the message.
 func exitError(code int, stderr string) error {
-	return exitErr{code: code, msg: fmt.Sprintf("railpack prepare: exit status %d: %s", code, stderr)}
+	return runtime.NewExitError(code, stderr, fmt.Sprintf("railpack prepare: exit status %d: %s", code, stderr))
 }
 
 // argAfter returns the argument that follows flag in args.
@@ -276,9 +269,9 @@ func TestDetectDockerfileBuilderNeedsTheFile(t *testing.T) {
 		dash       store.ServiceSettings
 		setup      func(e detectEnv)
 	}{
-		{name: "missing", want: "builder is dockerfile but Dockerfile was not found",
+		{name: "missing", want: "No Dockerfile found at Dockerfile. Add one to the repository, or change Dockerfile Path or the builder in Settings.",
 			dash: store.ServiceSettings{Builder: sp("dockerfile")}},
-		{name: "missing path", want: "builder is dockerfile but ops/Dockerfile was not found",
+		{name: "missing path", want: "No Dockerfile found at ops/Dockerfile. Add one to the repository, or change Dockerfile Path or the builder in Settings.",
 			dash: store.ServiceSettings{Builder: sp("dockerfile"), DockerfilePath: sp("ops/Dockerfile")}},
 		{name: "a directory", want: "Dockerfile is not a regular file (symlinks are not followed)",
 			dash:  store.ServiceSettings{Builder: sp("dockerfile")},
@@ -597,6 +590,10 @@ func TestDetectExitOneWithoutInfoFile(t *testing.T) {
 	df := detectFailed(t, err)
 	if len(df.Hints) != 1 || !strings.Contains(df.Hints[0], "<repo>/package.json") || strings.Contains(df.Hints[0], e.repo) {
 		t.Fatalf("hints = %q", df.Hints)
+	}
+	// Task 7 ruling 2: prepare's stderr is raw (never shown in summary mode).
+	if h := df.Tagged(); !h[0].Raw {
+		t.Fatalf("stderr tail not raw: %+v", h)
 	}
 }
 

@@ -252,7 +252,7 @@ func TestRealGitClonePublicFixtureThroughPin(t *testing.T) {
 	u, _ := url.Parse(fixtureRepo)
 	needNet(t, u.Hostname())
 	rec := &recordingRunner{}
-	b := Builder{R: rec, Log: slog.New(slog.DiscardHandler)} // nil Resolver: net.DefaultResolver
+	b := Builder{R: rec.runner(), Log: slog.New(slog.DiscardHandler)} // nil Resolver: net.DefaultResolver
 	dst := filepath.Join(t.TempDir(), "repo")
 	pin, err := b.clone(context.Background(), fixtureRepo, "main", dst)
 	if err != nil {
@@ -282,7 +282,7 @@ func TestRealResolverRefusesHostResolvingToLoopback(t *testing.T) {
 	}
 	needNet(t, "localtest.me")
 	rec := &recordingRunner{}
-	b := Builder{R: rec, Log: slog.New(slog.DiscardHandler)}
+	b := Builder{R: rec.runner(), Log: slog.New(slog.DiscardHandler)}
 	_, err := b.clone(context.Background(), "https://localtest.me/x.git", "main", filepath.Join(t.TempDir(), "repo"))
 	if !errors.Is(err, gitsrc.ErrHostForbidden) {
 		t.Fatalf("err = %v, want ErrHostForbidden", err)
@@ -295,15 +295,17 @@ func TestRealResolverRefusesHostResolvingToLoopback(t *testing.T) {
 	}
 }
 
-// recordingRunner runs the real command and records git's argv.
+// recordingRunner runs the real command and records git's argv, through
+// every method (STAFF-3).
 type recordingRunner struct {
-	runtime.ExecRunner
 	args [][]string
 }
 
-func (r *recordingRunner) Run(ctx context.Context, dir, name string, args ...string) (string, error) {
-	if name == "git" {
-		r.args = append(r.args, slices.Clone(args))
-	}
-	return r.ExecRunner.Run(ctx, dir, name, args...)
+func (r *recordingRunner) runner() hookRunner {
+	return hookRunner{inner: runtime.ExecRunner{}, hook: func(_ context.Context, name string, args []string) (bool, string, error) {
+		if name == "git" {
+			r.args = append(r.args, slices.Clone(args))
+		}
+		return false, "", nil
+	}}
 }

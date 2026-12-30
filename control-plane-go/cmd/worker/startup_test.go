@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"infrapilot/internal/config"
+	"infrapilot/internal/logs"
 	"infrapilot/internal/metrics"
 	"infrapilot/internal/runtime"
 	"infrapilot/internal/secrets"
@@ -108,6 +109,33 @@ func TestNewActivitiesRejectsNilFields(t *testing.T) {
 	d.Cfg.HealthTimeout = 0
 	if _, err := newActivities(d); err == nil {
 		t.Error("zero HealthTimeout must be rejected")
+	}
+}
+
+type nopLogWriter struct{}
+
+func (nopLogWriter) Write(context.Context, logs.Entry) error { return nil }
+
+// Plan 4 Task 7 SEC-5 / ruling 2: BUILD_LOGS picks full output or summary
+// mode, and newActivities passes the writer and the mode through.
+func TestBuildLogModeFollowsConfig(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, nil))
+	if buildLogMode(config.Config{BuildLogs: false}, logger) {
+		t.Fatal("off: full mode")
+	}
+	if !buildLogMode(config.Config{BuildLogs: true}, logger) {
+		t.Fatal("on: summary mode")
+	}
+	if !strings.Contains(buf.String(), "build logs: summary mode") || !strings.Contains(buf.String(), "build logs: full output") {
+		t.Fatalf("log:\n%s", buf.String())
+	}
+	d := fullDeps(t)
+	w := nopLogWriter{}
+	d.BuildLogs, d.BuildLogsFull = w, true
+	acts, err := newActivities(d)
+	if err != nil || acts.BuildLogs != w || !acts.BuildLogsFull {
+		t.Fatalf("not passed: %v %v %v", acts.BuildLogs, acts.BuildLogsFull, err)
 	}
 }
 

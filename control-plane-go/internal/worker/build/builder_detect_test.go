@@ -109,7 +109,7 @@ func TestBuildAndPushRailpackArgv(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctxDir := filepath.Join(s.WorkDir, "repo", "apps", "api")
-	want := []string{"buildx", "build", "--builder", "cp-builder", "--provenance=false", "--sbom=false",
+	want := []string{"buildx", "build", "--builder", "cp-builder", "--progress", "plain", "--provenance=false", "--sbom=false",
 		"--build-arg", "BUILDKIT_SYNTAX=" + testFrontend,
 		"-f", filepath.Join(s.WorkDir, "detect", "railpack-plan.json"), "--build-arg", "cache-key=" + CacheKey(testCacheSecret, "svc1"),
 		"--load", "-t", "img:abc1234", ctxDir}
@@ -162,7 +162,7 @@ func TestBuildAndPushDockerfileArgv(t *testing.T) {
 				t.Fatal(err)
 			}
 			ctxDir := filepath.Join(s.WorkDir, "repo", filepath.FromSlash(tc.ctx))
-			want := []string{"buildx", "build", "--builder", "cp-builder", "--provenance=false", "--sbom=false",
+			want := []string{"buildx", "build", "--builder", "cp-builder", "--progress", "plain", "--provenance=false", "--sbom=false",
 				"-f", filepath.Join(ctxDir, filepath.FromSlash(tc.file)), "--load", "-t", "img:abc1234", ctxDir}
 			if !slices.Equal(r.buildArgs, want) {
 				t.Fatalf("build argv:\n got %q\nwant %q", r.buildArgs, want)
@@ -182,7 +182,7 @@ func TestBuildAndPushDockerTypeNeedsADockerfile(t *testing.T) {
 	r := newDetectRunner(t, "express", "express", nil)
 	_, err := newRailpackBuilder(r.FakeRunner).BuildAndPush(context.Background(), appSpec(t, store.TypeDocker))
 	df := detectFailed(t, err)
-	if !slices.Equal(df.Hints, []string{"builder is dockerfile but Dockerfile was not found"}) {
+	if !slices.Equal(df.Hints, []string{"No Dockerfile found at Dockerfile. Add one to the repository, or change Dockerfile Path or the builder in Settings."}) {
 		t.Fatalf("hints %q", df.Hints)
 	}
 	if ranDocker(r.FakeRunner) || len(prepareCalls(r.FakeRunner)) != 0 {
@@ -221,7 +221,7 @@ func TestBuildAndPushLegacyReactKeepsGeneratedDockerfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"buildx", "build", "--builder", "cp-builder", "--provenance=false", "--sbom=false", "--load", "-t", "img:abc1234", "."}; !slices.Equal(r.buildArgs, want) {
+	if want := []string{"buildx", "build", "--builder", "cp-builder", "--progress", "plain", "--provenance=false", "--sbom=false", "--load", "-t", "img:abc1234", "."}; !slices.Equal(r.buildArgs, want) {
 		t.Fatalf("argv %q", r.buildArgs)
 	}
 	if r.buildDir != filepath.Join(s.WorkDir, "repo") || !strings.Contains(dockerfile, "nginx:alpine") || strings.Contains(dockerfile, "never used") {
@@ -248,22 +248,23 @@ func TestBuildAndPushRailpackNeedsTheFrontend(t *testing.T) {
 	}
 }
 
-// hangOnBuild blocks docker buildx build until its ctx ends, like a hung build.
-type hangOnBuild struct{ *testutil.FakeRunner }
-
-func (h hangOnBuild) Run(ctx context.Context, dir, name string, args ...string) (string, error) {
-	if name == "docker" && len(args) > 1 && args[0] == "buildx" && args[1] == "build" {
-		<-ctx.Done()
-		return "", errors.New("docker buildx: signal: killed")
-	}
-	return h.FakeRunner.Run(ctx, dir, name, args...)
+// hangOnBuild blocks docker buildx build until its ctx ends, like a hung
+// build, whichever method runs it (STAFF-3).
+func hangOnBuild(r *testutil.FakeRunner) hookRunner {
+	return hookRunner{inner: r, hook: func(ctx context.Context, name string, args []string) (bool, string, error) {
+		if isBuildxArgs(name, args) {
+			<-ctx.Done()
+			return true, "", errors.New("docker buildx: signal: killed")
+		}
+		return false, "", nil
+	}}
 }
 
 // BUILD_TIMEOUT applies to the Detect branch too.
 func TestBuildAndPushRailpackBuildTimesOut(t *testing.T) {
 	r := newDetectRunner(t, "express", "express", nil)
 	b := newRailpackBuilder(r.FakeRunner)
-	b.R, b.BuildTimeout = hangOnBuild{r.FakeRunner}, 50*time.Millisecond
+	b.R, b.BuildTimeout = hangOnBuild(r.FakeRunner), 50*time.Millisecond
 	_, err := b.BuildAndPush(context.Background(), appSpec(t, store.TypeApp))
 	if !errors.Is(err, ErrBuildTimeout) || !strings.Contains(err.Error(), "docker buildx build: timed out after 50ms") {
 		t.Fatalf("err = %v", err)

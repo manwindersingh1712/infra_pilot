@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 	"go.temporal.io/sdk/testsuite"
 
 	"infrapilot/internal/gitsrc"
+	"infrapilot/internal/logs"
 	"infrapilot/internal/metrics"
 	"infrapilot/internal/runtime"
 	"infrapilot/internal/secrets"
@@ -152,13 +154,30 @@ func (f *fakeRouter) RemoveRoute(_ context.Context, serviceID string) error {
 func (f *fakeRouter) RuntimeURL(serviceID string) string { return "http://" + serviceID + ".localhost" }
 
 type fakeBuilder struct {
-	specs []build.Spec
-	res   build.BuildResult
-	err   error
+	specs  []build.Spec
+	res    build.BuildResult
+	err    error
+	lines  []string // written to Spec.Log (Task 7)
+	cancel bool     // return context.Canceled (STAFF-7)
+	// notices are written to Spec.Log as Notice lines (fix round, ruling 2).
+	notices []struct {
+		msg string
+		raw bool
+	}
 }
 
-func (f *fakeBuilder) BuildAndPush(_ context.Context, s build.Spec) (build.BuildResult, error) {
+func (f *fakeBuilder) BuildAndPush(ctx context.Context, s build.Spec) (build.BuildResult, error) {
 	f.specs = append(f.specs, s)
+	if f.cancel {
+		// What BuildAndPush returns when teardown cancels the workflow.
+		return build.BuildResult{}, context.Canceled
+	}
+	for _, l := range f.lines {
+		s.Log.Line(build.SourceBuild, l)
+	}
+	for _, n := range f.notices {
+		s.Log.Notice(build.SourceBuild, n.msg, n.raw)
+	}
 	return f.res, f.err
 }
 
@@ -371,6 +390,10 @@ func TestBuildImageDetectErrors(t *testing.T) {
 		// Task 6a: a forbidden repo host, never the address.
 		{"repo host forbidden", gitsrc.ErrHostForbidden, "RepoHostForbidden", "repo_host_forbidden: repository host is not allowed"},
 		{"repo host forbidden, wrapped", fmt.Errorf("clone 10.0.0.5: %w", gitsrc.ErrHostForbidden), "RepoHostForbidden", "repo_host_forbidden: repository host is not allowed"},
+		// Task 7: a missing, private or moved repo, and an NXDOMAIN host.
+		{"repo not found", &build.RepoUnreachableError{Reason: build.ReasonRepoNotFound}, "RepoUnreachable", "repo_unreachable: repository not found or not public"},
+		{"repo redirects", &build.RepoUnreachableError{Reason: build.ReasonRepoRedirect}, "RepoUnreachable", "repo_unreachable: repository URL redirects; enter its current URL"},
+		{"host nxdomain", &gitsrc.ResolveError{Err: errors.New("lookup h on 10.9.8.7:53: no such host"), NotFound: true}, "RepoUnreachable", "repo_unreachable: repository host not found"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -584,7 +607,7 @@ func TestBuildImageWithRealBuilderCarriesRepoFileSettings(t *testing.T) {
 		t.Fatalf("info %s (%v)", out.Info, err)
 	}
 	if !slices.ContainsFunc(r.Commands(), func(c string) bool {
-		return strings.HasPrefix(c, "docker buildx build --builder cp-builder --provenance=false --sbom=false --build-arg BUILDKIT_SYNTAX=ghcr.io/railwayapp/railpack-frontend:v0.46.2 ") &&
+		return strings.HasPrefix(c, "docker buildx build --builder cp-builder --progress plain --provenance=false --sbom=false --build-arg BUILDKIT_SYNTAX=ghcr.io/railwayapp/railpack-frontend:v0.46.2 ") &&
 			strings.Contains(c, " --build-arg cache-key="+build.CacheKey(bytes.Repeat([]byte{3}, 32), j.ServiceID)+" ")
 	}) {
 		t.Fatalf("commands:\n%s", strings.Join(r.Commands(), "\n"))
@@ -1552,4 +1575,237 @@ type publicResolver struct{}
 
 func (publicResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
 	return []netip.Addr{netip.MustParseAddr("93.184.215.14")}, nil
+}
+
+// buildLogWriter is a runtime.LogSink that records the build log entries.
+type buildLogWriter struct {
+	mu      sync.Mutex
+	entries []logs.Entry
+	err     error
+}
+
+func (w *buildLogWriter) Write(_ context.Context, e logs.Entry) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.entries = append(w.entries, e)
+	return w.err
+}
+
+func (w *buildLogWriter) messages() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var out []string
+	for _, e := range w.entries {
+		out = append(out, e.Message)
+	}
+	return out
+}
+
+// Task 7 (+ fix round rulings 1, 2, 4, 5): the builder's lines reach the
+// build log (source build, this deployment), scrubbed of the variable values
+// and the repo token; a failed build ends with short fixed [error] lines,
+// " Retrying." while a retry follows; summary mode (BuildLogsFull false)
+// starts with the [info] line and drops tool output and raw hints.
+func TestBuildImageWritesBuildLog(t *testing.T) {
+	const tok = "[build] #1 ghp_tokenvalue123"
+	raw := &build.ErrDetectFailed{Hints: []string{"warn: http://169.254.169.254 says SECRET", "No lockfile found."}, Raw: []bool{true, false}}
+	cases := []struct {
+		name string
+		full bool
+		err  error
+		want []string
+	}{
+		{"detect failed full", true, raw, []string{"[build] #1 [redacted]",
+			"[error] warn: http://169.254.169.254 says SECRET", "[error] No lockfile found. [detect_failed]"}},
+		{"detect failed summary", false, raw, []string{"[info] " + msgSummaryMode, "[error] No lockfile found. [detect_failed]"}},
+		{"detect failed summary, only raw", false, &build.ErrDetectFailed{Hints: []string{"stderr tail"}, Raw: []bool{true}},
+			[]string{"[info] " + msgSummaryMode, "[error] Railpack could not create a build plan for this app. [detect_failed]"}},
+		{"worker misconfigured", false, fmt.Errorf("x: %w", build.ErrWorkerMisconfigured),
+			[]string{"[info] " + msgSummaryMode, "[error] " + msgWorkerMisconfig}},
+		{"invalid root", false, &build.InvalidRootError{Reason: "must be relative"},
+			[]string{"[info] " + msgSummaryMode, "[error] Root Directory must be relative. Fix it in Settings. [invalid_root_directory]"}},
+		{"symlink", false, build.ErrSymlinkEscape, []string{"[info] " + msgSummaryMode, "[error] " + msgSymlink}},
+		{"repo not found", false, &build.RepoUnreachableError{Reason: build.ReasonRepoNotFound}, []string{"[info] " + msgSummaryMode, "[error] " + msgRepoNotFound}},
+		{"repo redirects", false, &build.RepoUnreachableError{Reason: build.ReasonRepoRedirect}, []string{"[info] " + msgSummaryMode, "[error] " + msgRepoRedirect}},
+		{"host forbidden", false, gitsrc.ErrHostForbidden, []string{"[info] " + msgSummaryMode, "[error] " + msgRepoHost}},
+		{"host nxdomain", false, &gitsrc.ResolveError{Err: errors.New("lookup h on 10.9.8.7:53: no such host"), NotFound: true},
+			[]string{"[info] " + msgSummaryMode, "[error] " + msgRepoHost}},
+		{"timeout", false, fmt.Errorf("docker buildx build: %w after 20m0s", build.ErrBuildTimeout), []string{"[info] " + msgSummaryMode, "[error] " + msgBuildTimeout}},
+		{"too large", false, &build.RepoTooLargeError{Limit: 500 << 20},
+			[]string{"[info] " + msgSummaryMode, "[error] The repository checkout is larger than 500 MiB. Remove large files from the repository or set a Root Directory. [repo_too_large]"}},
+		{"build step full", true, &build.BuildStepFailedError{Code: 3}, []string{"[build] #1 [redacted]", "[error] " + msgBuildStepFailedLog}},
+		{"build step summary", false, &build.BuildStepFailedError{Code: 3}, []string{"[info] " + msgSummaryMode, "[error] " + msgBuildStepFailed}},
+		{"killed, attempt 1 retries", false, &build.BuildStepFailedError{Code: 137}, []string{"[info] " + msgSummaryMode, "[error] " + msgBuildKilled + " Retrying."}},
+		{"push retryable", false, errors.New("docker push: exit status 1: denied s3cret-tail"), []string{"[info] " + msgSummaryMode, "[error] " + msgPushFailed + " Retrying."}},
+		{"clone retryable", true, errors.New("git clone: exit status 128: fatal: unable to access: 500"), []string{"[build] #1 [redacted]", "[error] " + msgCloneFailed + " Retrying."}},
+		{"lookup retryable", false, &gitsrc.ResolveError{Err: errors.New("servfail")}, []string{"[info] " + msgSummaryMode, "[error] " + msgCloneFailed + " Retrying."}},
+		{"buildx retryable", true, errors.New("docker buildx build: rpc error: 2000 bytes of stderr"), []string{"[build] #1 [redacted]", "[error] " + msgBuildServer + " Retrying."}},
+		{"ok full", true, nil, []string{"[build] #1 [redacted]"}},
+		{"ok summary", false, nil, []string{"[info] " + msgSummaryMode}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			w := &buildLogWriter{}
+			e.acts.BuildLogs, e.acts.BuildLogsFull = w, tc.full
+			j := e.job(t, store.TypeApp)
+			stored := "https://x-access-token:ghp_tokenvalue123@example.com/x.git"
+			e.setRepoURL(t, j.ServiceID, &stored)
+			e.builder.lines = []string{tok}
+			e.builder.err = tc.err
+			_, err := e.run(t, e.acts.BuildImage, BuildInput{DeploymentID: j.DeploymentID})
+			if (err == nil) != (tc.err == nil) {
+				t.Fatalf("err = %v", err)
+			}
+			got := w.messages()
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("log = %q\nwant  %q", got, tc.want)
+			}
+			for _, m := range got {
+				if strings.Contains(m, "exit code") || strings.Contains(m, "s3cret-tail") || strings.Contains(m, "10.9.8.7") {
+					t.Fatalf("tenant text %q", m)
+				}
+			}
+			w.mu.Lock()
+			for _, en := range w.entries {
+				if en.Source != "build" || en.DeploymentID != j.DeploymentID {
+					t.Fatalf("entry %+v", en)
+				}
+			}
+			w.mu.Unlock()
+		})
+	}
+}
+
+// Raw [hint] lines from the builder reach a full sink only.
+func TestBuildImageRawHintsOnlyInFullMode(t *testing.T) {
+	for _, full := range []bool{true, false} {
+		e := newEnv(t)
+		w := &buildLogWriter{}
+		e.acts.BuildLogs, e.acts.BuildLogsFull = w, full
+		j := e.job(t, store.TypeApp)
+		e.builder.notices = append(e.builder.notices,
+			struct {
+				msg string
+				raw bool
+			}{"[hint] warn: http://169.254.169.254 says SECRET", true},
+			struct {
+				msg string
+				raw bool
+			}{"[hint] No lockfile found.", false})
+		if _, err := e.run(t, e.acts.BuildImage, BuildInput{DeploymentID: j.DeploymentID}); err != nil {
+			t.Fatal(err)
+		}
+		has := slices.Contains(w.messages(), "[hint] warn: http://169.254.169.254 says SECRET")
+		if has != full || !slices.Contains(w.messages(), "[hint] No lockfile found.") {
+			t.Fatalf("full=%v: %q", full, w.messages())
+		}
+	}
+}
+
+// STAFF-7: a cancelled build (teardown) writes no [error] line.
+func TestBuildImageCancelledWritesNoError(t *testing.T) {
+	e := newEnv(t)
+	w := &buildLogWriter{}
+	e.acts.BuildLogs, e.acts.BuildLogsFull = w, true
+	j := e.job(t, store.TypeApp)
+	e.builder.cancel = true
+	_, _ = e.run(t, e.acts.BuildImage, BuildInput{DeploymentID: j.DeploymentID})
+	for _, m := range w.messages() {
+		if strings.HasPrefix(m, "[error]") {
+			t.Fatalf("cancelled build wrote %q", m)
+		}
+	}
+}
+
+// Ruling 5: attempts > 1 are marked; the last attempt has no " Retrying.".
+func TestAttemptLineAndLastAttempt(t *testing.T) {
+	if attemptLine(1, 6) != "" || attemptLine(2, 6) != "[info] Attempt 2 of 6" || attemptLine(3, 0) != "[info] Attempt 3" {
+		t.Fatal("attemptLine")
+	}
+	err := errors.New("docker push: denied")
+	if got := failureLines(err, err, true, true); len(got) != 1 || got[0].Text != msgPushFailed {
+		t.Fatalf("last attempt: %+v", got)
+	}
+}
+
+// A Redis failure never changes the build result; with BuildLogs nil (build
+// logs off, SEC-5) the builder still gets a sink.
+func TestBuildImageBuildLogFailureIsIgnored(t *testing.T) {
+	e := newEnv(t)
+	e.acts.BuildLogs = &buildLogWriter{err: errors.New("redis down")}
+	j := e.job(t, store.TypeApp)
+	e.builder.lines = []string{"[build] x"}
+	if _, err := e.run(t, e.acts.BuildImage, BuildInput{DeploymentID: j.DeploymentID}); err != nil {
+		t.Fatal(err)
+	}
+	e2 := newEnv(t)
+	j2 := e2.job(t, store.TypeApp)
+	e2.builder.lines = []string{"[build] x"}
+	if _, err := e2.run(t, e2.acts.BuildImage, BuildInput{DeploymentID: j2.DeploymentID}); err != nil {
+		t.Fatal(err)
+	}
+	if e2.builder.specs[0].Log == nil {
+		t.Fatal("nil sink")
+	}
+}
+
+// Task 7 ruling 1: a failed build step is non-retryable build_failed; exit
+// 137 is retried on attempt 1 only; infra failures stay retryable.
+func TestBuildErrorBuildStepFailed(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err          error
+		attempt      int32
+		nonRetryable bool
+		typ          string
+	}{
+		"exit 1":         {&build.BuildStepFailedError{Code: 1}, 1, true, "BuildFailed"},
+		"exit 1 wrapped": {fmt.Errorf("x: %w", &build.BuildStepFailedError{Code: 1}), 3, true, "BuildFailed"},
+		"137 attempt 1":  {&build.BuildStepFailedError{Code: 137}, 1, false, "BuildKilled"},
+		"137 attempt 2":  {&build.BuildStepFailedError{Code: 137}, 2, true, "BuildFailed"},
+		"pull failure":   {errors.New("docker buildx build: failed to resolve source metadata"), 1, false, ""},
+		"rpc error":      {errors.New("docker buildx build: rpc error: code = Unavailable"), 1, false, ""},
+		"push failure":   {errors.New("docker push: exit status 1: denied"), 1, false, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := buildError(tc.err, tc.attempt)
+			if isNonRetryable(got) != tc.nonRetryable {
+				t.Fatalf("err = %v, nonRetryable want %v", got, tc.nonRetryable)
+			}
+			var appErr *temporal.ApplicationError
+			if tc.typ != "" && (!errors.As(got, &appErr) || appErr.Type() != tc.typ || appErr.Unwrap() != nil) {
+				t.Fatalf("err = %v, want type %s", got, tc.typ)
+			}
+		})
+	}
+}
+
+// drainGoroutines counts live build.RedisSink drain goroutines.
+func drainGoroutines() int {
+	buf := make([]byte, 1<<22)
+	n := goruntime.Stack(buf, true)
+	return strings.Count(string(buf[:n]), "(*RedisSink).drain")
+}
+
+// Task 7 STAFF-R2-1: a BuildImage attempt leaves no sink goroutine behind,
+// in summary mode as in full mode.
+func TestBuildImageLeavesNoSinkGoroutine(t *testing.T) {
+	for _, full := range []bool{false, true} {
+		e := newEnv(t)
+		e.acts.BuildLogs, e.acts.BuildLogsFull = &buildLogWriter{}, full
+		j := e.job(t, store.TypeApp)
+		before := drainGoroutines()
+		for range 5 {
+			if _, err := e.run(t, e.acts.BuildImage, BuildInput{DeploymentID: j.DeploymentID}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for drainGoroutines() > before && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if got := drainGoroutines(); got > before {
+			t.Fatalf("full=%v: %d drain goroutines left (before %d)", full, got, before)
+		}
+	}
 }

@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"infrapilot/internal/runtime"
 )
 
 const (
@@ -58,8 +60,11 @@ func (b Builder) railpackBin() string {
 // detectScrubber is Detect's scrub list (Task 4 step 7): the GitHub token,
 // the variable values, the repo URL credentials, and the repo dir, work dir,
 // BUILD_WORKDIR and Railpack's mise dir.
-func (b Builder) detectScrubber(in DetectInput, repoDir, workDir string) scrubber {
-	secrets := []string{b.GitHubToken}
+//
+// extra are more values to mask: BuildAndPush adds the cache-key and the
+// secrets-hash (Task 5 R2-6), so neither reaches the build log.
+func (b Builder) detectScrubber(in DetectInput, repoDir, workDir string, extra ...string) scrubber {
+	secrets := append([]string{b.GitHubToken}, extra...)
 	secrets = append(secrets, urlSecrets(in.RepoURL)...)
 	keys := make([]string, 0, len(in.BuildEnv))
 	for k := range in.BuildEnv {
@@ -193,14 +198,21 @@ func (b Builder) railpack(ctx context.Context, ctxRoot *os.Root, workDir string,
 	if s.StartCommand != nil {
 		args = append(args, "--env", railpackStartCmdEnv+"="+*s.StartCommand)
 	}
-	envArgs, procEnv := b.prepareEnv(keys, env)
+	envArgs, procEnv, envHints := b.prepareEnv(keys, env)
 	args = append(args, envArgs...)
 
 	b.Log.Info("detect: running railpack prepare")
 	pctx, cancel := context.WithTimeout(ctx, b.prepareTimeout())
 	defer cancel()
-	// stdout (the pretty plan, hidden anyway) is never used.
-	if _, err := er.RunEnv(pctx, "", procEnv, b.railpackBin(), args...); err != nil {
+	// stdout (the pretty plan, hidden by --hide-pretty-plan) is never used.
+	// In a build, prepare's output streams to the [detect] lines (Task 7).
+	var err2 error
+	if b.detectOut != nil {
+		err2 = b.stream(pctx, "", procEnv, b.detectOut, b.railpackBin(), args...)
+	} else {
+		_, err2 = er.RunEnv(pctx, "", procEnv, b.railpackBin(), args...)
+	}
+	if err := err2; err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -220,9 +232,9 @@ func (b Builder) railpack(ctx context.Context, ctxRoot *os.Root, workDir string,
 	}
 
 	start := strings.TrimSpace(plan.Deploy.StartCommand)
-	hints := hintsFor(info, start == "")
+	hints := append(authored(envHints...), hintsFor(info, start == "")...)
 	if !info.Success || start == "" {
-		return failDetect(sc.hints(hints)...)
+		return failDetectHints(sc.taggedHints(hints))
 	}
 	ids := slices.Compact(slices.Sorted(slices.Values(plan.Secrets)))
 	// SEC-R2-2: at most maxHints hints, and no formatting work per id past
@@ -247,7 +259,7 @@ func (b Builder) railpack(ctx context.Context, ctxRoot *os.Root, workDir string,
 	}
 	res.PlanSecrets = ids
 	if res.RailpackConfig != "" {
-		hints = append(hints, hintRailpackConfig)
+		hints = append(hints, Hint{Text: hintRailpackConfig})
 	}
 	res.PlanPath = planPath
 	res.Providers = sc.hints(info.DetectedProviders)
@@ -255,7 +267,7 @@ func (b Builder) railpack(ctx context.Context, ctxRoot *os.Root, workDir string,
 	res.InstallCmd = sc.command(plan.stepCommands("install"))
 	res.BuildCmd = sc.command(plan.stepCommands("build"))
 	res.StartCmd = sc.command(plan.Deploy.StartCommand)
-	res.Hints = sc.hints(append(slices.Clone(res.Hints), hints...))
+	res.setHints(sc.taggedHints(append(res.TaggedHints(), hints...)))
 	return nil
 }
 
@@ -263,10 +275,10 @@ func (b Builder) railpack(ctx context.Context, ctxRoot *os.Root, workDir string,
 // file, written even then, says why; without it the stderr tail does), 75 and
 // anything else are retryable. Only scrubbed text leaves this function.
 func (b Builder) prepareFailed(err error, workDir string, sc scrubber) error {
-	code := -1
-	var ec interface{ ExitCode() int }
-	if errors.As(err, &ec) {
-		code = ec.ExitCode()
+	code, stderr := -1, ""
+	var ee *runtime.ExitError
+	if errors.As(err, &ee) {
+		code, stderr = ee.Code, ee.Stderr
 	}
 	if code != railpackExitFailure {
 		b.Log.Warn("detect: railpack prepare failed", "exitCode", code, "err", sc.text(err.Error()))
@@ -281,32 +293,23 @@ func (b Builder) prepareFailed(err error, workDir string, sc scrubber) error {
 	case ierr == nil:
 		hints := hintsFor(info, false)
 		if len(hints) == 0 {
-			hints = []string{hintNoPlan}
+			hints = []Hint{{Text: hintNoPlan}}
 		}
-		return failDetect(sc.hints(hints)...)
+		return failDetectHints(sc.taggedHints(hints))
 	case errors.Is(ierr, fs.ErrNotExist):
 		// The tail of stderr, scrubbed before it is cut.
-		msg := oneLine(sc.text(stderrOf(err.Error())))
+		msg := oneLine(sc.text(stderr))
 		if r := []rune(msg); len(r) > maxHintRunes {
 			msg = string(r[len(r)-maxHintRunes:])
 		}
 		if msg == "" {
-			msg = hintNoPlan
+			return failDetect(hintNoPlan)
 		}
-		return failDetect(msg)
+		// prepare's own stderr: raw, never shown in summary mode (ruling 2).
+		return failDetectHints([]Hint{{Text: msg, Raw: true}})
 	default:
 		return outputError(ierr, "info", sc)
 	}
-}
-
-// stderrOf strips ExecRunner's "<name> <sub>: <cause>: " prefix.
-func stderrOf(msg string) string {
-	if _, rest, ok := strings.Cut(msg, ": exit status "); ok {
-		if _, tail, ok := strings.Cut(rest, ": "); ok {
-			return tail
-		}
-	}
-	return msg
 }
 
 func outputError(err error, which string, sc scrubber) error {

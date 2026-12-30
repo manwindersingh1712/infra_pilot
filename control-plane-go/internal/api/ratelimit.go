@@ -24,6 +24,10 @@ const (
 	refreshEvery        = time.Second     // refresh, logout: 60 requests/min
 	defaultStrictBurst  = 5
 	defaultRefreshBurst = 20
+	// GET /logs/deployments/{id}: 120 requests/min per client address, burst
+	// 30 (Plan 4 Task 7 SEC-R2-1).
+	logsEvery = 500 * time.Millisecond
+	logsBurst = 30
 )
 
 // ipLimiter allows `burst` requests per client IP, refilling one token every

@@ -250,7 +250,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	history := map[string]any{
-		"logs": capEntries(hist.Logs[:min(len(hist.Logs), historyEntries)]),
+		"logs": capEntries(s.servableEntries(hist.Logs[:min(len(hist.Logs), historyEntries)])),
 		"meta": streamMeta{Source: hist.Source, TotalCount: hist.TotalCount},
 	}
 	if send("history", history) != nil {
@@ -274,7 +274,13 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		case e, ok := <-live:
-			if !ok || send("log", capEntry(e)) != nil {
+			if !ok {
+				return
+			}
+			if !s.servable(e) { // ruling 3: tool output outside development
+				continue
+			}
+			if send("log", capEntry(e)) != nil {
 				return
 			}
 		case <-ping.C:

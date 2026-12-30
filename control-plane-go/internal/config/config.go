@@ -68,11 +68,19 @@ type Config struct {
 	ContainerPids        int
 	DefaultContainerPort int
 	ExposeManagedPorts   bool // publish managed DB ports on 127.0.0.1 (dev convenience)
-	PortRangeStart       int
-	PortRangeEnd         int
-	LegacyVolumeRoot     string // where the Node worker kept managed DB data; "" (LEGACY_VOLUME_ROOT=off) disables the legacy copy/purge
-	ProbeImage           string
-	HealthTimeout        time.Duration
+	// BuildLogs (BUILD_LOGS) streams build output into the tenant-visible
+	// logs (Plan 4 Task 7). Default on only with APP_ENV=development, and
+	// refused outside it (Task 6a SEC-5): a build step can reach private
+	// addresses and the metadata service (BuildKit egress is not covered by
+	// the clone guard), and the build log would make the answers readable.
+	// Lift this only once the FS-6 host egress firewall exists (backlog FS-6,
+	// Task 13 gate list).
+	BuildLogs        bool
+	PortRangeStart   int
+	PortRangeEnd     int
+	LegacyVolumeRoot string // where the Node worker kept managed DB data; "" (LEGACY_VOLUME_ROOT=off) disables the legacy copy/purge
+	ProbeImage       string
+	HealthTimeout    time.Duration
 
 	NginxPort string
 	// NginxRoutesDir is resolved against the process working directory when
@@ -275,6 +283,7 @@ func Load(getenv func(string) string) (Config, error) {
 		ContainerPids:        num("CONTAINER_PIDS", 256, 1, 1<<22),
 		DefaultContainerPort: num("DEFAULT_CONTAINER_PORT", 3080, 1, 65535),
 		ExposeManagedPorts:   flag("EXPOSE_MANAGED_PORTS", appEnv == "development"),
+		BuildLogs:            flag("BUILD_LOGS", appEnv == "development"),
 		PortRangeStart:       num("DATA_PLANE_PORT_RANGE_START", 20000, 1, 65535),
 		PortRangeEnd:         num("DATA_PLANE_PORT_RANGE_END", 20100, 1, 65535),
 		LegacyVolumeRoot:     legacyVolumeRoot(str("LEGACY_VOLUME_ROOT", "/tmp/cp-volumes")),
@@ -301,6 +310,9 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if c.ExposeManagedPorts && appEnv == "production" {
 		invalid = append(invalid, "EXPOSE_MANAGED_PORTS=true is not allowed when APP_ENV=production")
+	}
+	if c.BuildLogs && appEnv != "development" {
+		invalid = append(invalid, "BUILD_LOGS=true is allowed only with APP_ENV=development until the host egress firewall exists (backlog FS-6)")
 	}
 	if slices.Contains(c.CORSOrigins, "*") {
 		invalid = append(invalid, "CORS_ORIGINS must list exact origins; * is not allowed")
@@ -395,6 +407,7 @@ func (c Config) LogValue() slog.Value {
 		slog.Bool("clickHousePasswordSet", c.ClickHousePassword != ""),
 		slog.String("registryHost", c.RegistryHost),
 		slog.Bool("exposeManagedPorts", c.ExposeManagedPorts),
+		slog.Bool("buildLogs", c.BuildLogs),
 		slog.String("railpackBin", c.RailpackBin),
 		slog.String("railpackVersion", c.RailpackVersion),
 		slog.Duration("railpackPrepareTimeout", c.RailpackPrepareTimeout),

@@ -3,6 +3,8 @@ package gitsrc
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"net/netip"
 	"slices"
 	"strings"
@@ -182,6 +184,33 @@ func TestResolveRepoHostInvalidURL(t *testing.T) {
 		if len(r.calls) != 0 {
 			t.Errorf("%s: resolver called", u)
 		}
+	}
+}
+
+// Task 6a STAFF-2: only an authoritative NXDOMAIN sets NotFound; SERVFAIL,
+// temporary errors and timeouts stay retryable lookups.
+func TestResolveRepoHostNotFound(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want bool
+	}{
+		"nxdomain":  {&net.DNSError{Err: "no such host", Name: "nope.example", Server: "10.1.2.3:53", IsNotFound: true}, true},
+		"wrapped":   {fmt.Errorf("lookup: %w", &net.DNSError{Err: "no such host", IsNotFound: true}), true},
+		"temporary": {&net.DNSError{Err: "no such host", IsNotFound: true, IsTemporary: true}, false},
+		"timeout":   {&net.DNSError{Err: "i/o timeout", IsTimeout: true}, false},
+		"servfail":  {&net.DNSError{Err: "server misbehaving", IsTemporary: true}, false},
+		"other":     {errors.New("boom"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, _, err := ResolveRepoHost(context.Background(), &fakeResolver{err: tc.err}, "https://nope.example/x")
+			var re *ResolveError
+			if !errors.As(err, &re) || re.NotFound != tc.want {
+				t.Fatalf("err = %v, NotFound want %v", err, tc.want)
+			}
+			if strings.Contains(err.Error(), "10.1.2.3") || errors.Unwrap(err) != nil {
+				t.Fatalf("message %q names the DNS server or has a cause", err)
+			}
+		})
 	}
 }
 

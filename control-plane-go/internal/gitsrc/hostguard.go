@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"net/url"
 	"strconv"
@@ -44,7 +45,14 @@ type Resolver interface {
 // resolver's own error can name the worker's DNS server. It deliberately has
 // no Unwrap: Temporal serialises an error's cause chain into the failure,
 // which Task 7 makes tenant-visible. Err is for the worker's own log only.
-type ResolveError struct{ Err error }
+// NotFound is set for an authoritative NXDOMAIN (*net.DNSError IsNotFound,
+// not temporary, not a timeout; Task 6a STAFF-2): retrying cannot help, so
+// BuildImage fails non-retryable repo_unreachable. SERVFAIL and timeouts
+// leave it false (retryable).
+type ResolveError struct {
+	Err      error
+	NotFound bool
+}
 
 func (e *ResolveError) Error() string { return "could not resolve the repository host" }
 
@@ -280,7 +288,9 @@ func ResolveRepoHost(ctx context.Context, r Resolver, rawURL string) (string, in
 		if ctx.Err() != nil {
 			return "", 0, netip.Addr{}, ctx.Err()
 		}
-		return "", 0, netip.Addr{}, &ResolveError{Err: err}
+		var de *net.DNSError
+		notFound := errors.As(err, &de) && de.IsNotFound && !de.IsTemporary && !de.IsTimeout
+		return "", 0, netip.Addr{}, &ResolveError{Err: err, NotFound: notFound}
 	}
 	if len(addrs) == 0 {
 		return "", 0, netip.Addr{}, &HostForbiddenError{}

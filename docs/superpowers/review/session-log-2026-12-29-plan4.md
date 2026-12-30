@@ -33,3 +33,8 @@
   - Disk was 98% full. With the user's approval: `go clean -cache`, `docker builder prune --builder desktop-linux`, `docker image prune -a`. 27 GiB free afterwards. `cp-builder` and volumes were not touched.
   - A real SEC-Q1 test (mise `asdf:`/`vfox:` plugin specs) was blocked by the permission classifier. It is in the backlog as unverified; user decision pending.
   - **Exact next step: Plan 4 Task 6a** (SSRF guard: `gitsrc.ForbiddenAddr`/`ResolveRepoHost`, curloptResolve pin, followRedirects=false, API literal-host check). Mandatory Security review. The dev DB is still at goose 4.
+- 2026-12-30: Task 6a DONE.
+  - Commits: `e218b73`, then fix round `7b98682`..`25e0015`. Record: `review/plan4/task-6a.md`.
+  - The worker now needs git 2.37 or later. The dev Mac has 2.39.5, which is fine.
+  - Git ignores proxy variables now.
+  - **Exact next step: Plan 4 Task 7** (live build logs). Read its carry-forwards first: the build scrubber, NXDOMAIN → `repo_unreachable`, redirect → non-retryable, `RunStream` uses `baseEnv`, no worker log lines in tenant logs, build logs off outside dev until FS-6. Normal gate; Product is needed because the change is user-visible.

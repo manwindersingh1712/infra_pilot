@@ -79,7 +79,7 @@ func withClone(r *testutil.FakeRunner) *testutil.FakeRunner {
 }
 
 func newBuilder(r *testutil.FakeRunner) Builder {
-	return Builder{R: r, Name: "cp-builder", Memory: "2g", CPUs: 2, Log: slog.New(slog.DiscardHandler)}
+	return Builder{R: r, Name: "cp-builder", Memory: "2g", CPUs: 2, Log: slog.New(slog.DiscardHandler), Resolver: publicResolver}
 }
 
 func TestBuildAndPushCreatesBuilderAndGeneratesDockerfile(t *testing.T) {
@@ -95,10 +95,12 @@ func TestBuildAndPushCreatesBuilderAndGeneratesDockerfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := filepath.Join(wd, "repo")
-	safe := "-c protocol.allow=never -c protocol.https.allow=always -c credential.helper= -c core.askPass= -c core.hooksPath=/dev/null -c submodule.recurse=false"
+	safe := "-c protocol.allow=never -c protocol.https.allow=always -c credential.helper= -c core.askPass= -c core.hooksPath=/dev/null -c submodule.recurse=false -c transfer.bundleURI=false -c promisor.acceptFromServer=None -c fetch.recurseSubmodules=false"
+	// Task 6a: clone and fetch connect to the checked address, no redirects.
+	pin := "-c http.curloptResolve=example.com:443:" + publicAddr + " -c http.followRedirects=false -c http.proxy="
 	want := []string{
-		"git " + safe + " clone --depth 1 --single-branch --no-tags --branch main -- https://example.com/r.git " + repo,
-		"git " + safe + " fetch --depth 50 --no-tags --end-of-options origin abc1234",
+		"git " + safe + " " + pin + " clone --depth 1 --single-branch --no-tags --branch main -- https://example.com/r.git " + repo,
+		"git " + safe + " " + pin + " fetch --depth 50 --no-tags --end-of-options origin abc1234",
 		"git " + safe + " switch --detach --end-of-options abc1234",
 		"git " + safe + " rev-parse HEAD",
 		"docker buildx inspect cp-builder",
@@ -395,7 +397,7 @@ func (r *blockingRunner) Run(ctx context.Context, _ string, name string, args ..
 func TestBuildAndPushGitStepTimesOut(t *testing.T) {
 	for _, step := range []string{"clone", "switch"} {
 		r := &blockingRunner{gitStep: step}
-		b := Builder{R: r, Name: "cp-builder", Memory: "2g", CPUs: 2, Log: slog.New(slog.DiscardHandler), gitStepTimeout: 50 * time.Millisecond}
+		b := Builder{R: r, Name: "cp-builder", Memory: "2g", CPUs: 2, Log: slog.New(slog.DiscardHandler), Resolver: publicResolver, gitStepTimeout: 50 * time.Millisecond}
 		s := gitSpec("abc1234")
 		s.WorkDir = t.TempDir() + "/w"
 		done := make(chan error, 1)

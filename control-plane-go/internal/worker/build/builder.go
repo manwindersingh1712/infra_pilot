@@ -10,6 +10,8 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"net"
+	"net/netip"
 	"os"
 	"path"
 	"path/filepath"
@@ -109,6 +111,10 @@ type Builder struct {
 	// as GITHUB_TOKEN through RunEnv (never os.Setenv, never an argv); it is
 	// scrubbed from prepare's output and never logged.
 	GitHubToken string
+
+	// Resolver resolves the repo host before every clone (Task 6a SSRF
+	// guard); nil means net.DefaultResolver.
+	Resolver gitsrc.Resolver
 
 	gitStepTimeout time.Duration // per git step; zero means defaultGitStepTimeout
 }
@@ -268,10 +274,67 @@ func (b Builder) stepTimeout() time.Duration {
 
 // gitSafe restricts git to https and disables credential helpers and askpass
 // programs (PROD-F2; runtime.ExecRunner also gives git a clean environment).
+// The last three keep a clone or fetch from contacting a second,
+// server-chosen URL the address pin does not cover: bundle URIs, promisor
+// remotes the server advertises (git 2.49+; older git ignores the key) and
+// submodule fetches. All are off by default today (Task 6a SEC-4).
 var gitSafe = []string{"-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "credential.helper=",
-	"-c", "core.askPass=", "-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false"}
+	"-c", "core.askPass=", "-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false",
+	"-c", "transfer.bundleURI=false", "-c", "promisor.acceptFromServer=None", "-c", "fetch.recurseSubmodules=false"}
 
 func gitArgs(a ...string) []string { return append(slices.Clone(gitSafe), a...) }
+
+func (b Builder) resolver() gitsrc.Resolver {
+	if b.Resolver != nil {
+		return b.Resolver
+	}
+	return net.DefaultResolver
+}
+
+// pinArgs makes git connect to the address the guard checked (no second DNS
+// lookup, so no rebinding window), refuse HTTP redirects, which could point
+// the clone at another host (they also stop dumb-HTTP http-alternates), and
+// connect directly: an empty http.proxy disables every proxy variable, since
+// a proxy would resolve the host itself and skip the pin (SEC-2). Every git step that talks to the remote
+// (clone, fetch) carries them.
+func pinArgs(host string, port int, ip netip.Addr) []string {
+	return []string{"-c", "http.curloptResolve=" + gitsrc.CurlResolve(host, port, ip), "-c", "http.followRedirects=false", "-c", "http.proxy="}
+}
+
+// clone is the one clone path (build and detect share it): it resolves the
+// repo host, refuses a host that is or resolves to a non-public address
+// (gitsrc.ErrHostForbidden, before git runs), and clones with the checked
+// address pinned. It returns the pin for later network steps (fetch).
+func (b Builder) clone(ctx context.Context, repoURL, branch, dst string) ([]string, error) {
+	host, port, ip, err := gitsrc.ResolveRepoHost(ctx, b.resolver(), repoURL)
+	if err != nil {
+		var re *gitsrc.ResolveError
+		var fe *gitsrc.HostForbiddenError
+		switch {
+		case errors.As(err, &re):
+			// The cause can name the worker's DNS server: worker log only.
+			b.Log.Warn("repo host lookup failed", "repo", gitsrc.RedactURL(repoURL), "error", re.Err.Error())
+		case errors.As(err, &fe):
+			// STAFF-7: the address is for operators (split-horizon DNS, ...),
+			// never in the tenant-visible error.
+			addr := "none (empty DNS answer)"
+			if fe.Addr.IsValid() {
+				addr = fe.Addr.String()
+			}
+			b.Log.Warn("repo host refused", "repo", gitsrc.RedactURL(repoURL), "addr", addr)
+		case errors.Is(err, gitsrc.ErrHostForbidden):
+			b.Log.Warn("repo host refused", "repo", gitsrc.RedactURL(repoURL), "reason", "host is not a public DNS name")
+		}
+		return nil, err
+	}
+	pin := pinArgs(host, port, ip)
+	b.Log.Info("cloning", "repo", gitsrc.RedactURL(repoURL), "branch", branch)
+	args := append(slices.Clone(pin), "clone", "--depth", "1", "--single-branch", "--no-tags", "--branch", branch, "--", repoURL, dst)
+	if _, err := b.git(ctx, "", "git clone", repoURL, args...); err != nil {
+		return nil, err
+	}
+	return pin, nil
+}
 
 // EnsureBuilder creates the builder on first use.
 func (b Builder) EnsureBuilder(ctx context.Context) error {
@@ -352,8 +415,9 @@ var hexRefRe = regexp.MustCompile(`^[0-9a-fA-F]{7,40}$`)
 // checkoutRef moves the clone to s.CommitSha. The branch tip and HEAD need no
 // work, and neither does the legacy default ref. Any other ref is fetched (best effort, the object may already be
 // present) and then switched to; a failing switch fails the build, because the
-// image is pushed under that ref's tag.
-func (b Builder) checkoutRef(ctx context.Context, repo string, s Spec) error {
+// image is pushed under that ref's tag. pin is the clone's address pin
+// (pinArgs): the fetch talks to the same checked address.
+func (b Builder) checkoutRef(ctx context.Context, repo string, s Spec, pin []string) error {
 	ref := s.CommitSha
 	if ref == s.Branch || ref == "HEAD" {
 		return nil
@@ -362,7 +426,8 @@ func (b Builder) checkoutRef(ctx context.Context, repo string, s Spec) error {
 		b.Log.Warn("legacy default ref \"main\" treated as tip of branch", "branch", s.Branch, "ref", ref)
 		return nil
 	}
-	if _, err := b.git(ctx, repo, "git fetch", s.RepoURL, "fetch", "--depth", "50", "--no-tags", "--end-of-options", "origin", ref); err != nil {
+	fetch := append(slices.Clone(pin), "fetch", "--depth", "50", "--no-tags", "--end-of-options", "origin", ref)
+	if _, err := b.git(ctx, repo, "git fetch", s.RepoURL, fetch...); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -405,11 +470,11 @@ func (b Builder) BuildAndPush(ctx context.Context, s Spec) (BuildResult, error) 
 	defer func() { _ = os.RemoveAll(s.WorkDir) }()
 	repo := filepath.Join(s.WorkDir, "repo")
 
-	b.Log.Info("cloning", "repo", gitsrc.RedactURL(s.RepoURL), "branch", s.Branch)
-	if _, err := b.git(ctx, "", "git clone", s.RepoURL, "clone", "--depth", "1", "--single-branch", "--no-tags", "--branch", s.Branch, "--", s.RepoURL, repo); err != nil {
+	pin, err := b.clone(ctx, s.RepoURL, s.Branch, repo)
+	if err != nil {
 		return BuildResult{}, err
 	}
-	if err := b.checkoutRef(ctx, repo, s); err != nil {
+	if err := b.checkoutRef(ctx, repo, s, pin); err != nil {
 		return BuildResult{}, err
 	}
 

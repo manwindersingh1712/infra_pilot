@@ -69,7 +69,7 @@ func TestRealGitSwitchDetach(t *testing.T) {
 		if _, err := b.git(ctx, dir, "git switch", "", "switch", "--detach", "--end-of-options", "main"); err != nil {
 			t.Fatal(err)
 		}
-		if err := b.checkoutRef(ctx, dir, Spec{Branch: "main", CommitSha: ref}); err != nil {
+		if err := b.checkoutRef(ctx, dir, Spec{Branch: "main", CommitSha: ref}, nil); err != nil {
 			t.Fatalf("checkoutRef(%q): %v", ref, err)
 		}
 		head, err := b.git(ctx, dir, "git rev-parse", "", "rev-parse", "HEAD")
@@ -78,7 +78,7 @@ func TestRealGitSwitchDetach(t *testing.T) {
 		}
 	}
 	// A ref that is not a commit fails the switch.
-	if err := b.checkoutRef(ctx, dir, Spec{Branch: "main", CommitSha: strings.Repeat("0", 40)}); err == nil {
+	if err := b.checkoutRef(ctx, dir, Spec{Branch: "main", CommitSha: strings.Repeat("0", 40)}, nil); err == nil {
 		t.Fatal("switch to a missing commit must fail")
 	}
 }
@@ -131,7 +131,7 @@ func TestRealGitLegacyDefaultRefKeepsBranchTip(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := Builder{R: r, Log: slog.New(slog.DiscardHandler)}
-	if err := b.checkoutRef(ctx, dst, Spec{RepoURL: "file://" + src, Branch: "master", CommitSha: "main"}); err != nil {
+	if err := b.checkoutRef(ctx, dst, Spec{RepoURL: "file://" + src, Branch: "master", CommitSha: "main"}, nil); err != nil {
 		t.Fatalf("checkoutRef(main): %v", err)
 	}
 	if head := run(dst, "rev-parse", "HEAD"); head != masterTip {

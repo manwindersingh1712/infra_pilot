@@ -131,7 +131,7 @@ func prepareCalls(r *testutil.FakeRunner) []string {
 }
 
 func newDetectBuilder(r *testutil.FakeRunner) Builder {
-	return Builder{R: r, Name: "cp-builder", RailpackBin: "railpack", Log: slog.New(slog.DiscardHandler)}
+	return Builder{R: r, Name: "cp-builder", RailpackBin: "railpack", Log: slog.New(slog.DiscardHandler), Resolver: publicResolver}
 }
 
 // copyTree copies a fixture repo into a temp dir, so tests can add files and

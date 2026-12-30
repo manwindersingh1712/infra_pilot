@@ -29,13 +29,16 @@ const healthInterval = 2 * time.Second
 
 const (
 	minGitMajor = 2
-	minGitMinor = 30 // spec section 14: git switch --detach --end-of-options
+	// 2.37: http.curloptResolve, the Task 6a SSRF pin (git ignores an unknown
+	// config key, so an older git would clone with its own DNS lookup: SEC-1).
+	// Also covers spec section 14 (2.30: git switch --detach --end-of-options).
+	minGitMinor = 37
 )
 
 var gitVersionRE = regexp.MustCompile(`git version (\d+)\.(\d+)\.(\d+)`)
 
 // checkGitVersion parses `git --version` output and returns the version as
-// "major.minor.patch", or an error when it is unreadable or below 2.30.
+// "major.minor.patch", or an error when it is unreadable or below the minimum (2.37).
 func checkGitVersion(out string) (string, error) {
 	m := gitVersionRE.FindStringSubmatch(out)
 	if m == nil {

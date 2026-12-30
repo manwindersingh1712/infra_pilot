@@ -93,7 +93,7 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.
 
 1. The API receives `POST /services/:id/deploy` and writes a `Deployment` row and an `OutboxEvent` in one transaction.
 2. The worker's **outbox starter** claims pending events (`FOR UPDATE SKIP LOCKED`) and starts a Temporal workflow per event (failed starts retry with backoff; after 10 attempts the event is `dead`).
-3. `DeployWorkflow` (workflow ID `deploy-<deploymentId>`, task queue `deployments`) runs activities: load the job, claim it (conditional status update), build the image (`docker buildx build --builder cp-builder --load`, then `docker push`; managed `mongodb`/`redis` skip the build), claim the deploy, ensure the project network, run the container, wait until healthy, switch the nginx route, mark deployed, retire the previous containers, start the log stream. Managed DBs ensure credentials and the volume and retire the previous container *before* the new one runs (two DB processes must never share a data directory); they have no route.
+3. `DeployWorkflow` (workflow ID `deploy-<deploymentId>`, task queue `deployments`) runs activities: load the job, claim it (conditional status update), build the image (clone first: the repo host is resolved and refused, non-retryable `repo_host_forbidden`, when any address is private, loopback, link-local/metadata or otherwise non-public, and git is pinned to the checked address with redirects off; then `docker buildx build --builder cp-builder --load` and `docker push`; managed `mongodb`/`redis` skip the build), claim the deploy, ensure the project network, run the container, wait until healthy, switch the nginx route, mark deployed, retire the previous containers, start the log stream. Managed DBs ensure credentials and the volume and retire the previous container *before* the new one runs (two DB processes must never share a data directory); they have no route.
 4. On failure (`internal/workflows/deploy.go`):
    - before the route switch: the deployment is marked `failed` and the new container removed;
    - switch attempted but its outcome unknown: the route is reverted first, the container is removed only if the revert succeeded, then the deployment is marked `failed`;
@@ -179,7 +179,7 @@ The Go API (`control-plane-go/cmd/api`, default port 8080) replaced the Node API
 - `GET /projects/:id` - Get one project
 
 ### Services
-- `POST /services` - Create service (repoUrl required for docker/nodejs/nextjs/react)
+- `POST /services` - Create service (repoUrl required for docker/nodejs/nextjs/react; https only; the host must be a DNS name: IP literals, `localhost` and `*.localhost`, a leading or trailing dot, a numeric last label (`127.1`), more than one `@`, and non-ASCII names (enter punycode) are 400 `invalid_repo_url`)
 - `GET /services?projectId=` - List services
 - `DELETE /services/:id?purgeData=true|false` - Soft delete; returns 202 and queues a teardown (`purgeData=true` also erases a managed service's volume). `purgeData` is required for `mongodb`/`redis` (400 `purge_choice_required` without it); a bad or repeated value is 400 `invalid_purge_data`
 - `POST /services/:id/deploy` - Trigger deployment (optional `commitSha`; without it a build uses the service's configured branch, managed services use `latest`)

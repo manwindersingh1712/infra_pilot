@@ -109,7 +109,9 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 	case !createAvailable(typ):
 		writeError(w, http.StatusBadRequest, "service_type_not_available")
 		return
-	case body.RepoURL != nil && gitsrc.ValidRepoURL(*body.RepoURL) != nil:
+	case body.RepoURL != nil && (gitsrc.ValidRepoURL(*body.RepoURL) != nil || gitsrc.LiteralHostForbidden(*body.RepoURL)):
+		// CTO-4: a literal IP or localhost host is refused here, without
+		// DNS; the worker resolves every other host before each clone.
 		writeError(w, http.StatusBadRequest, "invalid_repo_url")
 		return
 	case store.NeedsRepo(typ) && body.RepoURL == nil:

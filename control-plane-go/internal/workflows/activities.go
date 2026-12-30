@@ -279,6 +279,11 @@ func buildError(err error) error {
 			msg += ": " + ire.Reason // Detect's own text: a reason, never the path
 		}
 		return temporal.NewNonRetryableApplicationError(msg, "InvalidRootDirectory", nil)
+	case errors.Is(err, gitsrc.ErrHostForbidden):
+		// Task 6a (CTO-4): the repo host is or resolves to a non-public
+		// address. Never the address itself (a readable internal probe).
+		// A DNS failure (*gitsrc.ResolveError) stays retryable below.
+		return temporal.NewNonRetryableApplicationError("repo_host_forbidden: repository host is not allowed", "RepoHostForbidden", nil)
 	case errors.Is(err, gitsrc.ErrInvalid):
 		return temporal.NewNonRetryableApplicationError("invalid_build_source", "InvalidSource", nil)
 	case errors.As(err, &df):

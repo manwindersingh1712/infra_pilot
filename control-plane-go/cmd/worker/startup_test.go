@@ -33,7 +33,9 @@ func TestCheckGitVersion(t *testing.T) {
 	}{
 		{"git version 2.39.5 (Apple Git-154)\n", false},
 		{"git version 2.43.0", false},
-		{"git version 2.30.0", false},
+		{"git version 2.37.0", false}, // Task 6a SEC-1: http.curloptResolve
+		{"git version 2.36.9", true},
+		{"git version 2.30.0", true},
 		{"git version 3.0.1", false},
 		{"git version 2.29.9", true},
 		{"git version 1.9.5", true},

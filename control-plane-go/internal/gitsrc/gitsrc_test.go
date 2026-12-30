@@ -47,7 +47,9 @@ func TestRejected(t *testing.T) {
 	for _, u := range []string{"file:///etc", "ext::sh -c id", "ssh://git@h/x", "git@github.com:x/y.git", "http://h/x",
 		"https://-oProxyCommand=x/y", "https://h/x y", "https://h/x\ny",
 		"https://h/x\u2028y", "https://h/x\u0085y", "https://h/x\u00a0y", "https://h/x\u202ey", "https://h/x\u200by",
-		"https://\uff48/x", "https://h/\uff58", "https://h/caf\u00e9", "https://h/x\ty", "https://h/" + strings.Repeat("a", 2100), ""} {
+		"https://\uff48/x", "https://h/\uff58", "https://h/caf\u00e9", "https://h/x\ty", "https://h/" + strings.Repeat("a", 2100), "",
+		// STAFF-8: Go takes the last '@' of the authority, curl the first.
+		"https://x@10.0.0.5@github.com/x", "https://a:b@c@github.com/x", "https://@@github.com/x"} {
 		check("url", u, ValidRepoURL(u))
 	}
 	for _, b := range []string{"--upload-pack=x", "-b", "a..b", "a/", "x.lock", "a//b", "a@{b", "a.", ""} {

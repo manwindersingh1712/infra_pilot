@@ -43,6 +43,16 @@ func ValidRepoURL(s string) error {
 	if strings.HasPrefix(u.Hostname(), "-") {
 		return invalid("repo url", "has an invalid host")
 	}
+	// STAFF-8: Go reads the host after the last '@' of the authority, curl
+	// after the first; with more than one the checked host and the host git
+	// connects to could differ.
+	_, rest, _ := strings.Cut(s, "://") // present: scheme https and a host
+	authority, _, _ := strings.Cut(rest, "/")
+	authority, _, _ = strings.Cut(authority, "?")
+	authority, _, _ = strings.Cut(authority, "#")
+	if strings.Count(authority, "@") > 1 {
+		return invalid("repo url", "has more than one @ before the host")
+	}
 	return nil
 }
 

@@ -146,6 +146,9 @@ func TestExecRunnerStderrTailDropsPartialFirstLine(t *testing.T) {
 func TestGitEnvIsAllowListed(t *testing.T) {
 	parent := []string{
 		"PATH=/usr/bin:/bin", "HOME=/Users/dev", "TMPDIR=/tmp/x", "HTTPS_PROXY=http://proxy:3128", "no_proxy=localhost",
+		// Task 6a SEC-2/STAFF-1: a proxy would resolve the repo host itself and
+		// bypass the address pin, so git gets none of the proxy variables.
+		"https_proxy=http://p", "HTTP_PROXY=http://p", "http_proxy=http://p", "ALL_PROXY=socks5h://p", "all_proxy=socks5h://p", "NO_PROXY=x",
 		"GIT_ASKPASS=/Applications/Cursor.app/askpass.sh", "SSH_ASKPASS=/usr/bin/ssh-askpass", "GIT_SSH=/bin/ssh",
 		"GIT_SSH_COMMAND=ssh -i key", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=credential.helper", "GIT_CONFIG_VALUE_0=store",
 		"GIT_DIR=/elsewhere/.git", "GIT_WORK_TREE=/elsewhere", "XDG_CONFIG_HOME=/Users/dev/.config", "VSCODE_GIT_IPC_HANDLE=/tmp/s",
@@ -153,7 +156,7 @@ func TestGitEnvIsAllowListed(t *testing.T) {
 	}
 	got := gitEnv(parent, "/tmp/cp-git-home")
 	want := []string{
-		"PATH=/usr/bin:/bin", "TMPDIR=/tmp/x", "HTTPS_PROXY=http://proxy:3128", "no_proxy=localhost",
+		"PATH=/usr/bin:/bin", "TMPDIR=/tmp/x",
 		"HOME=/tmp/cp-git-home", "XDG_CONFIG_HOME=/tmp/cp-git-home",
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
 	}

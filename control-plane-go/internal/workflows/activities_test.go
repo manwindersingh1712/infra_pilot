@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -367,6 +368,9 @@ func TestBuildImageDetectErrors(t *testing.T) {
 		{"detect failed, no hints", &build.ErrDetectFailed{}, "DetectFailed", "detect_failed"},
 		{"railpack verbose", build.ErrWorkerMisconfigured, "WorkerMisconfigured", "worker_misconfigured"},
 		{"no frontend", fmt.Errorf("railpack frontend is not set: %w", build.ErrWorkerMisconfigured), "WorkerMisconfigured", "worker_misconfigured"},
+		// Task 6a: a forbidden repo host, never the address.
+		{"repo host forbidden", gitsrc.ErrHostForbidden, "RepoHostForbidden", "repo_host_forbidden: repository host is not allowed"},
+		{"repo host forbidden, wrapped", fmt.Errorf("clone 10.0.0.5: %w", gitsrc.ErrHostForbidden), "RepoHostForbidden", "repo_host_forbidden: repository host is not allowed"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -382,6 +386,25 @@ func TestBuildImageDetectErrors(t *testing.T) {
 				t.Fatalf("message = %q, want %q", appErr.Message(), tc.msg)
 			}
 		})
+	}
+}
+
+// Task 6a: a DNS failure on the repo host is retryable, and its message does
+// not name the worker's DNS server.
+func TestBuildImageRepoHostLookupFailureIsRetryable(t *testing.T) {
+	e := newEnv(t)
+	j := e.job(t, store.TypeApp)
+	e.builder.err = &gitsrc.ResolveError{Err: errors.New("lookup h on 10.9.8.7:53: server misbehaving")}
+	_, err := e.run(t, e.acts.BuildImage, BuildInput{DeploymentID: j.DeploymentID})
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	var appErr *temporal.ApplicationError
+	if errors.As(err, &appErr) && appErr.NonRetryable() {
+		t.Fatalf("err = %v, want retryable", err)
+	}
+	if strings.Contains(err.Error(), "10.9.8.7") {
+		t.Fatalf("err %q names the DNS server", err)
 	}
 }
 
@@ -540,7 +563,7 @@ func TestBuildImageWithRealBuilderCarriesRepoFileSettings(t *testing.T) {
 	r := realBuildRunner(t, map[string]string{"railway.json": `{"deploy":{"healthcheckPath":"/health"}}`})
 	e.acts.Builder = build.Builder{R: r, Name: "cp-builder", Log: slog.New(slog.DiscardHandler), RailpackBin: "railpack",
 		RailpackFrontend: "ghcr.io/railwayapp/railpack-frontend:v0.46.2", WorkRoot: work, CacheKeySecret: bytes.Repeat([]byte{3}, 32),
-		SecretsHashKey: bytes.Repeat([]byte{4}, 32)}
+		SecretsHashKey: bytes.Repeat([]byte{4}, 32), Resolver: publicResolver{}}
 	val, err := e.run(t, e.acts.BuildImage, BuildInput{DeploymentID: j.DeploymentID})
 	if err != nil {
 		t.Fatal(err)
@@ -1521,4 +1544,12 @@ func TestLegacyDirDisabledWhenRootEmpty(t *testing.T) {
 	if want := []string{"create cp-vol-" + j.ServiceID}; !slices.Equal(e.docker.calls, want) {
 		t.Fatalf("calls = %v, want %v", e.docker.calls, want)
 	}
+}
+
+// publicResolver answers a public address for every host, keeping the real
+// builder off the real DNS (Task 6a guard).
+type publicResolver struct{}
+
+func (publicResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	return []netip.Addr{netip.MustParseAddr("93.184.215.14")}, nil
 }

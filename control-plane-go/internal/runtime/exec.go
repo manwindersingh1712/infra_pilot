@@ -66,12 +66,15 @@ func passEnv(parent, allowed []string) []string {
 }
 
 // gitPassEnv are the parent variables git may see: what it needs to find
-// programs, temp space, a proxy and CA certificates. Everything else, notably
+// programs, temp space and CA certificates. No proxy variable (Task 6a
+// SEC-2/STAFF-1): through a proxy the proxy resolves the repo host and the
+// http.curloptResolve pin no longer applies. Proxied egress, if ever needed,
+// belongs to a filtering proxy that refuses private ranges itself (FS-6
+// egress firewall). Everything else, notably
 // GIT_ASKPASS, SSH_ASKPASS, GIT_SSH*, GIT_CONFIG_*, GIT_DIR, GIT_WORK_TREE,
 // HOME and the IDE's VSCODE_* hooks, is dropped (PROD-F2).
 var gitPassEnv = []string{
 	"PATH", "TMPDIR", "LANG", "LC_ALL",
-	"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy",
 	"SSL_CERT_FILE", "SSL_CERT_DIR",
 }
 

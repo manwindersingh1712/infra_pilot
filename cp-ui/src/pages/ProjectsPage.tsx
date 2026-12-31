@@ -1,8 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import logoSvg from "../assets/logo.svg";
 import { apiFetch, humanizeApiError, logout } from "../lib/api";
-import { isValidProjectName, projectNameTooLong } from "../lib/projectName";
+import { isValidProjectName, projectInitial, projectNameTooLong } from "../lib/projectName";
+import { color, font, fontSize, noticeStyle, radius } from "../lib/theme";
+import { useDialogFocus } from "../hooks/useDialogFocus";
 
 interface Project {
   id: string;
@@ -66,25 +68,26 @@ export function ProjectsPage() {
     setShowCreateModal(true);
   }
 
+  const createRef = useRef<HTMLDivElement>(null);
+  const onCreateKeyDown = useDialogFocus(createRef, showCreateModal, () => setShowCreateModal(false));
+
   function handleLogout() {
     void logout().finally(() => navigate("/"));
   }
 
   if (loading) {
     return (
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "center",
-          alignItems: "center",
-          height: "100vh",
-          fontFamily:
-            'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-          background: "#0a0a0a",
-          color: "#9ca3af",
-        }}
-      >
-        <div style={{ fontSize: "16px" }}>Loading projects...</div>
+      <div role="status" aria-label="Loading projects" style={{ minHeight: "100vh", background: color.bg, fontFamily: font.sans, padding: "96px 32px 32px" }}>
+        <div aria-hidden="true" style={{ maxWidth: 1200, margin: "0 auto" }}>
+          <div style={{ width: 140, height: 24, borderRadius: radius.md, background: color.surfaceRaised, marginBottom: 12, animation: "cp-skeleton 1.4s ease-in-out infinite" }} />
+          <div style={{ width: 260, height: 14, borderRadius: radius.md, background: color.surfaceRaised, marginBottom: 32, animation: "cp-skeleton 1.4s ease-in-out infinite" }} />
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 16 }}>
+            {[0, 1, 2].map((k) => (
+              <div key={k} style={{ height: 96, borderRadius: radius.lg, border: `1px solid ${color.border}`, background: color.surface, animation: "cp-skeleton 1.4s ease-in-out infinite" }} />
+            ))}
+          </div>
+        </div>
+        <span className="sr-only">Loading projects…</span>
       </div>
     );
   }
@@ -151,7 +154,7 @@ export function ProjectsPage() {
             onClick={openCreateModal}
             style={{
               padding: "8px 16px",
-              background: "linear-gradient(135deg, #8b5cf6, #7c3aed)",
+              background: color.accent,
               color: "white",
               border: "none",
               borderRadius: "8px",
@@ -165,7 +168,7 @@ export function ProjectsPage() {
             }}
             onMouseEnter={(e) =>
               (e.currentTarget.style.boxShadow =
-                "0 4px 20px rgba(139, 92, 246, 0.4)")
+                "none")
             }
             onMouseLeave={(e) =>
               (e.currentTarget.style.boxShadow = "none")
@@ -186,7 +189,20 @@ export function ProjectsPage() {
                 borderRadius: "8px",
                 transition: "background 0.2s",
               }}
+              role="button"
+              tabIndex={0}
+              aria-label="Account menu"
+              aria-haspopup="menu"
+              aria-expanded={showUserDropdown}
               onClick={() => setShowUserDropdown(!showUserDropdown)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  setShowUserDropdown(!showUserDropdown);
+                } else if (e.key === "Escape") {
+                  setShowUserDropdown(false);
+                }
+              }}
               onMouseEnter={(e) =>
                 (e.currentTarget.style.background = "rgba(255,255,255,0.05)")
               }
@@ -199,7 +215,7 @@ export function ProjectsPage() {
                   width: "32px",
                   height: "32px",
                   borderRadius: "50%",
-                  background: "linear-gradient(135deg, #8b5cf6, #6366f1)",
+                  background: color.accent,
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
@@ -260,7 +276,7 @@ export function ProjectsPage() {
                     <div
                       style={{
                         fontSize: "12px",
-                        color: "#6b7280",
+                        color: color.textSubtle,
                         marginTop: "2px",
                       }}
                     >
@@ -332,29 +348,19 @@ export function ProjectsPage() {
       </header>
 
       {/* Main Content */}
-      <main style={{ padding: "48px" }}>
+      <main style={{ padding: "32px", maxWidth: 1264, margin: "0 auto" }}>
         {/* Title */}
-        <div style={{ marginBottom: "48px" }}>
-          <h1 style={{ margin: "0 0 8px 0", fontSize: "32px", fontWeight: 600 }}>
+        <div style={{ marginBottom: "28px", paddingBottom: "20px", borderBottom: `1px solid ${color.border}` }}>
+          <h1 style={{ margin: "0 0 4px 0", fontSize: fontSize.xxl, fontWeight: 600, letterSpacing: "-0.01em" }}>
             Projects
           </h1>
-          <p style={{ margin: 0, fontSize: "16px", color: "#9ca3af" }}>
+          <p style={{ margin: 0, fontSize: fontSize.base, color: color.textMuted }}>
             Manage and deploy your applications
           </p>
         </div>
 
         {error && (
-          <div
-            style={{
-              background: "rgba(239,68,68,0.1)",
-              color: "#ef4444",
-              padding: "12px 16px",
-              borderRadius: "8px",
-              marginBottom: "24px",
-              fontSize: "14px",
-              border: "1px solid rgba(239,68,68,0.2)",
-            }}
-          >
+          <div role="alert" style={{ ...noticeStyle("error"), marginBottom: "24px" }}>
             {error}
           </div>
         )}
@@ -369,24 +375,31 @@ export function ProjectsPage() {
             }}
           >
             {projects.map((project) => (
-              <div
+              <a
                 key={project.id}
-                onClick={() => navigate(`/projects/${project.id}`)}
+                href={`/projects/${project.id}`}
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+                  e.preventDefault();
+                  navigate(`/projects/${project.id}`);
+                }}
                 style={{
-                  background: "rgba(255,255,255,0.03)",
-                  borderRadius: "12px",
-                  padding: "20px",
+                  display: "block",
+                  textDecoration: "none",
+                  background: color.surface,
+                  borderRadius: radius.lg,
+                  padding: "18px",
                   cursor: "pointer",
-                  border: "1px solid rgba(255,255,255,0.1)",
-                  transition: "border-color 0.2s, transform 0.2s",
+                  border: `1px solid ${color.border}`,
+                  transition: "border-color 0.15s, background 0.15s",
                 }}
                 onMouseEnter={(e) => {
-                  e.currentTarget.style.borderColor = "rgba(139,92,246,0.4)";
-                  e.currentTarget.style.transform = "translateY(-2px)";
+                  e.currentTarget.style.borderColor = color.borderStrong;
+                  e.currentTarget.style.background = color.surfaceRaised;
                 }}
                 onMouseLeave={(e) => {
-                  e.currentTarget.style.borderColor = "rgba(255,255,255,0.1)";
-                  e.currentTarget.style.transform = "translateY(0)";
+                  e.currentTarget.style.borderColor = color.border;
+                  e.currentTarget.style.background = color.surface;
                 }}
               >
                 <div
@@ -398,27 +411,31 @@ export function ProjectsPage() {
                   }}
                 >
                   <div
+                    aria-hidden="true"
                     style={{
-                      width: "48px",
-                      height: "48px",
-                      background: "linear-gradient(135deg, #8b5cf6, #6366f1)",
-                      borderRadius: "10px",
+                      width: "36px",
+                      height: "36px",
+                      background: color.accentSoft,
+                      border: "1px solid rgba(139,92,246,0.3)",
+                      borderRadius: radius.md,
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",
-                      color: "white",
-                      fontSize: "24px",
+                      color: color.accentText,
+                      fontSize: fontSize.base,
+                      fontWeight: 600,
+                      textTransform: "uppercase",
                     }}
                   >
-                    📁
+                    {projectInitial(project.name)}
                   </div>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <h3
                       style={{
                         margin: 0,
-                        fontSize: "16px",
+                        fontSize: fontSize.base,
                         fontWeight: 600,
-                        color: "#fff",
+                        color: color.text,
                         whiteSpace: "nowrap",
                         overflow: "hidden",
                         textOverflow: "ellipsis",
@@ -428,10 +445,10 @@ export function ProjectsPage() {
                     </h3>
                   </div>
                 </div>
-                <p style={{ margin: 0, fontSize: "12px", color: "#6b7280" }}>
+                <p style={{ margin: 0, fontSize: fontSize.sm, color: color.textSubtle }}>
                   Created {new Date(project.createdAt).toLocaleDateString()}
                 </p>
-              </div>
+              </a>
             ))}
           </div>
         )}
@@ -467,6 +484,7 @@ export function ProjectsPage() {
             </div>
 
             <h2
+              id="create-project-title"
               style={{
                 margin: "0 0 8px 0",
                 fontSize: "20px",
@@ -494,7 +512,7 @@ export function ProjectsPage() {
               onClick={openCreateModal}
               style={{
                 padding: "12px 24px",
-                background: "linear-gradient(135deg, #8b5cf6, #7c3aed)",
+                background: color.accent,
                 color: "white",
                 border: "none",
                 borderRadius: "8px",
@@ -537,10 +555,15 @@ export function ProjectsPage() {
           }}
         >
           <div
+            ref={createRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="create-project-title"
+            onKeyDown={onCreateKeyDown}
             style={{
-              background: "#111111",
-              border: "1px solid rgba(255,255,255,0.1)",
-              borderRadius: "16px",
+              background: color.surface,
+              border: `1px solid ${color.border}`,
+              borderRadius: radius.xl,
               padding: "32px",
               width: "100%",
               maxWidth: "400px",
@@ -592,7 +615,7 @@ export function ProjectsPage() {
             <div
               style={{
                 fontSize: "12px",
-                color: projectNameTooLong(newProjectName) ? "#ef4444" : "#6b7280",
+                color: projectNameTooLong(newProjectName) ? "#ef4444" : color.textSubtle,
                 marginBottom: createError ? "12px" : "24px",
               }}
             >
@@ -637,7 +660,7 @@ export function ProjectsPage() {
                 style={{
                   flex: 1,
                   padding: "12px",
-                  background: "linear-gradient(135deg, #8b5cf6, #7c3aed)",
+                  background: color.accent,
                   color: "white",
                   border: "none",
                   borderRadius: "8px",

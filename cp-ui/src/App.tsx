@@ -11,6 +11,7 @@ import { ProjectsPage } from "./pages/ProjectsPage";
 import { ProjectCanvasPage } from "./pages/ProjectCanvasPage";
 import { LandingPage } from "./pages/LandingPage";
 import logoSvg from "./assets/logo.svg";
+import { buttonStyle, color, font, fontSize, inputStyle, labelStyle, noticeStyle, radius, space } from "./lib/theme";
 import { ApiError, apiFetch, getToken, humanizeApiError, clearSessionNotice, logout as endSession, readSessionNotice, setSession } from "./lib/api";
 
 function useIsMobile() {
@@ -74,26 +75,26 @@ function MobileCheck() {
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
-          background: "#f3f4f6",
-          padding: "24px",
-          fontFamily: "system-ui, -apple-system, Segoe UI, Roboto, Arial",
+          background: color.bg,
+          padding: space.xl,
+          fontFamily: font.sans,
         }}
       >
         <div
           style={{
-            background: "white",
-            padding: "40px",
-            borderRadius: "12px",
-            boxShadow: "0 4px 12px rgba(0,0,0,0.1)",
+            background: color.surface,
+            border: `1px solid ${color.border}`,
+            padding: 40,
+            borderRadius: radius.xl,
             textAlign: "center",
-            maxWidth: "400px",
+            maxWidth: 400,
           }}
         >
-          <div style={{ fontSize: "48px", marginBottom: "16px" }}>💻</div>
-          <h1 style={{ margin: "0 0 12px 0", fontSize: "24px", color: "#111827" }}>
+          <div aria-hidden="true" style={{ fontSize: 48, marginBottom: space.lg }}>💻</div>
+          <h1 style={{ margin: "0 0 12px 0", fontSize: fontSize.xxl, color: color.text }}>
             Desktop Required
           </h1>
-          <p style={{ margin: 0, color: "#6b7280", lineHeight: 1.6 }}>
+          <p style={{ margin: 0, color: color.textMuted, lineHeight: 1.6 }}>
             Please access this website on a desktop computer for the best experience.
           </p>
         </div>
@@ -101,6 +102,109 @@ function MobileCheck() {
     );
   }
   return null;
+}
+
+// AuthLayout is the shared frame of the sign-in and sign-up pages: logo
+// (a link home), a card with a heading, and a form that submits on Enter.
+function AuthLayout({ title, subtitle, onSubmit, children }: { title: string; subtitle: string; onSubmit: () => void; children: React.ReactNode }) {
+  const navigate = useNavigate();
+  return (
+    <main
+      style={{
+        minHeight: "100vh",
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        justifyContent: "center",
+        background: color.bg,
+        fontFamily: font.sans,
+        padding: space.xl,
+      }}
+    >
+      <a
+        href="/"
+        onClick={(e) => {
+          e.preventDefault();
+          navigate("/");
+        }}
+        style={{ display: "flex", alignItems: "center", gap: space.md, marginBottom: 40, textDecoration: "none", borderRadius: radius.md }}
+      >
+        <img src={logoSvg} alt="" style={{ width: 28, height: 28 }} />
+        <span style={{ fontSize: fontSize.xl, fontWeight: 600, color: color.text }}>Infra Pilot</span>
+      </a>
+
+      <form
+        noValidate
+        onSubmit={(e) => {
+          e.preventDefault();
+          onSubmit();
+        }}
+        style={{
+          background: color.surface,
+          border: `1px solid ${color.border}`,
+          borderRadius: radius.xl,
+          padding: 32,
+          width: "100%",
+          maxWidth: 400,
+        }}
+      >
+        <h1 style={{ margin: "0 0 6px 0", fontSize: fontSize.xl, fontWeight: 600, color: color.text }}>{title}</h1>
+        <p style={{ margin: "0 0 28px 0", color: color.textMuted, fontSize: fontSize.base }}>{subtitle}</p>
+        {children}
+      </form>
+    </main>
+  );
+}
+
+function AuthField({ id, label, ...input }: { id: string; label: string } & React.InputHTMLAttributes<HTMLInputElement>) {
+  return (
+    <div style={{ marginBottom: 18 }}>
+      <label htmlFor={id} style={labelStyle}>
+        {label}
+      </label>
+      <input id={id} name={id} {...input} style={inputStyle} />
+    </div>
+  );
+}
+
+function AuthNotice({ tone, children }: { tone: "error" | "warning" | "info"; children: React.ReactNode }) {
+  return (
+    <div role={tone === "error" ? "alert" : "status"} style={{ ...noticeStyle(tone), marginBottom: space.xl }}>
+      {children}
+    </div>
+  );
+}
+
+function AuthSubmit({ loading, label, busyLabel }: { loading: boolean; label: string; busyLabel: string }) {
+  return (
+    <button
+      type="submit"
+      disabled={loading}
+      aria-busy={loading}
+      style={{ ...buttonStyle("primary", loading), width: "100%", padding: 11, margin: "6px 0 24px" }}
+    >
+      {loading ? busyLabel : label}
+    </button>
+  );
+}
+
+function AuthSwitch({ text, linkLabel, to }: { text: string; linkLabel: string; to: string }) {
+  const navigate = useNavigate();
+  return (
+    <p style={{ margin: 0, fontSize: fontSize.md, color: color.textMuted, textAlign: "center" }}>
+      {text}{" "}
+      <a
+        href={to}
+        onClick={(e) => {
+          e.preventDefault();
+          navigate(to);
+        }}
+        style={{ color: color.accentText, textDecoration: "none", fontWeight: 500 }}
+      >
+        {linkLabel}
+      </a>
+    </p>
+  );
 }
 
 // Login page
@@ -137,269 +241,14 @@ function LoginPage() {
   };
 
   return (
-    <div
-      style={{
-        minHeight: "100vh",
-        display: "flex",
-        flexDirection: "column",
-        alignItems: "center",
-        justifyContent: "center",
-        background: "#0a0a0a",
-        fontFamily:
-          'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-        padding: "24px",
-      }}
-    >
-      {/* Logo */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: "12px",
-          marginBottom: "40px",
-          cursor: "pointer",
-        }}
-        onClick={() => window.location.reload()}
-      >
-        <img
-          src={logoSvg}
-          alt="Infra Pilot"
-          style={{
-            width: "32px",
-            height: "32px",
-          }}
-        />
-        <span
-          style={{
-            fontSize: "24px",
-            fontWeight: 600,
-            color: "#fff",
-          }}
-        >
-          Infra Pilot
-        </span>
-      </div>
-
-      {/* Card */}
-      <div
-        style={{
-          background: "rgba(255,255,255,0.03)",
-          border: "1px solid rgba(255,255,255,0.1)",
-          borderRadius: "16px",
-          padding: "40px",
-          width: "100%",
-          maxWidth: "400px",
-        }}
-      >
-        <h1
-          style={{
-            margin: "0 0 8px 0",
-            fontSize: "24px",
-            fontWeight: 600,
-            color: "#fff",
-            textAlign: "center",
-          }}
-        >
-          Sign in
-        </h1>
-        <p
-          style={{
-            margin: "0 0 32px 0",
-            color: "#9ca3af",
-            fontSize: "14px",
-            textAlign: "center",
-          }}
-        >
-          Enter your email and password to access your account
-        </p>
-
-        {notice && !error && (
-          <div
-            role="status"
-            style={{
-              background: "rgba(245,158,11,0.1)",
-              color: "#f59e0b",
-              padding: "12px",
-              borderRadius: "8px",
-              marginBottom: "24px",
-              fontSize: "14px",
-              border: "1px solid rgba(245,158,11,0.25)",
-            }}
-          >
-            {notice}
-          </div>
-        )}
-
-        {error && (
-          <div
-            style={{
-              background: "rgba(239,68,68,0.1)",
-              color: "#ef4444",
-              padding: "12px",
-              borderRadius: "8px",
-              marginBottom: "24px",
-              fontSize: "14px",
-              border: "1px solid rgba(239,68,68,0.2)",
-            }}
-          >
-            {error}
-          </div>
-        )}
-
-        {/* Email Field */}
-        <div style={{ marginBottom: "20px" }}>
-          <label
-            style={{
-              display: "block",
-              fontSize: "14px",
-              fontWeight: 500,
-              color: "#fff",
-              marginBottom: "8px",
-            }}
-          >
-            Email
-          </label>
-          <input
-            type="email"
-            placeholder="john@doe.com"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            style={{
-              width: "100%",
-              padding: "12px 16px",
-              background: "rgba(255,255,255,0.05)",
-              border: "1px solid rgba(255,255,255,0.1)",
-              borderRadius: "8px",
-              fontSize: "14px",
-              color: "#fff",
-              outline: "none",
-              boxSizing: "border-box",
-              transition: "border-color 0.2s",
-            }}
-            onFocus={(e) =>
-              (e.currentTarget.style.borderColor = "rgba(139,92,246,0.5)")
-            }
-            onBlur={(e) =>
-              (e.currentTarget.style.borderColor = "rgba(255,255,255,0.1)")
-            }
-          />
-        </div>
-
-        {/* Password Field */}
-        <div style={{ marginBottom: "8px" }}>
-          <label
-            style={{
-              display: "block",
-              fontSize: "14px",
-              fontWeight: 500,
-              color: "#fff",
-              marginBottom: "8px",
-            }}
-          >
-            Password
-          </label>
-          <input
-            type="password"
-            placeholder="Enter your password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            style={{
-              width: "100%",
-              padding: "12px 16px",
-              background: "rgba(255,255,255,0.05)",
-              border: "1px solid rgba(255,255,255,0.1)",
-              borderRadius: "8px",
-              fontSize: "14px",
-              color: "#fff",
-              outline: "none",
-              boxSizing: "border-box",
-              transition: "border-color 0.2s",
-            }}
-            onFocus={(e) =>
-              (e.currentTarget.style.borderColor = "rgba(139,92,246,0.5)")
-            }
-            onBlur={(e) =>
-              (e.currentTarget.style.borderColor = "rgba(255,255,255,0.1)")
-            }
-          />
-        </div>
-
-        {/* Forgot Password */}
-        <div style={{ textAlign: "right", marginBottom: "24px" }}>
-          <a
-            href="#"
-            style={{
-              fontSize: "14px",
-              color: "#9ca3af",
-              textDecoration: "none",
-              transition: "color 0.2s",
-            }}
-            onMouseEnter={(e) => (e.currentTarget.style.color = "#fff")}
-            onMouseLeave={(e) => (e.currentTarget.style.color = "#9ca3af")}
-          >
-            Forgot password?
-          </a>
-        </div>
-
-        {/* Sign In Button */}
-        <button
-          onClick={handleLogin}
-          disabled={loading}
-          style={{
-            width: "100%",
-            padding: "12px",
-            background: "linear-gradient(135deg, #8b5cf6, #7c3aed)",
-            color: "white",
-            border: "none",
-            borderRadius: "8px",
-            fontSize: "14px",
-            fontWeight: 500,
-            cursor: loading ? "not-allowed" : "pointer",
-            opacity: loading ? 0.7 : 1,
-            transition: "box-shadow 0.2s, opacity 0.2s",
-            marginBottom: "24px",
-          }}
-          onMouseEnter={(e) => {
-            if (!loading) {
-              e.currentTarget.style.boxShadow =
-                "0 4px 20px rgba(139, 92, 246, 0.4)";
-            }
-          }}
-          onMouseLeave={(e) => {
-            e.currentTarget.style.boxShadow = "none";
-          }}
-        >
-          {loading ? "Signing in..." : "Sign in"}
-        </button>
-
-        {/* Sign Up Link */}
-        <p
-          style={{
-            margin: 0,
-            fontSize: "14px",
-            color: "#9ca3af",
-            textAlign: "center",
-          }}
-        >
-          Don't have an account?{" "}
-          <a
-            href="/signup"
-            onClick={(e) => {
-              e.preventDefault();
-              navigate("/signup");
-            }}
-            style={{
-              color: "#fff",
-              textDecoration: "none",
-              fontWeight: 500,
-              cursor: "pointer",
-            }}
-          >
-            Sign up
-          </a>
-        </p>
-      </div>
-    </div>
+    <AuthLayout title="Sign in" subtitle="Enter your email and password to access your account" onSubmit={handleLogin}>
+      {notice && !error && <AuthNotice tone="info">{notice}</AuthNotice>}
+      {error && <AuthNotice tone="error">{error}</AuthNotice>}
+      <AuthField id="email" label="Email" type="email" autoComplete="email" placeholder="john@doe.com" value={email} onChange={(e) => setEmail(e.target.value)} />
+      <AuthField id="password" label="Password" type="password" autoComplete="current-password" placeholder="Enter your password" value={password} onChange={(e) => setPassword(e.target.value)} />
+      <AuthSubmit loading={loading} label="Sign in" busyLabel="Signing in..." />
+      <AuthSwitch text="Don't have an account?" linkLabel="Sign up" to="/signup" />
+    </AuthLayout>
   );
 }
 
@@ -445,315 +294,15 @@ function SignupPage() {
   };
 
   return (
-    <div
-      style={{
-        minHeight: "100vh",
-        display: "flex",
-        flexDirection: "column",
-        alignItems: "center",
-        justifyContent: "center",
-        background: "#0a0a0a",
-        fontFamily:
-          'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-        padding: "24px",
-      }}
-    >
-      {/* Logo */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: "12px",
-          marginBottom: "40px",
-          cursor: "pointer",
-        }}
-        onClick={() => navigate("/")}
-      >
-        <img
-          src={logoSvg}
-          alt="Infra Pilot"
-          style={{
-            width: "32px",
-            height: "32px",
-          }}
-        />
-        <span
-          style={{
-            fontSize: "24px",
-            fontWeight: 600,
-            color: "#fff",
-          }}
-        >
-          Infra Pilot
-        </span>
-      </div>
-
-      {/* Card */}
-      <div
-        style={{
-          background: "rgba(255,255,255,0.03)",
-          border: "1px solid rgba(255,255,255,0.1)",
-          borderRadius: "16px",
-          padding: "40px",
-          width: "100%",
-          maxWidth: "400px",
-        }}
-      >
-        <h1
-          style={{
-            margin: "0 0 8px 0",
-            fontSize: "24px",
-            fontWeight: 600,
-            color: "#fff",
-            textAlign: "center",
-          }}
-        >
-          Create account
-        </h1>
-        <p
-          style={{
-            margin: "0 0 32px 0",
-            color: "#9ca3af",
-            fontSize: "14px",
-            textAlign: "center",
-          }}
-        >
-          Enter your details to get started
-        </p>
-
-        {error && (
-          <div
-            style={{
-              background: "rgba(239,68,68,0.1)",
-              color: "#ef4444",
-              padding: "12px",
-              borderRadius: "8px",
-              marginBottom: "24px",
-              fontSize: "14px",
-              border: "1px solid rgba(239,68,68,0.2)",
-            }}
-          >
-            {error}
-          </div>
-        )}
-
-        {/* Name Field */}
-        <div style={{ marginBottom: "20px" }}>
-          <label
-            style={{
-              display: "block",
-              fontSize: "14px",
-              fontWeight: 500,
-              color: "#fff",
-              marginBottom: "8px",
-            }}
-          >
-            Name (optional)
-          </label>
-          <input
-            type="text"
-            placeholder="John Doe"
-            maxLength={100}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            style={{
-              width: "100%",
-              padding: "12px 16px",
-              background: "rgba(255,255,255,0.05)",
-              border: "1px solid rgba(255,255,255,0.1)",
-              borderRadius: "8px",
-              fontSize: "14px",
-              color: "#fff",
-              outline: "none",
-              boxSizing: "border-box",
-              transition: "border-color 0.2s",
-            }}
-            onFocus={(e) =>
-              (e.currentTarget.style.borderColor = "rgba(139,92,246,0.5)")
-            }
-            onBlur={(e) =>
-              (e.currentTarget.style.borderColor = "rgba(255,255,255,0.1)")
-            }
-          />
-        </div>
-
-        {/* Email Field */}
-        <div style={{ marginBottom: "20px" }}>
-          <label
-            style={{
-              display: "block",
-              fontSize: "14px",
-              fontWeight: 500,
-              color: "#fff",
-              marginBottom: "8px",
-            }}
-          >
-            Email
-          </label>
-          <input
-            type="email"
-            maxLength={254}
-            placeholder="john@doe.com"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            style={{
-              width: "100%",
-              padding: "12px 16px",
-              background: "rgba(255,255,255,0.05)",
-              border: "1px solid rgba(255,255,255,0.1)",
-              borderRadius: "8px",
-              fontSize: "14px",
-              color: "#fff",
-              outline: "none",
-              boxSizing: "border-box",
-              transition: "border-color 0.2s",
-            }}
-            onFocus={(e) =>
-              (e.currentTarget.style.borderColor = "rgba(139,92,246,0.5)")
-            }
-            onBlur={(e) =>
-              (e.currentTarget.style.borderColor = "rgba(255,255,255,0.1)")
-            }
-          />
-        </div>
-
-        {/* Password Field */}
-        <div style={{ marginBottom: "20px" }}>
-          <label
-            style={{
-              display: "block",
-              fontSize: "14px",
-              fontWeight: 500,
-              color: "#fff",
-              marginBottom: "8px",
-            }}
-          >
-            Password
-          </label>
-          <input
-            type="password"
-            placeholder="At least 8 characters"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            style={{
-              width: "100%",
-              padding: "12px 16px",
-              background: "rgba(255,255,255,0.05)",
-              border: "1px solid rgba(255,255,255,0.1)",
-              borderRadius: "8px",
-              fontSize: "14px",
-              color: "#fff",
-              outline: "none",
-              boxSizing: "border-box",
-              transition: "border-color 0.2s",
-            }}
-            onFocus={(e) =>
-              (e.currentTarget.style.borderColor = "rgba(139,92,246,0.5)")
-            }
-            onBlur={(e) =>
-              (e.currentTarget.style.borderColor = "rgba(255,255,255,0.1)")
-            }
-          />
-        </div>
-
-        {/* Confirm Password Field */}
-        <div style={{ marginBottom: "24px" }}>
-          <label
-            style={{
-              display: "block",
-              fontSize: "14px",
-              fontWeight: 500,
-              color: "#fff",
-              marginBottom: "8px",
-            }}
-          >
-            Confirm Password
-          </label>
-          <input
-            type="password"
-            placeholder="Confirm your password"
-            value={confirmPassword}
-            onChange={(e) => setConfirmPassword(e.target.value)}
-            style={{
-              width: "100%",
-              padding: "12px 16px",
-              background: "rgba(255,255,255,0.05)",
-              border: "1px solid rgba(255,255,255,0.1)",
-              borderRadius: "8px",
-              fontSize: "14px",
-              color: "#fff",
-              outline: "none",
-              boxSizing: "border-box",
-              transition: "border-color 0.2s",
-            }}
-            onFocus={(e) =>
-              (e.currentTarget.style.borderColor = "rgba(139,92,246,0.5)")
-            }
-            onBlur={(e) =>
-              (e.currentTarget.style.borderColor = "rgba(255,255,255,0.1)")
-            }
-          />
-        </div>
-
-        {/* Sign Up Button */}
-        <button
-          onClick={handleSignup}
-          disabled={loading}
-          style={{
-            width: "100%",
-            padding: "12px",
-            background: "linear-gradient(135deg, #8b5cf6, #7c3aed)",
-            color: "white",
-            border: "none",
-            borderRadius: "8px",
-            fontSize: "14px",
-            fontWeight: 500,
-            cursor: loading ? "not-allowed" : "pointer",
-            opacity: loading ? 0.7 : 1,
-            transition: "box-shadow 0.2s, opacity 0.2s",
-            marginBottom: "24px",
-          }}
-          onMouseEnter={(e) => {
-            if (!loading) {
-              e.currentTarget.style.boxShadow =
-                "0 4px 20px rgba(139, 92, 246, 0.4)";
-            }
-          }}
-          onMouseLeave={(e) => {
-            e.currentTarget.style.boxShadow = "none";
-          }}
-        >
-          {loading ? "Creating account..." : "Create account"}
-        </button>
-
-        {/* Sign In Link */}
-        <p
-          style={{
-            margin: 0,
-            fontSize: "14px",
-            color: "#9ca3af",
-            textAlign: "center",
-          }}
-        >
-          Already have an account?{" "}
-          <a
-            href="/login"
-            onClick={(e) => {
-              e.preventDefault();
-              navigate("/login");
-            }}
-            style={{
-              color: "#fff",
-              textDecoration: "none",
-              fontWeight: 500,
-              cursor: "pointer",
-            }}
-          >
-            Sign in
-          </a>
-        </p>
-      </div>
-    </div>
+    <AuthLayout title="Create account" subtitle="Enter your details to get started" onSubmit={handleSignup}>
+      {error && <AuthNotice tone="error">{error}</AuthNotice>}
+      <AuthField id="name" label="Name (optional)" type="text" autoComplete="name" placeholder="John Doe" maxLength={100} value={name} onChange={(e) => setName(e.target.value)} />
+      <AuthField id="email" label="Email" type="email" autoComplete="email" maxLength={254} placeholder="john@doe.com" value={email} onChange={(e) => setEmail(e.target.value)} />
+      <AuthField id="password" label="Password" type="password" autoComplete="new-password" placeholder="At least 8 characters" value={password} onChange={(e) => setPassword(e.target.value)} />
+      <AuthField id="confirm-password" label="Confirm password" type="password" autoComplete="new-password" placeholder="Confirm your password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} />
+      <AuthSubmit loading={loading} label="Create account" busyLabel="Creating account..." />
+      <AuthSwitch text="Already have an account?" linkLabel="Sign in" to="/login" />
+    </AuthLayout>
   );
 }
 

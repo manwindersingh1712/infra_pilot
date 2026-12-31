@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { LogViewer } from "./LogViewer";
 import { DeleteServiceDialog } from "./DeleteServiceDialog";
 import { DeploymentStageTracker } from "./DeploymentStageTracker";
@@ -20,6 +20,8 @@ import {
   VARIABLES_HELP_RAILPACK_LEAD, VARIABLES_HELP_RAILPACK_RESERVED, settingsError,
 } from "../lib/settings";
 import { HelpText } from "./HelpText";
+import { color, escapeClosesPanel, fontSize, space, tabKeyTarget } from "../lib/theme";
+import { useDialogFocus } from "../hooks/useDialogFocus";
 
 interface Deployment {
   id: string;
@@ -311,7 +313,7 @@ function EnvVarSection({ serviceId, serviceType }: { serviceId: string; serviceT
               <span style={{
                 flex: 1,
                 fontSize: "14px",
-                color: visibleValues.has(env.key) ? "#e5e7eb" : "#6b7280",
+                color: visibleValues.has(env.key) ? "#e5e7eb" : "#8b8b94",
                 fontFamily: "monospace",
                 overflow: "hidden",
                 textOverflow: "ellipsis",
@@ -578,6 +580,14 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
   // converted (convertedId covers the props still naming the old type).
   const deployBlocked = service !== null && isRemovedBuilderType(service.serviceType) && convertedId !== service.id;
   const [activeTab, setActiveTab] = useState<PanelTab>(initialTab ?? "deployments");
+  const panelRef = useRef<HTMLDivElement>(null);
+  const onDialogKeyDown = useDialogFocus(panelRef, isOpen && !!service, onClose);
+  // PROD-3: Escape typed in a form field (e.g. an unsaved Settings edit)
+  // never closes the panel; from anywhere else it does.
+  const onPanelKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    if (e.key === "Escape" && !escapeClosesPanel((e.target as HTMLElement).tagName ?? "")) return;
+    onDialogKeyDown(e);
+  };
   // The "Set Target port to <p>" button on a discovery warning (Task 9 PROD-4).
   const [portAction, setPortAction] = useState<{ port: number; state: "saving" | "saved" | "error"; text?: string } | null>(null);
   const [deployments, setDeployments] = useState<Deployment[]>([]);
@@ -779,6 +789,11 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
 
       {/* Panel */}
       <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="svc-panel-title"
+        onKeyDown={onPanelKeyDown}
         style={{
           position: "fixed",
           top: 0,
@@ -787,8 +802,8 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
           minWidth: "350px",
           maxWidth: "800px",
           height: "100vh",
-          background: "#0a0a0a",
-          boxShadow: "-4px 0 20px rgba(0,0,0,0.5)",
+          background: color.bg,
+          boxShadow: "-8px 0 24px rgba(0,0,0,0.45)",
           zIndex: 101,
           transform: isOpen ? "translateX(0)" : "translateX(100%)",
           transition: "transform 0.3s ease-out",
@@ -806,13 +821,13 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
-            background: "rgba(255,255,255,0.02)",
+            background: color.surface,
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
             <span style={{ fontSize: "24px", display: "flex", alignItems: "center" }}>{hasTypeIcon(service.serviceType) ? <TypeIcon type={service.serviceType} size={24} /> : serviceIcons[service.serviceType] || "📦"}</span>
             <div>
-              <h2 style={{ margin: 0, fontSize: "18px", fontWeight: 600, color: "#fff" }}>{service.name}</h2>
+              <h2 id="svc-panel-title" style={{ margin: 0, fontSize: "18px", fontWeight: 600, color: color.text }}>{service.name}</h2>
               <p
                 style={{
                   margin: "2px 0 0 0",
@@ -844,6 +859,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
           <button
             onClick={onClose}
             aria-label="Close panel"
+            data-autofocus
             style={{
               background: "none",
               border: "none",
@@ -887,33 +903,47 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
         )}
 
         {/* Tabs */}
-        <div role="tablist" style={{ display: "flex", borderBottom: "1px solid rgba(255,255,255,0.1)" }}>
+        <div
+          role="tablist"
+          aria-label="Service sections"
+          onKeyDown={(e) => {
+            const idx = tabKeyTarget(tabs.findIndex((t) => t.id === activeTab), e.key, tabs.length);
+            if (idx < 0) return;
+            e.preventDefault();
+            setActiveTab(tabs[idx].id);
+            document.getElementById(`svc-tab-${tabs[idx].id}`)?.focus();
+          }}
+          style={{ display: "flex", gap: space.xs, padding: `0 ${space.lg}px`, borderBottom: `1px solid ${color.border}` }}
+        >
           {tabs.map((t) => {
             const active = activeTab === t.id;
             return (
               <button
                 key={t.id}
+                id={`svc-tab-${t.id}`}
                 role="tab"
                 aria-selected={active}
+                aria-controls="svc-tabpanel"
+                tabIndex={active ? 0 : -1}
                 data-testid={`tab-${t.id}`}
                 onClick={() => setActiveTab(t.id)}
                 style={{
-                  flex: 1,
-                  padding: "14px",
-                  background: active ? "rgba(139,92,246,0.1)" : "transparent",
+                  padding: "12px 10px",
+                  background: "transparent",
                   border: "none",
-                  borderBottom: active ? "2px solid #8b5cf6" : "none",
+                  borderBottom: `2px solid ${active ? color.accent : "transparent"}`,
+                  marginBottom: -1,
                   cursor: "pointer",
-                  fontSize: "14px",
+                  fontSize: fontSize.md,
                   fontWeight: 500,
-                  color: active ? "#8b5cf6" : "#9ca3af",
-                  transition: "background 0.2s, color 0.2s",
+                  color: active ? color.text : color.textMuted,
+                  transition: "color 0.15s, border-color 0.15s",
                 }}
                 onMouseEnter={(e) => {
-                  if (!active) e.currentTarget.style.background = "rgba(255,255,255,0.03)";
+                  if (!active) e.currentTarget.style.color = color.text;
                 }}
                 onMouseLeave={(e) => {
-                  if (!active) e.currentTarget.style.background = "transparent";
+                  if (!active) e.currentTarget.style.color = color.textMuted;
                 }}
               >
                 {t.label}
@@ -923,7 +953,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
         </div>
 
         {/* Content */}
-        <div style={{ flex: 1, overflow: "auto" }}>
+        <div id="svc-tabpanel" role="tabpanel" aria-labelledby={`svc-tab-${activeTab}`} style={{ flex: 1, overflow: "auto" }}>
           {activeTab === "deployments" ? (
             <div style={{ padding: "20px" }}>
               {error && (
@@ -1122,7 +1152,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
                                     <div style={{ fontSize: "14px", color: "#e5e7eb", fontWeight: 500 }}>
                                       {deployment.commitSha.slice(0, 8)}
                                     </div>
-                                    <div style={{ fontSize: "12px", color: "#6b7280" }}>
+                                    <div style={{ fontSize: "12px", color: "#8b8b94" }}>
                                       {new Date(deployment.createdAt).toLocaleString()}
                                     </div>
                                   </div>

@@ -140,7 +140,7 @@ export function ServiceNode({ data, selected }: ServiceNodeProps) {
               width: "6px",
               height: "6px",
               borderRadius: "50%",
-              background: hasDeployments ? "#22c55e" : "#6b7280",
+              background: hasDeployments ? "#22c55e" : "#8b8b94",
               boxShadow: hasDeployments ? "0 0 6px rgba(34, 197, 94, 0.5)" : "none",
             }}
           />
@@ -167,14 +167,14 @@ export function ServiceNode({ data, selected }: ServiceNodeProps) {
             fill="none"
             stroke="currentColor"
             strokeWidth="1.5"
-            style={{ color: "#6b7280", flexShrink: 0 }}
+            style={{ color: "#8b8b94", flexShrink: 0 }}
           >
             <path d="M3 7v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-6l-2-2H5a2 2 0 0 0-2 2z"/>
           </svg>
           <span
             style={{
               fontSize: "12px",
-              color: "#6b7280",
+              color: "#8b8b94",
               whiteSpace: "nowrap",
               overflow: "hidden",
               textOverflow: "ellipsis",

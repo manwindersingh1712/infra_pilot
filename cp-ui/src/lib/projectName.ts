@@ -17,3 +17,9 @@ export function isValidProjectName(raw: string): boolean {
 export function projectNameTooLong(raw: string): boolean {
   return projectNameLength(raw) > PROJECT_NAME_MAX;
 }
+
+// projectInitial is the project tile's letter: the first character of the
+// trimmed name, whole (an emoji is two UTF-16 units; UI polish PROD-4).
+export function projectInitial(name: string): string {
+  return Array.from(name.trim())[0] ?? "P";
+}

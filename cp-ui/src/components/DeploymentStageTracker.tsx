@@ -184,7 +184,7 @@ export function DeploymentStageTracker({ deployment, isExpanded, onToggle, onVie
             <div style={{ fontSize: "14px", color: "#e5e7eb", fontWeight: 500 }}>
               {deployment.commitSha.slice(0, 8)}
             </div>
-            <div style={{ fontSize: "12px", color: "#6b7280" }}>
+            <div style={{ fontSize: "12px", color: "#8b8b94" }}>
               {new Date(deployment.createdAt).toLocaleString()}
             </div>
             {deployment.runtimeUrl && !isDbService && (
@@ -245,7 +245,7 @@ export function DeploymentStageTracker({ deployment, isExpanded, onToggle, onVie
           {/* Expand/Collapse Chevron */}
           <span
             style={{
-              color: "#6b7280",
+              color: "#8b8b94",
               fontSize: "12px",
               transform: isExpanded ? "rotate(180deg)" : "rotate(0deg)",
               transition: "transform 0.2s",
@@ -368,21 +368,21 @@ export function DeploymentStageTracker({ deployment, isExpanded, onToggle, onVie
                               ? "#e5e7eb"
                               : status === "running"
                               ? "#e5e7eb"
-                              : "#6b7280",
+                              : "#8b8b94",
                           fontWeight: status === "running" ? 500 : 400,
                         }}
                       >
                         {stage.name}
                       </div>
                       {status === "running" && stage.subtext && (
-                        <div style={{ fontSize: "12px", color: "#6b7280", marginTop: "2px" }}>
+                        <div style={{ fontSize: "12px", color: "#8b8b94", marginTop: "2px" }}>
                           {stage.subtext}
                         </div>
                       )}
                     </div>
                   </div>
 
-                  <div style={{ fontSize: "13px", color: "#6b7280" }}>
+                  <div style={{ fontSize: "13px", color: "#8b8b94" }}>
                     {status === "pending" && "Not started"}
                   </div>
                 </div>

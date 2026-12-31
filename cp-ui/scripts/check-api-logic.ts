@@ -1,10 +1,11 @@
 // Run: npm run check:logic  (node scripts/check-api-logic.ts)   (Node 22.18+; no test framework needed)
 import assert from "node:assert/strict";
 import { refreshSession, withStorageLock, type RefreshCallResult, type RefreshDeps } from "../src/lib/refresh.ts";
-import { isValidProjectName, projectNameTooLong } from "../src/lib/projectName.ts";
+import { isValidProjectName, projectInitial, projectNameTooLong } from "../src/lib/projectName.ts";
 import { NAME_RESERVED, NAME_TOO_LONG, NAME_TOO_SHORT, nameProblem, nameTakenMessage, nextSlug, privateDomain, renamedMessage, renameNote, reservedProblem, slugCandidate, slugify, svcFallbackNote } from "../src/lib/serviceName.ts";
 import { repoUrlProblem, REPO_URL_SSH_MESSAGE, REPO_URL_FILE_MESSAGE, REPO_URL_HINT, REPO_URL_HTTP_MESSAGE } from "../src/lib/repoUrl.ts";
 import { newServiceOverlaps } from "../src/lib/canvasLayout.ts";
+import { buttonStyle, escapeClosesPanel, noticeStyle, tabKeyTarget } from "../src/lib/theme.ts";
 import { ApiError, codeOf, humanizeApiError, rateLimitMessage, parseErrorBody, parseErrorCode, parseRetryAfter, SESSION_EXPIRED_MESSAGE } from "../src/lib/errors.ts";
 import {
   DETECT_POLL_MS, DETECT_WINDOW_MS, builderBadge, commandRows, detectedLine, elapsedLabel, failedOutcome, ignoredLine, isFileOrigin, nextPollStep,
@@ -1424,6 +1425,38 @@ await check("service rename: name rule, 409 text and the private-domain note", (
   assert.equal(renamedMessage(undefined, "api"), "Renamed. The private domain is `api.internal` from the next deploy.");
   assert.equal(renamedMessage("web", "web"), "Renamed. The private domain stays `web.internal`.");
   assert.equal(renamedMessage("web", "api"), "Renamed. The private domain becomes `api.internal` on the next deploy; until then the running service keeps `web.internal`.");
+});
+
+// ---- theme.ts
+await check("tabKeyTarget follows the WAI-ARIA tabs pattern", () => {
+  assert.equal(tabKeyTarget(0, "ArrowRight", 3), 1);
+  assert.equal(tabKeyTarget(2, "ArrowRight", 3), 0);
+  assert.equal(tabKeyTarget(0, "ArrowLeft", 3), 2);
+  assert.equal(tabKeyTarget(1, "Home", 3), 0);
+  assert.equal(tabKeyTarget(0, "End", 3), 2);
+  assert.equal(tabKeyTarget(0, "Enter", 3), -1);
+  assert.equal(tabKeyTarget(0, "ArrowRight", 0), -1);
+  assert.equal(tabKeyTarget(-1, "ArrowRight", 3), 1);
+});
+
+await check("buttonStyle and noticeStyle cover every variant", () => {
+  assert.equal(buttonStyle("primary").background, "#8b5cf6");
+  assert.equal(buttonStyle("secondary", true).cursor, "not-allowed");
+  assert.equal(buttonStyle("danger").color, "#fca5a5");
+  assert.equal(noticeStyle("error").color, "#fca5a5");
+  assert.equal(noticeStyle("warning").color, "#fcd34d");
+  assert.equal(noticeStyle("info").color, "#93c5fd");
+});
+
+await check("UI polish PROD-3: Escape typed in a form field never closes the panel", () => {
+  for (const tag of ["INPUT", "TEXTAREA", "SELECT", "input"]) assert.equal(escapeClosesPanel(tag), false, tag);
+  for (const tag of ["BUTTON", "DIV", "A", ""]) assert.equal(escapeClosesPanel(tag), true, tag);
+});
+
+await check("UI polish PROD-4: the project tile letter keeps a whole character", () => {
+  assert.equal(projectInitial("  api"), "a");
+  assert.equal(projectInitial("\u{1F680} launch"), "\u{1F680}");
+  assert.equal(projectInitial("   "), "P");
 });
 
 console.log(`ok: ${passed} checks passed`);

@@ -225,7 +225,7 @@ export function LogViewer({ deploymentId, deploymentStatus }: LogViewerProps) {
           <div
             style={{
               padding: 40,
-              color: "#6b7280",
+              color: "#8b8b94",
               textAlign: "center",
             }}
           >
@@ -253,7 +253,7 @@ export function LogViewer({ deploymentId, deploymentStatus }: LogViewerProps) {
             >
               <span
                 style={{
-                  color: "#6b7280",
+                  color: "#8b8b94",
                   minWidth: 70,
                   flexShrink: 0,
                 }}

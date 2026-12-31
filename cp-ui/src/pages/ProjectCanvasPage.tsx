@@ -17,6 +17,7 @@ import { newServiceOverlaps } from "../lib/canvasLayout";
 import { NewServiceMenu } from "../components/NewServiceMenu";
 import { ServiceDetailsPanel, type PanelTab } from "../components/ServiceDetailsPanel";
 import { ApiError, apiFetch, humanizeApiError, logout } from "../lib/api";
+import { buttonStyle, color, font, fontSize, noticeStyle, radius } from "../lib/theme";
 import { Toast } from "../components/Toast";
 import { DELETING_NOTICE, connectedServiceNames, deleteFailedNotice, nodeStatus, type DeploymentLike } from "../lib/serviceActions";
 import type { DetectResult } from "../lib/detect";
@@ -307,16 +308,19 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
 
   if (loading) {
     return (
-      <div style={{
+      <div role="status" style={{
         display: "flex",
         justifyContent: "center",
         alignItems: "center",
+        gap: 10,
         height: "100vh",
-        background: "#0a0a0a",
-        color: "#9ca3af",
-        fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+        background: color.bg,
+        color: color.textMuted,
+        fontSize: fontSize.base,
+        fontFamily: font.sans,
       }}>
-        <div>Loading canvas...</div>
+        <span aria-hidden="true" style={{ width: 14, height: 14, borderRadius: "50%", border: `2px solid ${color.borderStrong}`, borderTopColor: color.accent, animation: "spin 0.8s linear infinite" }} />
+        Loading canvas…
       </div>
     );
   }
@@ -324,29 +328,26 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   if (error) {
     return (
       <div style={{
-        padding: "40px",
-        textAlign: "center",
-        background: "#0a0a0a",
-        color: "#9ca3af",
+        display: "flex",
+        justifyContent: "center",
+        alignItems: "center",
+        background: color.bg,
         minHeight: "100vh",
-        fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+        padding: 40,
+        fontFamily: font.sans,
       }}>
-        <div style={{ color: "#ef4444", marginBottom: "16px" }}>Error: {error}</div>
-        <button
-          onClick={() => void loadCanvasData()}
-          style={{
-            padding: "10px 20px",
-            background: "linear-gradient(135deg, #8b5cf6, #7c3aed)",
-            color: "white",
-            border: "none",
-            borderRadius: "8px",
-            cursor: "pointer",
-            fontSize: "14px",
-            fontWeight: 500,
-          }}
-        >
-          Retry
-        </button>
+        <div style={{ maxWidth: 440, width: "100%", background: color.surface, border: `1px solid ${color.border}`, borderRadius: radius.xl, padding: 24 }}>
+          <h1 style={{ margin: "0 0 12px", fontSize: fontSize.lg, fontWeight: 600, color: color.text }}>Could not load this project</h1>
+          <div role="alert" style={{ ...noticeStyle("error"), marginBottom: 16 }}>{error}</div>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button onClick={() => void loadCanvasData()} style={buttonStyle("primary")}>
+              Retry
+            </button>
+            <button onClick={onBack} style={buttonStyle("secondary")}>
+              Back to projects
+            </button>
+          </div>
+        </div>
       </div>
     );
   }
@@ -356,12 +357,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
       height: "100vh",
       display: "flex",
       flexDirection: "column",
-      background: `
-        radial-gradient(ellipse at 20% 20%, rgba(99, 102, 241, 0.15) 0%, transparent 50%),
-        radial-gradient(ellipse at 80% 80%, rgba(139, 92, 246, 0.12) 0%, transparent 50%),
-        radial-gradient(ellipse at 50% 50%, rgba(124, 58, 237, 0.08) 0%, transparent 70%),
-        linear-gradient(135deg, #1a1a2e 0%, #16162a 50%, #0f0f1a 100%)
-      `,
+      background: color.bg,
       position: "relative",
     }}>
       {/* Dotted Grid Pattern */}
@@ -369,7 +365,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
         style={{
           position: "absolute",
           inset: 0,
-          backgroundImage: `radial-gradient(rgba(139, 92, 246, 0.15) 1px, transparent 1px)`,
+          backgroundImage: `radial-gradient(rgba(255, 255, 255, 0.07) 1px, transparent 1px)`,
           backgroundSize: "24px 24px",
           pointerEvents: "none",
           zIndex: 0,
@@ -379,10 +375,9 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
       {/* Header */}
       <header
         style={{
-          background: "rgba(10, 10, 15, 0.7)",
-          backdropFilter: "blur(10px)",
-          borderBottom: "1px solid rgba(139, 92, 246, 0.15)",
-          padding: "16px 48px",
+          background: color.bg,
+          borderBottom: `1px solid ${color.border}`,
+          padding: "10px 24px",
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
@@ -393,8 +388,10 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
         <div style={{ display: "flex", alignItems: "center", gap: "16px" }}>
           <button
             onClick={onBack}
+            aria-label="Back to projects"
+            title="Back to projects"
             style={{
-              padding: "8px 16px",
+              padding: "6px 12px",
               borderRadius: "8px",
               border: "1px solid rgba(255,255,255,0.1)",
               background: "rgba(255,255,255,0.05)",
@@ -415,10 +412,22 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
           >
             ←
           </button>
-          <div style={{ width: "1px", height: "24px", background: "rgba(255,255,255,0.1)" }} />
-          <h1 style={{ margin: 0, fontSize: "18px", fontWeight: 600, color: "#fff" }}>
-            {projectName}
-          </h1>
+          <nav aria-label="Breadcrumb" style={{ display: "flex", alignItems: "center", gap: 8, fontSize: fontSize.base }}>
+            <a
+              href="/projects"
+              onClick={(e) => {
+                e.preventDefault();
+                onBack();
+              }}
+              style={{ color: color.textMuted, textDecoration: "none" }}
+            >
+              Projects
+            </a>
+            <span aria-hidden="true" style={{ color: color.textSubtle }}>/</span>
+            <h1 aria-current="page" style={{ margin: 0, fontSize: fontSize.base, fontWeight: 600, color: color.text }}>
+              {projectName}
+            </h1>
+          </nav>
         </div>
 
         <div style={{ display: "flex", gap: "12px", alignItems: "center" }}>
@@ -434,7 +443,20 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
                 borderRadius: "8px",
                 transition: "background 0.2s",
               }}
+              role="button"
+              tabIndex={0}
+              aria-label="Account menu"
+              aria-haspopup="menu"
+              aria-expanded={showUserDropdown}
               onClick={() => setShowUserDropdown(!showUserDropdown)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  setShowUserDropdown(!showUserDropdown);
+                } else if (e.key === "Escape") {
+                  setShowUserDropdown(false);
+                }
+              }}
               onMouseEnter={(e) =>
                 (e.currentTarget.style.background = "rgba(255,255,255,0.05)")
               }
@@ -447,7 +469,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
                   width: "32px",
                   height: "32px",
                   borderRadius: "50%",
-                  background: "linear-gradient(135deg, #8b5cf6, #6366f1)",
+                  background: color.accent,
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
@@ -508,7 +530,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
                     <div
                       style={{
                         fontSize: "12px",
-                        color: "#6b7280",
+                        color: "#8b8b94",
                         marginTop: "2px",
                       }}
                     >

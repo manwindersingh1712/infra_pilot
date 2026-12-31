@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { createService, deployService, humanizeApiError } from "../lib/api";
-import { isValidProjectName, projectNameTooLong } from "../lib/projectName";
+import { ApiError } from "../lib/errors";
+import { NAME_TOO_SHORT, nameTakenMessage, nameProblem as serviceNameProblem, reservedProblem, svcFallbackNote } from "../lib/serviceName";
 import { REPO_URL_GENERIC_MESSAGE, REPO_URL_HINT, repoUrlProblem } from "../lib/repoUrl";
 import { HELP_BRANCH, defaultServiceName } from "../lib/settings";
 import { DetectCard } from "./DetectCard";
+import { HelpText } from "./HelpText";
 import type { DetectResult } from "../lib/detect";
 
 // The New menu (Plan 4 Task 12, Railway-like): GitHub repo, Docker image,
@@ -109,6 +111,7 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
   const [repoUrl, setRepoUrl] = useState("");
   const [branch, setBranch] = useState("main");
   const [name, setName] = useState("");
+  const [nameTouched, setNameTouched] = useState(false);
   const [database, setDatabase] = useState<Database>("redis");
   const [repoTouched, setRepoTouched] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -139,6 +142,7 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
   if (!isOpen) return null;
 
   function reset() {
+    setNameTouched(false);
     generation.current++;
     setStep("menu");
     setRepoUrl("");
@@ -161,9 +165,14 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
   const repoCheck = repoUrlProblem(repoUrl);
   const repoProblem = repoCheck !== null && (repoTouched || repoCheck !== REPO_URL_GENERIC_MESSAGE) ? repoCheck : null;
   const typedName = name.trim();
-  const nameProblem = typedName !== "" && !isValidProjectName(name)
-    ? projectNameTooLong(name) ? "Names are at most 100 characters." : "Names need at least 2 characters."
-    : null;
+  // PROD-6: one wording for the name rule (lib/serviceName), as in Settings.
+  const nameCheck = typedName !== "" ? serviceNameProblem(name) ?? reservedProblem(name) : null;
+  // PROD-R1-2: the too-short message waits for blur or submit (as in Settings).
+  const nameProblem = nameCheck !== null && (nameTouched || nameCheck !== NAME_TOO_SHORT) ? nameCheck : null;
+  const nameNote = typedName !== "" && nameCheck === null ? svcFallbackNote(name) : null;
+  // createError: a 409 for a typed name names the private domain (ruling 4).
+  const createError = (err: unknown) =>
+    err instanceof ApiError && err.code === "name_taken" && typedName ? nameTakenMessage(typedName) : humanizeApiError(err);
   const derived = repoUrl.trim() && repoCheck === null ? defaultServiceName(repoUrl) : null;
 
   async function createRepo(e: React.FormEvent) {
@@ -172,7 +181,8 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
       setRepoTouched(true);
       return;
     }
-    if (nameProblem) return;
+    setNameTouched(true);
+    if (nameCheck) return;
     const mine = generation.current;
     setBusy(true);
     setError(null);
@@ -188,7 +198,7 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
       setCreatedId(svc.id);
       setStep("detect");
     } catch (err) {
-      if (generation.current === mine) setError(humanizeApiError(err));
+      if (generation.current === mine) setError(createError(err));
     } finally {
       if (generation.current === mine) setBusy(false);
     }
@@ -196,7 +206,8 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
 
   async function createDatabase(e: React.FormEvent) {
     e.preventDefault();
-    if (nameProblem) return;
+    setNameTouched(true);
+    if (nameCheck) return;
     const mine = generation.current;
     setBusy(true);
     setError(null);
@@ -218,7 +229,7 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
       }
       if (generation.current === mine) close();
     } catch (err) {
-      if (generation.current === mine) setError(humanizeApiError(err));
+      if (generation.current === mine) setError(createError(err));
     } finally {
       if (generation.current === mine) setBusy(false);
     }
@@ -319,9 +330,9 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
             </div>
             <div style={{ marginBottom: 22 }}>
               <label style={labelStyle} htmlFor="new-repo-name">Name</label>
-              <input id="new-repo-name" data-testid="repo-name" type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder={derived ?? "Taken from the repository"} disabled={busy} style={inputStyle} />
+              <input id="new-repo-name" data-testid="repo-name" type="text" value={name} onChange={(e) => setName(e.target.value)} onBlur={() => setNameTouched(true)} placeholder={derived ?? "Taken from the repository"} disabled={busy} style={inputStyle} />
               <div role={nameProblem ? "alert" : undefined} style={{ ...helpStyle, color: nameProblem ? "#f87171" : "#9ca3af" }}>
-                {nameProblem ?? "Optional. Empty uses the repository name."}
+                {nameProblem ?? (nameNote ? <HelpText text={nameNote} /> : null) ?? "Optional. Empty uses the repository name."}
               </div>
             </div>
             <div style={{ display: "flex", gap: 12, justifyContent: "flex-end" }}>
@@ -329,7 +340,7 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
                 Cancel
               </button>
               {(() => {
-                const ok = !busy && repoUrl.trim() !== "" && repoCheck === null && nameProblem === null;
+                const ok = !busy && repoUrl.trim() !== "" && repoCheck === null && nameCheck === null;
                 return (
                   <button type="submit" data-testid="repo-create" disabled={!ok} style={submitStyle(ok)}>
                     {busy ? "Creating…" : "Create"}
@@ -374,16 +385,16 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
             </div>
             <div style={{ marginBottom: 22 }}>
               <label style={labelStyle} htmlFor="new-db-name">Name</label>
-              <input id="new-db-name" ref={firstInput} data-testid="db-name" type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder={database} disabled={busy || createdId !== null} style={inputStyle} />
+              <input id="new-db-name" ref={firstInput} data-testid="db-name" type="text" value={name} onChange={(e) => setName(e.target.value)} onBlur={() => setNameTouched(true)} placeholder={database} disabled={busy || createdId !== null} style={inputStyle} />
               <div role={nameProblem ? "alert" : undefined} style={{ ...helpStyle, color: nameProblem ? "#f87171" : "#9ca3af" }}>
-                {nameProblem ?? "Optional."}
+                {nameProblem ?? (nameNote ? <HelpText text={nameNote} /> : null) ?? "Optional."}
               </div>
             </div>
             <div style={{ display: "flex", gap: 12, justifyContent: "flex-end" }}>
               <button type="button" onClick={close} style={{ padding: "10px 20px", borderRadius: 8, border: "1px solid rgba(255,255,255,0.1)", background: "rgba(255,255,255,0.05)", color: "#e5e7eb", cursor: "pointer", fontSize: 14 }}>
                 Cancel
               </button>
-              <button type="submit" data-testid="db-create" disabled={busy || nameProblem !== null} style={submitStyle(!busy && nameProblem === null)}>
+              <button type="submit" data-testid="db-create" disabled={busy || nameCheck !== null} style={submitStyle(!busy && nameCheck === null)}>
                 {busy ? (createdId ? "Deploying…" : "Creating…") : createdId ? "Deploy" : `Create ${dbLabel}`}
               </button>
             </div>

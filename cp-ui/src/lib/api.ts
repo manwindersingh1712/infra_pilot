@@ -177,6 +177,15 @@ export function createService(body: CreateServiceBody): Promise<ServiceJSON> {
   return apiFetch<ServiceJSON>("/services", { method: "POST", body: JSON.stringify(body) });
 }
 
+// renameService is PATCH /services/:id with {name} (Plan 4 P2-1): 409
+// name_taken when another service of the project has the same slug.
+export function renameService(serviceId: string, name: string): Promise<ServiceJSON> {
+  return apiFetch<ServiceJSON>(`/services/${encodeURIComponent(serviceId)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ name }),
+  });
+}
+
 // updateSettings sends a partial settings body (null clears a field). A 400
 // invalid_settings carries the field and message on the ApiError.
 export function updateSettings(serviceId: string, patch: SettingsPatch): Promise<ServiceJSON> {

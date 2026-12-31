@@ -821,3 +821,152 @@ func TestMigration00005DownRefusesNewTypeRows(t *testing.T) {
 		t.Fatalf("version %d after down, want 4", v)
 	}
 }
+
+// 00006 (Plan 4 P2-1) adds ProjectVariable and Service."slug". Existing
+// services get a slug from their name (ASCII lowercase, [a-z0-9-], at most 40
+// characters, dashes trimmed, "svc" when nothing is left); live duplicates in
+// a project get -2, -3, ... in createdAt order; soft-deleted rows keep their
+// base slug and never block a live one. The migration reverses and
+// re-applies to the identical schema.
+func TestMigration00006RailwayData(t *testing.T) {
+	ctx := t.Context()
+	_, pool := testutil.FreshDB(t, adminURL)
+	if err := db.MigrateTo(ctx, pool, 5); err != nil {
+		t.Fatal(err)
+	}
+	before := describeAll(t, pool)
+	long := strings.Repeat("a", 39) + "-" + strings.Repeat("b", 20) // 60 chars, a dash at 40
+	forty := strings.Repeat("x", 45)
+	type row struct {
+		id, project, name string
+		minute            int
+		deleted           bool
+		want              string
+	}
+	rows := []row{
+		{"s1", "p1", "Web", 1, false, "web"},
+		{"s2", "p1", "web", 2, false, "web-2"},
+		{"s3", "p1", "web!!", 3, false, "web-3"},
+		{"s4", "p1", "web-2", 4, false, "web-2-2"}, // its natural slug went to s2 (older)
+		{"s5", "p1", "web", 0, true, "web"},        // soft-deleted: base slug, not counted
+		{"s6", "p1", "Café Ünïcode", 5, false, "caf-n-code"},
+		{"s7", "p1", "日本語", 6, false, "svc"},
+		{"s8", "p1", "---", 7, false, "svc-2"},
+		{"s9", "p1", long, 8, false, strings.Repeat("a", 39)},
+		{"s10", "p1", forty, 9, false, strings.Repeat("x", 40)},
+		{"s11", "p1", forty, 10, false, strings.Repeat("x", 38) + "-2"},
+		{"s12", "p2", "web", 1, false, "web"}, // another project
+		{"s13", "p1", "KELVIN \u212a", 11, false, "kelvin"},
+		{"s14", "p1", "Shared", 12, false, "shared-2"}, // "shared" is reserved for ${{shared.VAR}}
+		{"s15", "p1", "SHARED!", 13, false, "shared-3"},
+		{"s16", "p1", "shared", 0, true, "shared"}, // soft-deleted: base slug, not counted
+	}
+	for _, q := range []string{
+		`INSERT INTO "User" ("id","email","password","updatedAt") VALUES ('u1','m@x.co','h', now())`,
+		`INSERT INTO "Project" ("id","name","ownerUserId") VALUES ('p1','proj','u1'), ('p2','proj2','u1'), ('p3','proj3','u1')`,
+	} {
+		if _, err := pool.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	for _, r := range rows {
+		if _, err := pool.Exec(ctx, `INSERT INTO "Service" ("id","projectId","name","serviceType","createdAt","deletedAt")
+			VALUES ($1,$2,$3,'app', timestamp '2026-01-01' + make_interval(mins => $4::int),
+			        CASE WHEN $5::bool THEN now() END)`, r.id, r.project, r.name, r.minute, r.deleted); err != nil {
+			t.Fatalf("insert %s: %v", r.id, err)
+		}
+	}
+	if err := db.MigrateTo(ctx, pool, 6); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		for _, r := range rows {
+			var slug string
+			if err := pool.QueryRow(ctx, `SELECT "slug" FROM "Service" WHERE "id" = $1`, r.id).Scan(&slug); err != nil {
+				t.Fatal(err)
+			}
+			if slug != r.want {
+				t.Errorf("%s (%q): slug %q, want %q", r.id, r.name, slug, r.want)
+			}
+		}
+		var nullable string
+		if err := pool.QueryRow(ctx, `SELECT is_nullable FROM information_schema.columns
+			WHERE table_name = 'Service' AND column_name = 'slug'`).Scan(&nullable); err != nil || nullable != "NO" {
+			t.Fatalf("slug is_nullable = %q, err %v; want NO", nullable, err)
+		}
+		// The unique index covers live rows only.
+		if _, err := pool.Exec(ctx, `INSERT INTO "Service" ("id","projectId","name","serviceType","slug")
+			VALUES ('dup','p1','web','app','web')`); err == nil {
+			t.Fatal("a second live slug 'web' in p1 was accepted")
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO "Service" ("id","projectId","name","serviceType","slug","deletedAt")
+			VALUES ('dup-gone','p1','web','app','web', now())`); err != nil {
+			t.Fatalf("a soft-deleted duplicate slug was refused: %v", err)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE "Service" SET "deletedAt" = now() WHERE "id" = 's1'`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO "Service" ("id","projectId","name","serviceType","slug")
+			VALUES ('dup-live','p1','web','app','web')`); err != nil {
+			t.Fatalf("live 'web' after the old one was soft-deleted: %v", err)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO "Service" ("id","projectId","name","serviceType")
+			VALUES ('noslug','p1','x','app')`); err == nil {
+			t.Fatal("a service without a slug was accepted")
+		}
+		// ProjectVariable: unique per project, cascades with the project.
+		if _, err := pool.Exec(ctx, `INSERT INTO "ProjectVariable" ("id","projectId","key","value")
+			VALUES ('v1','p3','API_KEY','enc:v1:x'), ('v2','p1','API_KEY','enc:v1:y')`); err != nil {
+			t.Fatalf("insert ProjectVariable: %v", err)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO "ProjectVariable" ("id","projectId","key","value")
+			VALUES ('v3','p3','API_KEY','enc:v1:z')`); err == nil {
+			t.Fatal("a duplicate (projectId, key) was accepted")
+		}
+		var created bool
+		if err := pool.QueryRow(ctx, `SELECT "createdAt" IS NOT NULL FROM "ProjectVariable" WHERE "id" = 'v1'`).Scan(&created); err != nil || !created {
+			t.Fatalf("createdAt default: %v %v", created, err)
+		}
+		if _, err := pool.Exec(ctx, `DELETE FROM "Project" WHERE "id" = 'p3'`); err != nil {
+			t.Fatalf("delete project with variables: %v", err)
+		}
+		var left int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM "ProjectVariable" WHERE "projectId" = 'p3'`).Scan(&left); err != nil || left != 0 {
+			t.Fatalf("cascade left %d variables, err %v", left, err)
+		}
+		// Clean up so the next round starts the same.
+		for _, q := range []string{
+			`DELETE FROM "Service" WHERE "id" LIKE 'dup%'`,
+			`UPDATE "Service" SET "deletedAt" = NULL WHERE "id" = 's1'`,
+			`DELETE FROM "ProjectVariable"`,
+			`INSERT INTO "Project" ("id","name","ownerUserId") VALUES ('p3','proj3','u1')`,
+		} {
+			if _, err := pool.Exec(ctx, q); err != nil {
+				t.Fatalf("%s: %v", q, err)
+			}
+		}
+	}
+	check()
+	after := describeAll(t, pool)
+
+	if err := db.MigrateDownTo(ctx, pool, 5); err != nil {
+		t.Fatal(err)
+	}
+	down := describeAll(t, pool)
+	for kind := range before {
+		if !slices.Equal(down[kind], before[kind]) {
+			t.Errorf("%s after down differ from 00005:\n got %v\nwant %v", kind, down[kind], before[kind])
+		}
+	}
+	if err := db.MigrateTo(ctx, pool, 6); err != nil {
+		t.Fatalf("up again: %v", err)
+	}
+	check()
+	again := describeAll(t, pool)
+	for kind := range after {
+		if !slices.Equal(again[kind], after[kind]) {
+			t.Errorf("%s differ after down+up:\n got %v\nwant %v", kind, again[kind], after[kind])
+		}
+	}
+}

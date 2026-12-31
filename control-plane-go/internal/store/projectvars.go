@@ -1,0 +1,93 @@
+package store
+
+import (
+	"context"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/lucsky/cuid"
+)
+
+const projectVarCols = `"id", "projectId", "key", "value", "createdAt"`
+
+func scanProjectVar(row pgx.Row) (ProjectVariable, error) {
+	var v ProjectVariable
+	err := row.Scan(&v.ID, &v.ProjectID, &v.Key, &v.Value, &v.CreatedAt.Time)
+	return v, noRows(err)
+}
+
+// SetProjectVar stores a shared variable of the project, replacing the value
+// of an existing key. value must already be an enc:v1: ciphertext
+// (secrets.Box): project variables are never stored in plain text, which is
+// why `migrate encrypt-env` does not scan them. ErrNotFound: no such project.
+// The caller checks ownership and the key.
+func (s *Store) SetProjectVar(ctx context.Context, projectID, key, value string) (ProjectVariable, error) {
+	v, err := scanProjectVar(s.db.QueryRow(ctx,
+		`INSERT INTO "ProjectVariable" ("id", "projectId", "key", "value") VALUES ($1, $2, $3, $4)
+		 ON CONFLICT ("projectId", "key") DO UPDATE SET "value" = EXCLUDED."value"
+		 RETURNING `+projectVarCols,
+		cuid.New(), projectID, key, value))
+	if isForeignKeyViolation(err) {
+		return ProjectVariable{}, ErrNotFound
+	}
+	return v, err
+}
+
+// DeleteProjectVar removes one shared variable. ErrNotFound: the project has
+// no such key.
+func (s *Store) DeleteProjectVar(ctx context.Context, projectID, key string) error {
+	tag, err := s.db.Exec(ctx, `DELETE FROM "ProjectVariable" WHERE "projectId" = $1 AND "key" = $2`, projectID, key)
+	return rowRequired(tag, err)
+}
+
+// ProjectVarMap returns the project's shared variables as key → stored
+// (encrypted) value; the worker decrypts them.
+func (s *Store) ProjectVarMap(ctx context.Context, projectID string) (map[string]string, error) {
+	rows, err := s.db.Query(ctx,
+		`SELECT `+projectVarCols+` FROM "ProjectVariable" WHERE "projectId" = $1`, projectID)
+	vars, err := collect(rows, err, scanProjectVar)
+	if err != nil {
+		return nil, err
+	}
+	m := make(map[string]string, len(vars))
+	for _, v := range vars {
+		m[v.Key] = v.Value
+	}
+	return m, nil
+}
+
+// ListProjectVarsForOwner lists the shared variables of a project the caller
+// owns, by key, every value MaskedValue. ErrNotFound: the project is missing
+// or another user's.
+func (s *Store) ListProjectVarsForOwner(ctx context.Context, projectID, ownerUserID string) ([]ProjectVariable, error) {
+	rows, err := s.db.Query(ctx,
+		`SELECT v."id", v."projectId", v."key", v."createdAt"
+		 FROM "Project" p LEFT JOIN "ProjectVariable" v ON v."projectId" = p."id"
+		 WHERE p."id" = $1 AND p."ownerUserId" = $2
+		 ORDER BY v."key" ASC`, projectID, ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out, found := []ProjectVariable{}, false
+	for rows.Next() {
+		found = true
+		var id, pid, key *string
+		var created *time.Time
+		if err := rows.Scan(&id, &pid, &key, &created); err != nil {
+			return nil, err
+		}
+		if id == nil { // the project has no variables (LEFT JOIN)
+			continue
+		}
+		out = append(out, ProjectVariable{ID: *id, ProjectID: *pid, Key: *key, Value: MaskedValue,
+			CreatedAt: Timestamp{Time: *created}})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, ErrNotFound
+	}
+	return out, nil
+}

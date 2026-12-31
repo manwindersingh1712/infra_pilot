@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -13,7 +14,7 @@ import (
 )
 
 const (
-	maskedValue  = "********"
+	maskedValue  = store.MaskedValue
 	maxEnvValue  = 32 << 10 // bytes; a PEM key is a few KiB
 	maxLegacyKey = 1024     // longest key a delete will look up (Node-era rows were unchecked)
 )
@@ -138,6 +139,7 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var name string
+	autoName := body.Name == nil
 	if body.Name != nil {
 		var ok bool
 		if name, ok = cleanName(*body.Name); !ok {
@@ -152,12 +154,78 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 	}
 	svc, err := s.Store.CreateService(r.Context(), store.NewService{
 		ProjectID: body.ProjectID, Name: name, ServiceType: typ, RepoURL: body.RepoURL, Branch: branch,
+		AutoName: autoName,
 	})
+	switch {
+	case errors.Is(err, store.ErrNameTaken):
+		// P2-1: another live service of the project has the same slug (a
+		// typed name; a defaulted one gets -2, -3, ... in the store).
+		writeError(w, http.StatusConflict, "name_taken")
+		return
+	case errors.Is(err, store.ErrNameReserved):
+		writeNameReserved(w)
+		return
+	}
 	if err != nil {
 		s.internalError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, publicService(svc))
+}
+
+// renameService is PATCH /services/{id} (P2-1, CTO-5 ruling): body {name}
+// only (any other key, a missing or non-string name is 400 invalid_request),
+// the name cleaned and validated like a project's (cleanName), owner-checked
+// (404). The store sets the name and recomputes the slug in one transaction;
+// 409 name_taken when another live service of the project has that slug.
+// A cosmetic rename keeps the stored slug; a reserved name is 400
+// name_reserved (CTO P2-1 rulings 2-3). The private domain (<slug>.internal,
+// P2-3) changes on the next deploy. Answers 200 with the service.
+func (s *Server) renameService(w http.ResponseWriter, r *http.Request) {
+	var body map[string]json.RawMessage
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeDecodeError(w, err, "invalid_request")
+		return
+	}
+	var raw string
+	rawName, has := body["name"]
+	if !has || len(body) != 1 || json.Unmarshal(rawName, &raw) != nil {
+		// A JSON null leaves raw empty, which cleanName refuses below.
+		writeError(w, http.StatusBadRequest, "invalid_request")
+		return
+	}
+	name, ok := cleanName(raw)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid_request")
+		return
+	}
+	svc, ok := s.ownedService(w, r)
+	if !ok {
+		return
+	}
+	updated, err := s.Store.RenameService(r.Context(), svc.ID, name)
+	switch {
+	case errors.Is(err, store.ErrNameTaken):
+		writeError(w, http.StatusConflict, "name_taken")
+		return
+	case errors.Is(err, store.ErrNameReserved):
+		writeNameReserved(w)
+		return
+	case errors.Is(err, store.ErrNotFound):
+		// Deleted between the ownership check and the update.
+		writeError(w, http.StatusNotFound, "service_not_found")
+		return
+	case err != nil:
+		s.internalError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, publicService(updated))
+}
+
+// writeNameReserved answers a typed name whose slug is reserved ("shared",
+// CTO P2-1 ruling 2): 400, not 409, because no other service holds it.
+func writeNameReserved(w http.ResponseWriter) {
+	writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name_reserved", "message": "This name is reserved."})
 }
 
 // createType picks the new service's type from the create body, or the

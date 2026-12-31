@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -9,7 +11,7 @@ import (
 )
 
 // Every query below hides soft-deleted services ("deletedAt" IS NOT NULL).
-const serviceCols = `"id", "projectId", "name", "serviceType"::text, "repoUrl", "branch", "createdAt", "positionX", "positionY", ` + settingsCols
+const serviceCols = `"id", "projectId", "name", "slug", "serviceType"::text, "repoUrl", "branch", "createdAt", "positionX", "positionY", ` + settingsCols
 
 // settingsCols are the ServiceSettings columns, in scanSettings order.
 const settingsCols = `"rootDirectory", "builder", "dockerfilePath", "buildCommand", "startCommand", "preDeployCommand", ` +
@@ -32,7 +34,7 @@ func settingsDest(v *ServiceSettings) []any {
 
 // serviceDest returns the scan destinations for serviceCols.
 func serviceDest(v *Service) []any {
-	return append([]any{&v.ID, &v.ProjectID, &v.Name, &v.ServiceType, &v.RepoURL, &v.Branch,
+	return append([]any{&v.ID, &v.ProjectID, &v.Name, &v.Slug, &v.ServiceType, &v.RepoURL, &v.Branch,
 		&v.CreatedAt.Time, &v.PositionX, &v.PositionY}, settingsDest(&v.Settings)...)
 }
 
@@ -48,13 +50,189 @@ type NewService struct {
 	ServiceType string
 	RepoURL     *string
 	Branch      string
+	// AutoName: the API picked Name (the create body had none). CreateService
+	// then takes the first free slugCandidate instead of answering
+	// ErrNameTaken (CTO P2-1 ruling 1).
+	AutoName bool
 }
 
+// slugIndex is migration 00006's partial unique index on live slugs.
+const slugIndex = "Service_projectId_slug_key"
+
+// maxSlugLen bounds a slug (a DNS label is at most 63 bytes; <slug>.internal
+// is the private domain, P2-3).
+const maxSlugLen = 40
+
+// maxAutoNameAttempts bounds CreateService's pick-then-insert loop for a
+// defaulted name when concurrent creates take the picked slug (ruling 1).
+const maxAutoNameAttempts = 5
+
+// reservedSlugs no service may hold (CTO P2-1 ruling 2): "shared" is the
+// ${{shared.VAR}} namespace of project variables (P2-6). Migration 00006's
+// backfill and cp-ui/src/lib/serviceName.ts mirror this list.
+var reservedSlugs = map[string]bool{"shared": true}
+
+// SlugReserved reports a slug no service may hold.
+func SlugReserved(slug string) bool { return reservedSlugs[slug] }
+
+// Slugify is a service name's base slug: ASCII letters lowercased (no other
+// case mapping, so the result never depends on a locale), every run of other
+// characters one dash, at most 40 characters, dashes trimmed, "svc" when
+// nothing is left. Migration 00006's backfill computes the same base slug.
+func Slugify(name string) string {
+	b := make([]byte, 0, len(name))
+	dash := false
+	for _, c := range name {
+		switch {
+		case c >= 'A' && c <= 'Z':
+			b, dash = append(b, byte(c-'A'+'a')), false
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+			b, dash = append(b, byte(c)), false
+		case !dash:
+			b, dash = append(b, '-'), true
+		}
+	}
+	slug := strings.Trim(string(b), "-")
+	if len(slug) > maxSlugLen {
+		slug = strings.TrimRight(slug[:maxSlugLen], "-")
+	}
+	if slug == "" {
+		return "svc"
+	}
+	return slug
+}
+
+// SlugCandidate is the n-th slug tried for base: base itself for n <= 1,
+// else base cut so "<base>-n" stays within 40 characters (dashes trimmed
+// from the cut) plus "-n". Exactly migration 00006's backfill expression.
+func SlugCandidate(base string, n int) string {
+	if n <= 1 {
+		return base
+	}
+	suf := "-" + strconv.Itoa(n)
+	if keep := maxSlugLen - len(suf); len(base) > keep {
+		base = base[:keep]
+	}
+	return strings.TrimRight(base, "-") + suf
+}
+
+// isCandidateOf reports whether slug is SlugCandidate(base, n) for some
+// n >= 1.
+func isCandidateOf(slug, base string) bool {
+	if slug == base {
+		return true
+	}
+	i := strings.LastIndexByte(slug, '-')
+	if i < 0 {
+		return false
+	}
+	n, err := strconv.Atoi(slug[i+1:])
+	return err == nil && n >= 2 && slug[i+1] != '0' && SlugCandidate(base, n) == slug
+}
+
+// CreateService stores Slugify(n.Name) as the slug. A typed name (AutoName
+// false) whose slug is reserved is ErrNameReserved, and one a live service
+// of the project already holds is ErrNameTaken. A defaulted name takes the
+// first SlugCandidate(base, n) that is neither held nor reserved; for n >= 2
+// the stored name is that slug too ("redis-2"). A concurrent create taking
+// the picked slug is retried, at most maxAutoNameAttempts times, then
+// ErrNameTaken.
 func (s *Store) CreateService(ctx context.Context, n NewService) (Service, error) {
-	return scanService(s.db.QueryRow(ctx,
-		`INSERT INTO "Service" ("id", "projectId", "name", "serviceType", "repoUrl", "branch")
-		 VALUES ($1, $2, $3, $4::"ServiceType", $5, $6) RETURNING `+serviceCols,
-		cuid.New(), n.ProjectID, n.Name, n.ServiceType, n.RepoURL, n.Branch))
+	base := Slugify(n.Name)
+	if !n.AutoName {
+		if SlugReserved(base) {
+			return Service{}, ErrNameReserved
+		}
+		return s.insertService(ctx, n, n.Name, base)
+	}
+	for attempt := 0; attempt < maxAutoNameAttempts; attempt++ {
+		held, err := s.liveSlugs(ctx, n.ProjectID)
+		if err != nil {
+			return Service{}, err
+		}
+		k := 1
+		for held[SlugCandidate(base, k)] || SlugReserved(SlugCandidate(base, k)) {
+			k++
+		}
+		name, slug := n.Name, SlugCandidate(base, k)
+		if k >= 2 {
+			name = slug
+		}
+		svc, err := s.insertService(ctx, n, name, slug)
+		if !errors.Is(err, ErrNameTaken) {
+			return svc, err
+		}
+	}
+	return Service{}, ErrNameTaken
+}
+
+func (s *Store) insertService(ctx context.Context, n NewService, name, slug string) (Service, error) {
+	svc, err := scanService(s.db.QueryRow(ctx,
+		`INSERT INTO "Service" ("id", "projectId", "name", "slug", "serviceType", "repoUrl", "branch")
+		 VALUES ($1, $2, $3, $4, $5::"ServiceType", $6, $7) RETURNING `+serviceCols,
+		cuid.New(), n.ProjectID, name, slug, n.ServiceType, n.RepoURL, n.Branch))
+	if isUniqueViolationOf(err, slugIndex) {
+		return Service{}, ErrNameTaken
+	}
+	return svc, err
+}
+
+// liveSlugs is the set of slugs the project's live services hold.
+func (s *Store) liveSlugs(ctx context.Context, projectID string) (map[string]bool, error) {
+	rows, err := s.db.Query(ctx,
+		`SELECT "slug" FROM "Service" WHERE "projectId" = $1 AND "deletedAt" IS NULL`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	held := map[string]bool{}
+	for rows.Next() {
+		var slug string
+		if err := rows.Scan(&slug); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		held[slug] = true
+	}
+	return held, rows.Err()
+}
+
+// RenameService sets a live service's name and returns the service (CTO
+// P2-1 ruling 3), in one transaction with the row locked: base =
+// Slugify(name); a stored slug that is SlugCandidate(base, n) for some n is
+// kept (a cosmetic rename: "web" -> "Web" keeps a backfilled web-2); else a
+// reserved base is ErrNameReserved; else the slug becomes base, and a live
+// service of the project holding it is ErrNameTaken (no suffix on rename).
+// ErrNotFound: missing or soft-deleted. The running containers keep the old
+// private domain until the next deploy.
+func (s *Store) RenameService(ctx context.Context, id, name string) (Service, error) {
+	var out Service
+	err := s.InTx(ctx, func(tx *Store) error {
+		var stored string
+		if err := tx.db.QueryRow(ctx,
+			`SELECT "slug" FROM "Service" WHERE "id" = $1 AND "deletedAt" IS NULL FOR UPDATE`, id,
+		).Scan(&stored); err != nil {
+			return noRows(err)
+		}
+		base, slug := Slugify(name), stored
+		if !isCandidateOf(stored, base) {
+			if SlugReserved(base) {
+				return ErrNameReserved
+			}
+			slug = base
+		}
+		svc, err := scanService(tx.db.QueryRow(ctx,
+			`UPDATE "Service" SET "name" = $2, "slug" = $3 WHERE "id" = $1 RETURNING `+serviceCols,
+			id, name, slug))
+		if isUniqueViolationOf(err, slugIndex) {
+			return ErrNameTaken
+		}
+		out = svc
+		return err
+	})
+	if err != nil {
+		return Service{}, err
+	}
+	return out, nil
 }
 
 func (s *Store) GetService(ctx context.Context, id string) (Service, error) {
@@ -196,7 +374,7 @@ func (s *Store) ListCanvasServices(ctx context.Context, projectID string) ([]Can
 		`SELECT s."id", s."name", s."serviceType"::text, s."positionX", s."positionY",
 		        (SELECT count(*) FROM "Deployment" d WHERE d."serviceId" = s."id")::int
 		 FROM "Service" s WHERE s."projectId" = $1 AND s."deletedAt" IS NULL
-		 ORDER BY s."createdAt" ASC`, projectID)
+		 ORDER BY s."createdAt" ASC, s."id" ASC`, projectID)
 	return collect(rows, err, func(row pgx.Row) (CanvasService, error) {
 		var c CanvasService
 		err := row.Scan(&c.ID, &c.Name, &c.ServiceType, &c.PositionX, &c.PositionY, &c.DeploymentCount)

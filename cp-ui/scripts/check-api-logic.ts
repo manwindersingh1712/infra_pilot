@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { refreshSession, withStorageLock, type RefreshCallResult, type RefreshDeps } from "../src/lib/refresh.ts";
 import { isValidProjectName, projectNameTooLong } from "../src/lib/projectName.ts";
+import { NAME_RESERVED, NAME_TOO_LONG, NAME_TOO_SHORT, nameProblem, nameTakenMessage, nextSlug, privateDomain, renamedMessage, renameNote, reservedProblem, slugCandidate, slugify, svcFallbackNote } from "../src/lib/serviceName.ts";
 import { repoUrlProblem, REPO_URL_SSH_MESSAGE, REPO_URL_FILE_MESSAGE, REPO_URL_HINT, REPO_URL_HTTP_MESSAGE } from "../src/lib/repoUrl.ts";
 import { newServiceOverlaps } from "../src/lib/canvasLayout.ts";
 import { ApiError, codeOf, humanizeApiError, rateLimitMessage, parseErrorBody, parseErrorCode, parseRetryAfter, SESSION_EXPIRED_MESSAGE } from "../src/lib/errors.ts";
@@ -1373,6 +1374,56 @@ await check("parseConvertAnswer reads the convert response", () => {
   assert.deepEqual(a, { applied: true, serviceType: "app", changes: [{ code: "target_port", port: 3000, text: "t" }] });
   assert.deepEqual(parseConvertAnswer({ service: { serviceType: "docker" }, applied: false })?.changes, []);
   for (const bad of [null, [], {}, { applied: "yes", service: { serviceType: "app" } }, { applied: true, service: {} }]) assert.equal(parseConvertAnswer(bad), null);
+});
+
+await check("slugify mirrors store.Slugify (Plan 4 P2-1)", () => {
+  const cases: [string, string][] = [
+    ["Web", "web"], ["web!!", "web"], ["web-2", "web-2"], ["  My API  v2 ", "my-api-v2"], ["Café Ünïcode", "caf-n-code"],
+    ["日本語", "svc"], ["---", "svc"], ["", "svc"], ["KELVIN \u212a", "kelvin"], ["a__b", "a-b"],
+    ["a".repeat(39) + "-" + "b".repeat(20), "a".repeat(39)], ["x".repeat(45), "x".repeat(40)], ["😀 emoji", "emoji"],
+    ["Shared", "shared"],
+  ];
+  for (const [input, want] of cases) assert.equal(slugify(input), want, input);
+  assert.equal(privateDomain("web"), "web.internal");
+  // slugCandidate mirrors store.SlugCandidate (TestSlugCandidate's rows).
+  assert.equal(slugCandidate("web", 1), "web");
+  assert.equal(slugCandidate("web", 2), "web-2");
+  assert.equal(slugCandidate("x".repeat(45), 2), "x".repeat(38) + "-2");
+  assert.equal(slugCandidate("x".repeat(45), 10), "x".repeat(37) + "-10");
+  assert.equal(slugCandidate("a".repeat(37) + "-bb", 2), "a".repeat(37) + "-2");
+});
+
+await check("service rename: name rule, 409 text and the private-domain note", () => {
+  assert.equal(nameProblem("ok"), null);
+  assert.equal(nameProblem(" a "), NAME_TOO_SHORT);
+  assert.equal(nameProblem("a".repeat(101)), NAME_TOO_LONG);
+  assert.equal(nameProblem("😀".repeat(100)), null);
+  const taken = humanizeApiError(new ApiError(409, "name_taken"));
+  assert.match(taken, /same private domain/);
+  assert.equal(humanizeApiError(new ApiError(400, "name_reserved")), NAME_RESERVED);
+  assert.equal(nameTakenMessage(" API! "), "Another service in this project already uses the private domain `api.internal`. Choose a name with different letters or numbers.");
+  assert.match(renameNote("web", "API", "web"), /from `web\.internal` to `api\.internal`.*next deploy/);
+  assert.match(renameNote("web", "Web!", "web"), /stays `web\.internal`/);
+  assert.equal(renameNote("web", "web", "web"), "The private domain is `web.internal`. It follows the name: a rename changes it on the next deploy.");
+  assert.match(renameNote("web", "x", "web"), /follows the name/);
+  assert.match(renameNote(undefined, "api"), /^The private domain follows the name/);
+  assert.match(renameNote("web", "日本語", "web"), /to `svc\.internal`.*no letters a-z or digits/);
+  // Ruling 3: a backfilled web-2 keeps its slug on a cosmetic rename.
+  assert.equal(nextSlug("web-2", "Web"), "web-2");
+  assert.equal(nextSlug("web-2", "Web API"), "web-api");
+  assert.equal(nextSlug("web-api", "web"), "web");
+  assert.equal(nextSlug("x".repeat(38) + "-2", "X".repeat(45)), "x".repeat(38) + "-2");
+  assert.match(renameNote("web-2", "Web", "web"), /stays `web-2\.internal`/);
+  // Ruling 2: "shared" is reserved unless the rename keeps a shared-N slug.
+  assert.equal(reservedProblem("Shared"), NAME_RESERVED);
+  assert.equal(reservedProblem("Shared", "web"), NAME_RESERVED);
+  assert.equal(reservedProblem("Shared", "shared-2"), null);
+  assert.equal(reservedProblem("shared db"), null);
+  assert.equal(svcFallbackNote("日本語"), "This name has no letters a-z or digits, so the private domain will be `svc.internal`.");
+  assert.equal(svcFallbackNote("web"), null);
+  assert.equal(renamedMessage(undefined, "api"), "Renamed. The private domain is `api.internal` from the next deploy.");
+  assert.equal(renamedMessage("web", "web"), "Renamed. The private domain stays `web.internal`.");
+  assert.equal(renamedMessage("web", "api"), "Renamed. The private domain becomes `api.internal` on the next deploy; until then the running service keeps `web.internal`.");
 });
 
 console.log(`ok: ${passed} checks passed`);

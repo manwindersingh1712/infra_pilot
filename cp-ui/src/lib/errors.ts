@@ -107,6 +107,10 @@ const CODE_MESSAGES: Record<string, string> = {
   detect_stale: "This detection is more than an hour old. Run it again, then convert.",
   detect_not_done: "This detection has not finished or did not succeed. Run it again, then convert.",
   convert_not_applicable: "This service already uses auto-detect, so there is nothing to convert. Reload the page to see its current settings.",
+  // Renaming or creating a service (Plan 4 P2-1).
+  name_taken:
+    "Another service in this project already has this name, or a name that gives the same private domain. Choose another name.",
+  name_reserved: 'The name "shared" is reserved for the project\'s shared variables. Choose another name.',
   // Detect and build failure codes (also the [code] tags of [error] log lines).
   detect_failed: "Infra Pilot could not work out how to build this app.",
   invalid_root_directory: "The Root Directory is not valid.",

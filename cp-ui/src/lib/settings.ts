@@ -23,6 +23,9 @@ export interface ServiceJSON {
   id: string;
   projectId: string;
   name: string;
+  // Unique among the project's live services (Plan 4 P2-1); names the
+  // private domain <slug>.internal.
+  slug?: string;
   serviceType: string;
   repoUrl: string | null;
   branch: string;

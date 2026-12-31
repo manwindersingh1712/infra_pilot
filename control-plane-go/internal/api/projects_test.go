@@ -205,10 +205,13 @@ func TestProjectAndServiceNamesAreTrimmed(t *testing.T) {
 	} {
 		rec := hs.do("POST", "/projects", tok, map[string]any{"name": c.in})
 		expectStatus(t, rec, 200)
-		if got := decode[map[string]any](t, rec)["name"]; got != c.want {
+		proj := decode[map[string]any](t, rec)
+		if got := proj["name"]; got != c.want {
 			t.Errorf("project %s: stored %q, want %q", name, got, c.want)
 		}
-		rec = hs.do("POST", "/services", tok, map[string]any{"projectId": f.ProjectID, "name": c.in, "serviceType": "redis"})
+		// Each service in its own project: several cases trim to the same
+		// name, and a project's live services need distinct slugs (P2-1).
+		rec = hs.do("POST", "/services", tok, map[string]any{"projectId": proj["id"], "name": c.in, "serviceType": "redis"})
 		expectStatus(t, rec, 200)
 		if got := decode[map[string]any](t, rec)["name"]; got != c.want {
 			t.Errorf("service %s: stored %q, want %q", name, got, c.want)

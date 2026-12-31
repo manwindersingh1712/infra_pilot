@@ -74,6 +74,8 @@ interface ServiceDetailsPanelProps {
   // The service was converted to auto-detect (Plan 4 Task 13): its type is
   // now app; the page updates its copy.
   onConverted?: (id: string) => void;
+  // The service was renamed in Settings (Plan 4 P2-1).
+  onRenamed?: (id: string, name: string) => void;
 }
 
 function VariablesHelp({ serviceType }: { serviceType: string }) {
@@ -569,7 +571,7 @@ function ConnectionSection({
   );
 }
 
-export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDeleteFailed, connectedNames = [], projectId, initialTab, presetDetect, onDeploymentsChanged, onConverted }: ServiceDetailsPanelProps) {
+export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDeleteFailed, connectedNames = [], projectId, initialTab, presetDetect, onDeploymentsChanged, onConverted, onRenamed }: ServiceDetailsPanelProps) {
   // The service converted in this panel: its banner stays to offer Deploy.
   const [convertedId, setConvertedId] = useState<string | null>(null);
   // PROD-G3: no Deploy for a nodejs/nextjs/react service until it is
@@ -1144,6 +1146,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
               latestBuildInfo={deploymentsOf(service.id, deployments).find((d) => d.buildInfo)?.buildInfo}
               publicUrl={liveDeployment?.runtimeUrl ?? null}
               initialPreview={presetDetect ?? null}
+              onRenamed={onRenamed}
             />
           ) : activeTab === "connection" ? (
             <ConnectionSection

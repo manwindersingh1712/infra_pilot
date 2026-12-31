@@ -16,7 +16,14 @@ var (
 	ErrConflict = errors.New("conflict")
 	// ErrNoSuchUser: a write referenced a user id that does not exist.
 	ErrNoSuchUser = errors.New("no such user")
+	// ErrNameTaken: another live service of the project has the same slug.
+	ErrNameTaken = errors.New("name taken")
+	// ErrNameReserved: the name's slug is reserved (SlugReserved).
+	ErrNameReserved = errors.New("name reserved")
 )
+
+// MaskedValue replaces a secret value in every listing for the owner.
+const MaskedValue = "********"
 
 // DBTX is satisfied by both *pgxpool.Pool and pgx.Tx.
 type DBTX interface {
@@ -45,6 +52,13 @@ func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 func isUniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
+// isUniqueViolationOf reports a unique violation of the named index or
+// constraint.
+func isUniqueViolationOf(err error, name string) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == name
 }
 
 func isForeignKeyViolation(err error) bool {

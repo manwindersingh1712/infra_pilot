@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -155,7 +156,7 @@ func TestEnumValuesAfterMigrate(t *testing.T) {
 	f := testutil.Seed(t, st, store.TypeRedis)
 	for _, typ := range []string{store.TypeApp, store.TypeImage, store.TypePostgres, store.TypeMySQL} {
 		if _, err := pool.Exec(ctx,
-			`INSERT INTO "Service" ("id", "projectId", "name", "serviceType") VALUES ($1, $2, $3, $4::text::"ServiceType")`,
+			`INSERT INTO "Service" ("id", "projectId", "name", "serviceType", "slug") VALUES ($1, $2, $3, $4::text::"ServiceType", $1)`,
 			"enum-"+typ+"-"+f.ProjectID, f.ProjectID, typ, typ); err != nil {
 			t.Fatalf("insert %s: %v", typ, err)
 		}
@@ -226,5 +227,230 @@ func TestUpdateServiceSource(t *testing.T) {
 	}
 	if err := st.UpdateServiceSource(ctx, "cmissingsvc000000000", nil, "main"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("missing: %v", err)
+	}
+}
+
+// P2-1: Slugify must give exactly what migration 00006's backfill gives
+// (TestMigration00006RailwayData pins the same inputs).
+func TestSlugify(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"Web", "web"},
+		{"web!!", "web"},
+		{"web-2", "web-2"},
+		{"  My API  v2 ", "my-api-v2"},
+		{"Café Ünïcode", "caf-n-code"},
+		{"日本語", "svc"},
+		{"---", "svc"},
+		{"", "svc"},
+		{"KELVIN \u212a", "kelvin"}, // the Kelvin sign is not ASCII: no lowercasing to k
+		{strings.Repeat("a", 39) + "-" + strings.Repeat("b", 20), strings.Repeat("a", 39)},
+		{strings.Repeat("x", 45), strings.Repeat("x", 40)},
+		{"a__b", "a-b"},
+		{"Shared", "shared"}, // the base slug; reservation is CreateService's and RenameService's job
+	} {
+		if got := store.Slugify(c.in); got != c.want {
+			t.Errorf("Slugify(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// P2-1: CreateService stores Slugify(name); a clash with a live service of
+// the project is ErrNameTaken, a soft-deleted one or another project's is not.
+// RenameService recomputes the slug in the same statement.
+func TestServiceSlugCreateAndRename(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypeApp) // "svc"
+	svc, err := st.GetService(ctx, f.ServiceID)
+	if err != nil || svc.Slug != "svc" {
+		t.Fatalf("seeded slug: %+v %v", svc, err)
+	}
+	web, err := st.CreateService(ctx, store.NewService{ProjectID: f.ProjectID, Name: "My Web", ServiceType: store.TypeRedis, Branch: "main"})
+	if err != nil || web.Slug != "my-web" {
+		t.Fatalf("create: %+v %v", web, err)
+	}
+	if _, err := st.CreateService(ctx, store.NewService{ProjectID: f.ProjectID, Name: "my web", ServiceType: store.TypeRedis, Branch: "main"}); !errors.Is(err, store.ErrNameTaken) {
+		t.Fatalf("clash on create: %v", err)
+	}
+	other := testutil.Seed(t, st, store.TypeApp)
+	if _, err := st.CreateService(ctx, store.NewService{ProjectID: other.ProjectID, Name: "my-web", ServiceType: store.TypeRedis, Branch: "main"}); err != nil {
+		t.Fatalf("same slug in another project: %v", err)
+	}
+
+	// Rename: new name and slug; clash; renaming to its own slug is fine.
+	got, err := st.RenameService(ctx, f.ServiceID, "API Server")
+	if err != nil || got.Name != "API Server" || got.Slug != "api-server" {
+		t.Fatalf("rename: %+v %v", got, err)
+	}
+	if _, err := st.RenameService(ctx, f.ServiceID, "MY-WEB"); !errors.Is(err, store.ErrNameTaken) {
+		t.Fatalf("rename clash: %v", err)
+	}
+	if got, err := st.RenameService(ctx, f.ServiceID, "api server"); err != nil || got.Slug != "api-server" || got.Name != "api server" {
+		t.Fatalf("rename to own slug: %+v %v", got, err)
+	}
+	if again, _ := st.GetService(ctx, f.ServiceID); again.Slug != "api-server" {
+		t.Fatalf("stored slug %q", again.Slug)
+	}
+
+	// A soft-deleted service never blocks its slug.
+	if err := st.SoftDeleteService(ctx, web.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RenameService(ctx, f.ServiceID, "my web"); err != nil {
+		t.Fatalf("rename onto a deleted service's slug: %v", err)
+	}
+	if _, err := st.CreateService(ctx, store.NewService{ProjectID: f.ProjectID, Name: "My Web", ServiceType: store.TypeRedis, Branch: "main"}); !errors.Is(err, store.ErrNameTaken) {
+		t.Fatalf("the renamed service holds my-web now: %v", err)
+	}
+	if _, err := st.RenameService(ctx, web.ID, "x"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("rename a deleted service: %v", err)
+	}
+	if _, err := st.RenameService(ctx, "cmissingsvc000000000", "x"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("rename a missing service: %v", err)
+	}
+}
+
+func TestSlugCandidate(t *testing.T) {
+	x := strings.Repeat("x", 45)
+	for _, c := range []struct {
+		base string
+		n    int
+		want string
+	}{
+		{"web", 1, "web"},
+		{"web", 2, "web-2"},
+		{"web", 10, "web-10"},
+		{x, 2, strings.Repeat("x", 38) + "-2"},
+		{x, 10, strings.Repeat("x", 37) + "-10"},
+		{strings.Repeat("a", 37) + "-bb", 2, strings.Repeat("a", 37) + "-2"}, // dash trimmed from the cut
+	} {
+		if got := store.SlugCandidate(c.base, c.n); got != c.want {
+			t.Errorf("SlugCandidate(%q, %d) = %q, want %q", c.base, c.n, got, c.want)
+		}
+	}
+}
+
+// CTO P2-1 ruling 1: a defaulted name (AutoName) takes the first free
+// candidate, name and slug both "redis-2" for n >= 2; a typed duplicate is
+// ErrNameTaken; reserved slugs are skipped (ruling 2).
+func TestCreateServiceAutoName(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	mk := func(name string, auto bool) (store.Service, error) {
+		return st.CreateService(ctx, store.NewService{ProjectID: f.ProjectID, Name: name, ServiceType: store.TypeRedis, Branch: "main", AutoName: auto})
+	}
+	for i, want := range []string{"redis", "redis-2", "redis-3"} {
+		got, err := mk("redis", true)
+		if err != nil || got.Name != want || got.Slug != want {
+			t.Fatalf("auto create %d: %+v %v", i, got, err)
+		}
+	}
+	if _, err := mk("redis", false); !errors.Is(err, store.ErrNameTaken) {
+		t.Fatalf("typed clash: %v", err)
+	}
+	long := strings.Repeat("l", 45)
+	if got, err := mk(long, true); err != nil || got.Name != long || got.Slug != strings.Repeat("l", 40) {
+		t.Fatalf("long auto 1: %+v %v", got, err)
+	}
+	if got, err := mk(long, true); err != nil || got.Slug != strings.Repeat("l", 38)+"-2" || got.Name != got.Slug {
+		t.Fatalf("long auto 2: %+v %v", got, err)
+	}
+	// Reserved: typed is refused, defaulted skips n = 1.
+	if _, err := mk("Shared", false); !errors.Is(err, store.ErrNameReserved) {
+		t.Fatalf("typed reserved: %v", err)
+	}
+	if got, err := mk("shared", true); err != nil || got.Slug != "shared-2" || got.Name != "shared-2" {
+		t.Fatalf("defaulted reserved: %+v %v", got, err)
+	}
+}
+
+// Ruling 1: concurrent defaulted creates end with distinct slugs or, past
+// the retry bound, ErrNameTaken; never another error.
+func TestCreateServiceAutoNameConcurrent(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	const n = 8
+	errs := make(chan error, n)
+	slugs := make(chan string, n)
+	for range n {
+		go func() {
+			svc, err := st.CreateService(ctx, store.NewService{ProjectID: f.ProjectID, Name: "redis", ServiceType: store.TypeRedis, Branch: "main", AutoName: true})
+			if err == nil {
+				slugs <- svc.Slug
+			}
+			errs <- err
+		}()
+	}
+	for range n {
+		if err := <-errs; err != nil && !errors.Is(err, store.ErrNameTaken) {
+			t.Fatalf("concurrent create: %v", err)
+		}
+	}
+	close(slugs)
+	seen := map[string]bool{}
+	for s := range slugs {
+		if seen[s] {
+			t.Fatalf("duplicate slug %q", s)
+		}
+		seen[s] = true
+	}
+	// STAFF-R1-1: a caller that gives up lost each of its 5 attempts to a
+	// different committed insert, so at least 5 succeed (without the retry,
+	// one success could be all).
+	if len(seen) < 5 {
+		t.Fatalf("only %d of %d concurrent defaulted creates succeeded", len(seen), n)
+	}
+}
+
+// CTO P2-1 ruling 3: a rename keeps a stored slug that is a candidate of the
+// new name's base; else a reserved base is ErrNameReserved; else the base
+// (ErrNameTaken on a clash, no suffix).
+func TestRenameServiceKeepsCandidateSlug(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	mk := func(name string) store.Service {
+		s, err := st.CreateService(ctx, store.NewService{ProjectID: f.ProjectID, Name: name, ServiceType: store.TypeRedis, Branch: "main", AutoName: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	mk("web")
+	twin := mk("web") // web-2
+	if twin.Slug != "web-2" {
+		t.Fatalf("twin slug %q", twin.Slug)
+	}
+	got, err := st.RenameService(ctx, twin.ID, "Web")
+	if err != nil || got.Slug != "web-2" || got.Name != "Web" {
+		t.Fatalf("cosmetic rename: %+v %v", got, err)
+	}
+	if _, err := st.RenameService(ctx, twin.ID, "Shared"); !errors.Is(err, store.ErrNameReserved) {
+		t.Fatalf("rename to reserved: %v", err)
+	}
+	if got, err = st.RenameService(ctx, twin.ID, "api"); err != nil || got.Slug != "api" {
+		t.Fatalf("real rename: %+v %v", got, err)
+	}
+	if _, err := st.RenameService(ctx, twin.ID, "web"); !errors.Is(err, store.ErrNameTaken) {
+		t.Fatalf("rename onto the older service: %v", err)
+	}
+	sh := mk("shared") // shared-2
+	if got, err = st.RenameService(ctx, sh.ID, "Shared"); err != nil || got.Slug != "shared-2" {
+		t.Fatalf("shared-2 renamed to Shared keeps its slug: %+v %v", got, err)
+	}
+	long := strings.Repeat("l", 45)
+	mk(long)
+	cut := mk(long) // l*38-2
+	if got, err = st.RenameService(ctx, cut.ID, strings.ToUpper(long)); err != nil || got.Slug != cut.Slug {
+		t.Fatalf("cut candidate kept: %+v %v", got, err)
+	}
+	// Only SlugCandidate(base, n >= 2) counts: a stored web-1 or web-02 (set by
+	// hand here) is not a candidate of "web", so the rename takes the base.
+	for _, odd := range []string{"web-1", "web-02"} {
+		o := mk("odd " + odd)
+		if _, err := pool.Exec(ctx, `UPDATE "Service" SET "slug" = $2 WHERE "id" = $1`, o.ID, odd); err != nil {
+			t.Fatal(err)
+		}
+		if got, err = st.RenameService(ctx, o.ID, "web"); !errors.Is(err, store.ErrNameTaken) {
+			t.Fatalf("%s renamed to web: %+v %v", odd, got, err)
+		}
 	}
 }

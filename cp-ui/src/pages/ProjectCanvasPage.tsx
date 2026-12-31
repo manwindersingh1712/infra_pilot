@@ -725,6 +725,11 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
           setSelectedService((prev) => (prev && prev.id === id ? { ...prev, serviceType: "app" } : prev));
           void loadCanvasData(true);
         }}
+        onRenamed={(id, name) => {
+          // Plan 4 P2-1: show the new name on the node and in the panel.
+          setServices((prev) => prev.map((s) => (s.id === id ? { ...s, name } : s)));
+          setSelectedService((prev) => (prev && prev.id === id ? { ...prev, name } : prev));
+        }}
       />
 
       {(toast || notice) && (

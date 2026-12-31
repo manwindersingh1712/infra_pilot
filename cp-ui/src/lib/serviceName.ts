@@ -1,0 +1,114 @@
+// Pure helpers for renaming a service (Plan 4 P2-1). No DOM, so
+// scripts/check-api-logic.ts runs them under node. They mirror
+// control-plane-go/internal/store (Slugify, SlugCandidate, reservedSlugs and
+// RenameService's rule, CTO P2-1 rulings 1-3); the server is the truth.
+import { isValidProjectName, projectNameTooLong } from "./projectName.ts";
+
+// slugify mirrors store.Slugify: ASCII letters lowercased (no other case
+// mapping), every run of other characters one dash, at most 40 characters,
+// dashes trimmed, "svc" when nothing is left.
+export function slugify(name: string): string {
+  let out = "";
+  let dash = false;
+  for (const ch of name) {
+    if (/^[A-Za-z0-9]$/.test(ch)) {
+      out += ch.toLowerCase();
+      dash = false;
+    } else if (!dash) {
+      out += "-";
+      dash = true;
+    }
+  }
+  out = out.replace(/^-+|-+$/g, "");
+  if (out.length > 40) out = out.slice(0, 40).replace(/-+$/, "");
+  return out === "" ? "svc" : out;
+}
+
+// RESERVED_SLUGS mirrors store.reservedSlugs: "shared" is the namespace of
+// the project's shared variables (${{shared.VAR}}).
+export const RESERVED_SLUGS: ReadonlySet<string> = new Set(["shared"]);
+
+// slugCandidate mirrors store.SlugCandidate: base for n <= 1, else base cut
+// so "<base>-n" stays within 40 characters (dashes trimmed) plus "-n".
+export function slugCandidate(base: string, n: number): string {
+  if (n <= 1) return base;
+  const suf = `-${n}`;
+  return base.slice(0, 40 - suf.length).replace(/-+$/, "") + suf;
+}
+
+function isCandidateOf(slug: string, base: string): boolean {
+  if (slug === base) return true;
+  const m = /-([1-9][0-9]*)$/.exec(slug);
+  if (!m) return false;
+  const n = Number(m[1]);
+  return n >= 2 && slugCandidate(base, n) === slug;
+}
+
+// nextSlug previews the slug a rename gives: the stored slug when it is a
+// candidate of the new name's base slug (a cosmetic rename keeps a
+// backfilled web-2), else the base slug.
+export function nextSlug(currentSlug: string | undefined, draft: string): string {
+  const base = slugify(draft.trim());
+  return currentSlug && isCandidateOf(currentSlug, base) ? currentSlug : base;
+}
+
+export function privateDomain(slug: string): string {
+  return `${slug}.internal`;
+}
+
+// Service names follow the project-name rule: 2 to 100 characters after
+// trimming. One wording for Settings and the New menu (PROD-6).
+export const NAME_TOO_SHORT = "Names need at least 2 characters.";
+export const NAME_TOO_LONG = "Names can be at most 100 characters.";
+export const NAME_RESERVED = 'The name "shared" is reserved for the project\'s shared variables. Choose another name.';
+
+export function nameProblem(raw: string): string | null {
+  if (projectNameTooLong(raw)) return NAME_TOO_LONG;
+  if (!isValidProjectName(raw)) return NAME_TOO_SHORT;
+  return null;
+}
+
+// reservedProblem: a typed name whose slug is reserved (the server answers
+// 400 name_reserved), unless a rename keeps the current slug.
+export function reservedProblem(draft: string, currentSlug?: string): string | null {
+  const base = slugify(draft.trim());
+  if (!RESERVED_SLUGS.has(base)) return null;
+  if (currentSlug && isCandidateOf(currentSlug, base)) return null;
+  return NAME_RESERVED;
+}
+
+// nameTakenMessage is the 409 name_taken text for a typed name (ruling 4).
+export function nameTakenMessage(draft: string): string {
+  return `Another service in this project already uses the private domain \`${privateDomain(slugify(draft.trim()))}\`. Choose a name with different letters or numbers.`;
+}
+
+// svcFallbackNote: the name has no ASCII letter or digit, so its slug falls
+// back to "svc".
+export function svcFallbackNote(draft: string): string | null {
+  const d = draft.trim();
+  return d !== "" && !/[A-Za-z0-9]/.test(d)
+    ? "This name has no letters a-z or digits, so the private domain will be `svc.internal`."
+    : null;
+}
+
+// renameNote is the help under the Name field (rulings 3-4, PROD-4).
+export function renameNote(currentSlug: string | undefined, draft: string, savedName?: string): string {
+  const unchanged = savedName !== undefined && draft.trim() === savedName;
+  if (!currentSlug || unchanged || nameProblem(draft) !== null || reservedProblem(draft, currentSlug) !== null) {
+    return currentSlug
+      ? `The private domain is \`${privateDomain(currentSlug)}\`. It follows the name: a rename changes it on the next deploy.`
+      : "The private domain follows the name: a rename changes it on the next deploy.";
+  }
+  const next = nextSlug(currentSlug, draft);
+  if (next === currentSlug) return `The private domain stays \`${privateDomain(currentSlug)}\`.`;
+  const svc = svcFallbackNote(draft);
+  return `Renaming changes the private domain from \`${privateDomain(currentSlug)}\` to \`${privateDomain(next)}\`. The new domain takes effect on the next deploy.${svc ? ` ${svc}` : ""}`;
+}
+
+// renamedMessage is the success line after a rename (PROD-4).
+export function renamedMessage(oldSlug: string | undefined, newSlug: string): string {
+  // PROD-R1-4: the slug had not loaded yet, so whether it changed is unknown.
+  if (!oldSlug) return `Renamed. The private domain is \`${privateDomain(newSlug)}\` from the next deploy.`;
+  if (oldSlug === newSlug) return `Renamed. The private domain stays \`${privateDomain(newSlug)}\`.`;
+  return `Renamed. The private domain becomes \`${privateDomain(newSlug)}\` on the next deploy; until then the running service keeps \`${privateDomain(oldSlug)}\`.`;
+}

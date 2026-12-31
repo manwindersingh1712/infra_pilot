@@ -92,9 +92,14 @@ type Project struct {
 }
 
 type Service struct {
-	ID          string          `json:"id"`
-	ProjectID   string          `json:"projectId"`
-	Name        string          `json:"name"`
+	ID        string `json:"id"`
+	ProjectID string `json:"projectId"`
+	Name      string `json:"name"`
+	// Slug is Slugify(Name), or SlugCandidate(Slugify(Name), n) for a
+	// backfilled duplicate, a defaulted name with a suffix, or a rename that
+	// kept the slug (CTO P2-1 rulings). Unique among the project's live
+	// services (migration 00006); it names the private domain <slug>.internal.
+	Slug        string          `json:"slug"`
 	ServiceType string          `json:"serviceType"`
 	RepoURL     *string         `json:"repoUrl"`
 	Branch      string          `json:"branch"`
@@ -123,6 +128,16 @@ type ServiceSettings struct {
 	RestartMaxRetries  *int    `json:"restartMaxRetries"`
 	TargetPort         *int    `json:"targetPort"`
 	Image              *string `json:"image"`
+}
+
+// ProjectVariable is a shared variable of a project (P2-1). Value is an
+// enc:v1: ciphertext, or MaskedValue when listed for the owner.
+type ProjectVariable struct {
+	ID        string    `json:"id"`
+	ProjectID string    `json:"projectId"`
+	Key       string    `json:"key"`
+	Value     string    `json:"value"`
+	CreatedAt Timestamp `json:"createdAt"`
 }
 
 type EnvVar struct {

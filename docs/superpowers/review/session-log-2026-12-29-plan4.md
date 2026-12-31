@@ -83,3 +83,8 @@
     - Set Target port 80 on the 5 converted services;
     - deleting the railpack fork.
   - **Exact next step:** after the push (CI green), Plan 4 Part 2 Task P2-1. Its first Verifier walk includes the Part 1 condition: a leftover JS service in a browser shows no Deploy button and shows the builder_removed sentence.
+
+## 2027-01-01 Part 2 started
+- CI fixed and green on `d4d6a8a` (pushed): gitleaks test-vector fingerprints in `.gitleaksignore`, `#nosec G101` on `buildSecretEnvPrefix`.
+- P2-1 committed locally as `ace7c69` (not pushed): Engineer commit + fix round 1 per "2026-12-31 Plan 4 P2-1 rulings (CTO)" (done inline by the orchestrator: the weekly usage limit stopped subagents until 2027-01-03 05:30 IST) + records.
+- Next step: re-review of the fix round (Staff, Product, short Security pass), then the Verifier (browser walk deferred: needs the dev DB at 00006, user approval), then P2-2. Do NOT apply 00006 to the dev DB without approval.

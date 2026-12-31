@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { getService, humanizeApiError, updateSettings } from "../lib/api";
+import { getService, humanizeApiError, renameService, updateSettings } from "../lib/api";
+import { NAME_TOO_SHORT, nameProblem, nameTakenMessage, renamedMessage, renameNote, reservedProblem } from "../lib/serviceName";
+import { ApiError } from "../lib/errors";
 import { isFileOrigin, originBadge, parseDetectResult, type DetectResult } from "../lib/detect";
 import { isLegacyBuildType, isManagedDb } from "../lib/serviceActions";
 import {
@@ -26,6 +28,8 @@ interface ServiceSettingsTabProps {
   // A detect result the user just saw (New flow), used until a save
   // (VER-OBS-2).
   initialPreview?: DetectResult | null;
+  // The service was renamed (Plan 4 P2-1); the page updates its copy.
+  onRenamed?: (id: string, name: string) => void;
 }
 
 const inputStyle: React.CSSProperties = {
@@ -51,7 +55,96 @@ const sectionTitle: React.CSSProperties = {
 
 const help: React.CSSProperties = { marginTop: 5, fontSize: 12, color: "#9ca3af", lineHeight: 1.5 };
 
-export function ServiceSettingsTab({ projectId, service, latestBuildInfo, publicUrl, initialPreview }: ServiceSettingsTabProps) {
+// NameSection renames the service (PATCH /services/:id, Plan 4 P2-1). It has
+// its own Rename button: a name is not a build setting and has its own 409.
+function NameSection({ serviceId, name, slug, onRenamed }: { serviceId: string; name: string; slug?: string; onRenamed?: (id: string, name: string) => void }) {
+  const [draft, setDraft] = useState(name);
+  const [saved, setSaved] = useState({ name, slug });
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ tone: "error" | "ok"; text: string } | null>(null);
+  // PROD-6: the name check shows after blur or a Rename attempt, not on
+  // every keystroke.
+  const [touched, setTouched] = useState(false);
+  // The slug arrives with the service load (after the first render).
+  useEffect(() => {
+    setSaved((cur) => (cur.slug === undefined && slug !== undefined ? { ...cur, slug } : cur));
+  }, [slug]);
+  const problem = draft.trim() === saved.name ? null : nameProblem(draft) ?? reservedProblem(draft, saved.slug);
+  // PROD-R1-3: only the too-short message waits for blur; a reserved or
+  // too-long name says why Rename is disabled at once.
+  const shownProblem = touched || (problem !== null && problem !== NAME_TOO_SHORT) ? problem : null;
+  const changed = draft.trim() !== saved.name;
+
+  async function rename() {
+    setTouched(true);
+    if (!changed || problem || busy) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const updated = await renameService(serviceId, draft);
+      const oldSlug = saved.slug;
+      setSaved({ name: updated.name, slug: updated.slug });
+      setDraft(updated.name);
+      setTouched(false);
+      setMsg({ tone: "ok", text: updated.slug ? renamedMessage(oldSlug, updated.slug) : "Renamed." });
+      onRenamed?.(serviceId, updated.name);
+    } catch (err) {
+      setMsg({ tone: "error", text: err instanceof ApiError && err.code === "name_taken" ? nameTakenMessage(draft) : humanizeApiError(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div style={{ marginBottom: 8 }} data-testid="settings-name">
+      <h3 style={{ ...sectionTitle, marginTop: 0 }}>Service</h3>
+      <label htmlFor="setting-name" style={{ display: "block", fontSize: 12, fontWeight: 500, color: "#e5e7eb", marginBottom: 6 }}>Name</label>
+      <div style={{ display: "flex", gap: 8 }}>
+        <input
+          id="setting-name"
+          data-testid="setting-name"
+          type="text"
+          value={draft}
+          disabled={busy}
+          aria-invalid={shownProblem !== null || msg?.tone === "error"}
+          aria-describedby="setting-name-help"
+          onChange={(e) => {
+            setDraft(e.target.value);
+            setMsg(null);
+          }}
+          onBlur={() => setTouched(true)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") void rename();
+          }}
+          style={{ ...inputStyle, flex: 1, borderColor: shownProblem || msg?.tone === "error" ? "rgba(239,68,68,0.6)" : "rgba(255,255,255,0.1)" }}
+        />
+        <button
+          type="button"
+          data-testid="setting-name-save"
+          disabled={!changed || problem !== null || busy}
+          onClick={() => void rename()}
+          style={{ padding: "9px 16px", borderRadius: 6, border: "1px solid rgba(255,255,255,0.1)", background: "rgba(255,255,255,0.05)", color: "#e5e7eb", fontSize: 13, cursor: changed && !problem && !busy ? "pointer" : "not-allowed", opacity: changed && !problem && !busy ? 1 : 0.5 }}
+        >
+          {busy ? "Renaming…" : "Rename"}
+        </button>
+      </div>
+      {(shownProblem || msg) && (
+        <div
+          role={shownProblem || msg?.tone === "error" ? "alert" : "status"}
+          data-testid="setting-name-message"
+          style={{ marginTop: 5, fontSize: 12, color: shownProblem || msg?.tone === "error" ? "#f87171" : "#4ade80" }}
+        >
+          {shownProblem ? shownProblem : msg ? <HelpText text={msg.text} /> : null}
+        </div>
+      )}
+      <div id="setting-name-help" style={help}>
+        <HelpText text={renameNote(saved.slug, draft, saved.name)} />
+      </div>
+    </div>
+  );
+}
+
+export function ServiceSettingsTab({ projectId, service, latestBuildInfo, publicUrl, initialPreview, onRenamed }: ServiceSettingsTabProps) {
   const [loaded, setLoaded] = useState<ServiceJSON | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [form, setForm] = useState<SettingsForm | null>(null);
@@ -82,7 +175,8 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
   }, [fieldError]);
 
   useEffect(() => {
-    if (managed) return;
+    // A managed database loads the service only for its slug (the Name
+    // section); its tab never waits for the load.
     let cancelled = false;
     getService(projectId, service.id)
       .then((s) => {
@@ -101,7 +195,9 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
       cancelled = true;
     };
   // serviceType: a conversion (Plan 4 Task 13) changed the stored settings.
-  }, [projectId, service.id, service.serviceType, managed]);
+  }, [projectId, service.id, service.serviceType]);
+
+  const nameSection = <NameSection key={service.id} serviceId={service.id} name={service.name} slug={loaded?.slug} onRenamed={onRenamed} />;
 
   // Origins and notes: a fresh preview wins over the last build.
   const lastBuild = useMemo(() => parseDetectResult(latestBuildInfo), [latestBuildInfo]);
@@ -113,6 +209,7 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
   if (managed) {
     return (
       <div style={{ padding: 20, fontSize: 13, color: "#e5e7eb" }} data-testid="settings-managed">
+        {nameSection}
         <h3 style={sectionTitle}>Deploy</h3>
         <div style={{ display: "flex", gap: 12 }}>
           <span style={{ color: "#9ca3af", minWidth: 120 }}>Restart policy</span>
@@ -222,7 +319,8 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
 
   return (
     <div style={{ padding: 20 }} data-testid="settings-tab">
-      <h3 style={{ ...sectionTitle, marginTop: 0 }}>Detection</h3>
+      {nameSection}
+      <h3 style={sectionTitle}>Detection</h3>
       <DetectCard
         key={`${service.id}-${previewKey}`}
         serviceId={service.id}

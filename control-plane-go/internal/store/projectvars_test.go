@@ -1,0 +1,95 @@
+package store_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"infrapilot/internal/secrets"
+	"infrapilot/internal/store"
+	"infrapilot/internal/testutil"
+)
+
+// P2-1: project (shared) variables are stored as given (the caller encrypts
+// with secrets.Box), unique per key (a second Set replaces the value),
+// listed masked for the owner only, and deleted by key.
+func TestProjectVarsEncryptedRoundTrip(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	box, err := secrets.New(bytes.Repeat([]byte{7}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sentinel = "sk_live_SENTINEL_123456"
+	enc, err := box.Encrypt(sentinel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := st.SetProjectVar(ctx, f.ProjectID, "API_KEY", enc)
+	if err != nil || v.Key != "API_KEY" || v.ProjectID != f.ProjectID || v.Value != enc {
+		t.Fatalf("SetProjectVar: %+v %v", v, err)
+	}
+	m, err := st.ProjectVarMap(ctx, f.ProjectID)
+	if err != nil || len(m) != 1 || !strings.HasPrefix(m["API_KEY"], "enc:v1:") {
+		t.Fatalf("ProjectVarMap: %v %v", m, err)
+	}
+	if plain, err := box.Decrypt(m["API_KEY"]); err != nil || plain != sentinel {
+		t.Fatalf("decrypt: %q %v", plain, err)
+	}
+
+	// A second Set replaces the value (one row per key).
+	enc2, _ := box.Encrypt("second")
+	if _, err := st.SetProjectVar(ctx, f.ProjectID, "API_KEY", enc2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SetProjectVar(ctx, f.ProjectID, "A_FIRST", enc); err != nil {
+		t.Fatal(err)
+	}
+	m, _ = st.ProjectVarMap(ctx, f.ProjectID)
+	if plain, _ := box.Decrypt(m["API_KEY"]); plain != "second" || len(m) != 2 {
+		t.Fatalf("after replace: %v (%q)", m, plain)
+	}
+
+	list, err := st.ListProjectVarsForOwner(ctx, f.ProjectID, f.UserID)
+	if err != nil || len(list) != 2 || list[0].Key != "A_FIRST" || list[1].Key != "API_KEY" {
+		t.Fatalf("ListProjectVarsForOwner: %+v %v", list, err)
+	}
+	for _, v := range list {
+		if v.Value != store.MaskedValue {
+			t.Fatalf("listed value not masked: %+v", v)
+		}
+	}
+	// Another user's project, and a missing one, answer ErrNotFound.
+	other := testutil.Seed(t, st, store.TypeApp)
+	if _, err := st.ListProjectVarsForOwner(ctx, f.ProjectID, other.UserID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("intruder: %v", err)
+	}
+	if _, err := st.ListProjectVarsForOwner(ctx, "cmissingproject00000", f.UserID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("missing project: %v", err)
+	}
+	// An owned project without variables lists [].
+	if l, err := st.ListProjectVarsForOwner(ctx, other.ProjectID, other.UserID); err != nil || l == nil || len(l) != 0 {
+		t.Fatalf("empty list: %#v %v", l, err)
+	}
+	// Variables are per project.
+	if m, _ := st.ProjectVarMap(ctx, other.ProjectID); len(m) != 0 {
+		t.Fatalf("other project sees %v", m)
+	}
+
+	if err := st.DeleteProjectVar(ctx, f.ProjectID, "API_KEY"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteProjectVar(ctx, f.ProjectID, "API_KEY"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("second delete: %v", err)
+	}
+	m, _ = st.ProjectVarMap(ctx, f.ProjectID)
+	if _, has := m["API_KEY"]; has || len(m) != 1 {
+		t.Fatalf("after delete: %v", m)
+	}
+	// An unknown project is refused on Set.
+	if _, err := st.SetProjectVar(ctx, "cmissingproject00000", "K", enc); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("set on a missing project: %v", err)
+	}
+}

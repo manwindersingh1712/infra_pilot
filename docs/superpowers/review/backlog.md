@@ -534,3 +534,5 @@ Fixed in the gate fix round: STAFF-1 (smoke-prod.sh: Plan 4 service body and the
 - **smoke-prod on amd64:** run `scripts/smoke-prod.sh` on amd64. The baked-mise path is proven on aarch64 only. Owner: Verifier.
 - **Railpack images run as root:** the gate review did not cover this. Choose `userns-remap` on the VM or a non-root user. Owner: Security.
 - **Temporal `auto-setup` 1.29:** check its end-of-support date at the VM gate; if it is close, moving the server joins this list. Owner: CTO.
+
+- **SEC-4 (Plan 4 P2-1 review, low):** project and service names accept Unicode format characters (right-to-left override, zero-width space); display-only spoofing. `validProjectName` also refuses `unicode.Cf` characters (U+200B, U+202E), for project and service names alike (CTO P2-1 ruling 5). Owner: Engineer, next maintenance batch.

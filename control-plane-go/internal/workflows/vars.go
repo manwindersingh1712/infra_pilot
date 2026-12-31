@@ -2,6 +2,7 @@ package workflows
 
 import (
 	"context"
+	"log/slog"
 	"net/url"
 	"regexp"
 	"strings"
@@ -111,16 +112,27 @@ func publicDomainOf(runtimeURL string) string {
 	return u.Hostname()
 }
 
+// withIdentity fills a job's name and slug from the store when the job has
+// none (a history recorded before P2-2); a failed read leaves them empty.
+func (a *Activities) withIdentity(ctx context.Context, job store.Job) store.Job {
+	if job.ServiceName == "" || job.Slug == "" {
+		fresh, err := a.Store.GetJob(ctx, job.DeploymentID)
+		if err != nil {
+			slog.Warn("could not read the service's name: no private domain or name variables for this deployment",
+				"deploymentId", job.DeploymentID, "err", err)
+			return job
+		}
+		job.ServiceName, job.Slug = fresh.ServiceName, fresh.Slug
+	}
+	return job
+}
+
 // systemVars computes the job's system variables inside an activity. A job
 // from a history recorded before P2-2 has no name or slug: they are read
 // again from the store (a failed read leaves them out). Managed databases
 // have no route, so no public domain.
 func (a *Activities) systemVars(ctx context.Context, job store.Job) map[string]string {
-	if job.ServiceName == "" || job.Slug == "" {
-		if fresh, err := a.Store.GetJob(ctx, job.DeploymentID); err == nil {
-			job.ServiceName, job.Slug = fresh.ServiceName, fresh.Slug
-		}
-	}
+	job = a.withIdentity(ctx, job)
 	public := ""
 	if !store.IsManaged(job.ServiceType) && a.Router != nil {
 		public = publicDomainOf(a.Router.RuntimeURL(job.ServiceID))

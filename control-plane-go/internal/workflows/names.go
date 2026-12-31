@@ -13,7 +13,7 @@ func NetworkName(projectID string) string         { return "cp-proj-" + projectI
 func VolumeName(serviceID string) string          { return "cp-vol-" + serviceID }
 
 // PrivateDomain is a service's name on its project network (P2-1 ruling:
-// "<slug>.internal"; P2-3 adds it as a network alias), or "" without a slug.
+// "<slug>.internal"; P2-3: a network alias of every deployment), or "" without a slug.
 func PrivateDomain(slug string) string {
 	if slug == "" {
 		return ""

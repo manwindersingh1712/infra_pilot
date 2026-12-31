@@ -1404,9 +1404,9 @@ await check("service rename: name rule, 409 text and the private-domain note", (
   assert.equal(nameTakenMessage(" API! "), "Another service in this project already uses the private domain `api.internal`. Choose a name with different letters or numbers.");
   assert.match(renameNote("web", "API", "web"), /from `web\.internal` to `api\.internal`.*next deploy/);
   assert.match(renameNote("web", "Web!", "web"), /stays `web\.internal`/);
-  assert.equal(renameNote("web", "web", "web"), "The private domain is `web.internal`. It follows the name: a rename changes it on the next deploy.");
+  assert.equal(renameNote("web", "web", "web"), "Other services in this project reach this one at `web.internal`. The private domain follows the name: a rename changes it on the next deploy.");
   assert.match(renameNote("web", "x", "web"), /follows the name/);
-  assert.match(renameNote(undefined, "api"), /^The private domain follows the name/);
+  assert.match(renameNote(undefined, "api"), /^Other services in this project reach this one at its private domain, which follows the name/);
   assert.match(renameNote("web", "日本語", "web"), /to `svc\.internal`.*no letters a-z or digits/);
   // Ruling 3: a backfilled web-2 keeps its slug on a cosmetic rename.
   assert.equal(nextSlug("web-2", "Web"), "web-2");

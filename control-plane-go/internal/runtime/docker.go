@@ -191,7 +191,7 @@ func (s RunSpec) check() error {
 		return err
 	}
 	for _, a := range s.Aliases {
-		if err := checkName("alias", a); err != nil {
+		if err := checkAlias(a); err != nil {
 			return err
 		}
 	}

@@ -366,7 +366,7 @@ func buildStep(ctx workflow.Context, job store.Job) (store.Job, error) {
 	var a *Activities
 	short := workflow.WithActivityOptions(ctx, shortOptions())
 	buildCtx := workflow.WithActivityOptions(ctx, buildOptions())
-	in := BuildInput{DeploymentID: job.DeploymentID}
+	in := BuildInput{DeploymentID: job.DeploymentID, ServiceName: job.ServiceName, Slug: job.Slug}
 
 	if workflow.GetVersion(ctx, "build-info", workflow.DefaultVersion, buildInfoVersion) == workflow.DefaultVersion {
 		// A history from before Task 5. Its BuildImage result is the image

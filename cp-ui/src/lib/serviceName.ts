@@ -96,8 +96,8 @@ export function renameNote(currentSlug: string | undefined, draft: string, saved
   const unchanged = savedName !== undefined && draft.trim() === savedName;
   if (!currentSlug || unchanged || nameProblem(draft) !== null || reservedProblem(draft, currentSlug) !== null) {
     return currentSlug
-      ? `The private domain is \`${privateDomain(currentSlug)}\`. It follows the name: a rename changes it on the next deploy.`
-      : "The private domain follows the name: a rename changes it on the next deploy.";
+      ? `Other services in this project reach this one at \`${privateDomain(currentSlug)}\`. The private domain follows the name: a rename changes it on the next deploy.`
+      : "Other services in this project reach this one at its private domain, which follows the name: a rename changes it on the next deploy.";
   }
   const next = nextSlug(currentSlug, draft);
   if (next === currentSlug) return `The private domain stays \`${privateDomain(currentSlug)}\`.`;

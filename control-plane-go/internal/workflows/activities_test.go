@@ -75,6 +75,12 @@ type fakeDocker struct {
 	onceOut      string
 	onceCode     int
 	onceErr      error
+	releaseErr   error // ReleaseAlias result (Plan 4 P2-3)
+}
+
+func (f *fakeDocker) ReleaseAlias(_ context.Context, network, alias, keepServiceID string) ([]string, error) {
+	f.rec("release " + network + " " + alias + " keep " + keepServiceID)
+	return nil, f.releaseErr
 }
 
 func (f *fakeDocker) HTTPProbe(ctx context.Context, network, host string, port int, path string) error {

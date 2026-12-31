@@ -1226,3 +1226,26 @@ func TestDeployPortDiscoveryOldBranch(t *testing.T) {
 		t.Fatalf("route %d stored %d, want RunResult.ContainerPort 3000", route.Port, deployed.ContainerPort)
 	}
 }
+
+// P2-3 STAFF-3: the workflow hands BuildImage the name and slug LoadJob
+// returned at the deploy's start, so a rename during the build cannot reach
+// the build's system variables.
+func TestDeployPassesStartIdentityToBuild(t *testing.T) {
+	env, tr := newWorkflowEnv(), &trace{}
+	job := appJob()
+	job.ServiceType, job.ServiceName, job.Slug = store.TypeApp, "API Server", "api-server"
+	var got BuildInput
+	var a *Activities
+	env.OnActivity(a.BuildImage, mock.Anything, mock.Anything).Return(func(_ context.Context, in BuildInput) (BuildOutput, error) {
+		got = in
+		return BuildOutput{Image: "reg/s1:main", Providers: []string{}}, nil
+	})
+	mockAll(env, tr, job)
+	env.ExecuteWorkflow(DeployWorkflow, "d1")
+	if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+		t.Fatalf("err = %v", env.GetWorkflowError())
+	}
+	if want := (BuildInput{DeploymentID: "d1", ServiceName: "API Server", Slug: "api-server"}); got != want {
+		t.Fatalf("BuildImage input %+v, want %+v", got, want)
+	}
+}

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getService, humanizeApiError, renameService, updateSettings } from "../lib/api";
-import { NAME_TOO_SHORT, nameProblem, nameTakenMessage, renamedMessage, renameNote, reservedProblem } from "../lib/serviceName";
+import { NAME_TOO_SHORT, nameProblem, nameTakenMessage, privateDomain, renamedMessage, renameNote, reservedProblem } from "../lib/serviceName";
 import { ApiError } from "../lib/errors";
 import { isFileOrigin, originBadge, parseDetectResult, type DetectResult } from "../lib/detect";
 import { isLegacyBuildType, isManagedDb } from "../lib/serviceActions";
@@ -57,7 +57,7 @@ const help: React.CSSProperties = { marginTop: 5, fontSize: 12, color: "#9ca3af"
 
 // NameSection renames the service (PATCH /services/:id, Plan 4 P2-1). It has
 // its own Rename button: a name is not a build setting and has its own 409.
-function NameSection({ serviceId, name, slug, onRenamed }: { serviceId: string; name: string; slug?: string; onRenamed?: (id: string, name: string) => void }) {
+function NameSection({ serviceId, name, slug, onRenamed, onSlugChanged }: { serviceId: string; name: string; slug?: string; onRenamed?: (id: string, name: string) => void; onSlugChanged?: (slug: string) => void }) {
   const [draft, setDraft] = useState(name);
   const [saved, setSaved] = useState({ name, slug });
   const [busy, setBusy] = useState(false);
@@ -88,6 +88,7 @@ function NameSection({ serviceId, name, slug, onRenamed }: { serviceId: string; 
       setTouched(false);
       setMsg({ tone: "ok", text: updated.slug ? renamedMessage(oldSlug, updated.slug) : "Renamed." });
       onRenamed?.(serviceId, updated.name);
+      if (updated.slug) onSlugChanged?.(updated.slug);
     } catch (err) {
       setMsg({ tone: "error", text: err instanceof ApiError && err.code === "name_taken" ? nameTakenMessage(draft) : humanizeApiError(err) });
     } finally {
@@ -197,7 +198,8 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
   // serviceType: a conversion (Plan 4 Task 13) changed the stored settings.
   }, [projectId, service.id, service.serviceType]);
 
-  const nameSection = <NameSection key={service.id} serviceId={service.id} name={service.name} slug={loaded?.slug} onRenamed={onRenamed} />;
+  const nameSection = <NameSection key={service.id} serviceId={service.id} name={service.name} slug={loaded?.slug} onRenamed={onRenamed}
+    onSlugChanged={(slug) => setLoaded((cur) => (cur ? { ...cur, slug } : cur))} />;
 
   // Origins and notes: a fresh preview wins over the last build.
   const lastBuild = useMemo(() => parseDetectResult(latestBuildInfo), [latestBuildInfo]);
@@ -363,7 +365,19 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
           <span style={{ color: "#6b7280" }}>Deploy the service to get one.</span>
         )}
         <span style={{ color: "#9ca3af" }}>Private domain</span>
-        <span style={{ color: "#6b7280" }}>Coming soon.</span>
+        {loaded?.slug ? (
+          <span data-testid="private-domain">
+            <code style={{ color: "#e5e7eb" }}>{privateDomain(loaded.slug)}</code>
+            <span style={{ display: "block", color: "#6b7280", fontSize: 12, marginTop: 2 }}>
+              Other services in this project reach it at this name, on the port the app listens on. Not reachable from outside the project.
+            </span>
+            <span data-testid="private-domain-note" style={{ display: "block", color: "#6b7280", fontSize: 12, marginTop: 2 }}>
+              Active once the service is deployed under this name. If it was last deployed before private domains were added, or renamed since, deploy it again.
+            </span>
+          </span>
+        ) : (
+          <span style={{ color: "#6b7280" }}>Loading…</span>
+        )}
       </div>
 
       <div style={{ position: "sticky", bottom: 0, padding: "12px 0", background: "#0a0a0a", display: "flex", gap: 8, alignItems: "center", justifyContent: "flex-end", borderTop: "1px solid rgba(255,255,255,0.08)" }}>

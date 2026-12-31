@@ -536,3 +536,5 @@ Fixed in the gate fix round: STAFF-1 (smoke-prod.sh: Plan 4 service body and the
 - **Temporal `auto-setup` 1.29:** check its end-of-support date at the VM gate; if it is close, moving the server joins this list. Owner: CTO.
 
 - **SEC-4 (Plan 4 P2-1 review, low):** project and service names accept Unicode format characters (right-to-left override, zero-width space); display-only spoofing. `validProjectName` also refuses `unicode.Cf` characters (U+200B, U+202E), for project and service names alike (CTO P2-1 ruling 5). Owner: Engineer, next maintenance batch.
+
+- **P2-3 re-review RR-1/RR-2 (low, before P2-5):** `TestReleaseAliasReconnect` should assert the connect context is not done (FakeRunner ignores ctx); run `docker network disconnect` and the reconnect together on the detached time-limited context (or reconnect on any unexpected disconnect error), so a cancel mid-disconnect cannot strand a container off its network.

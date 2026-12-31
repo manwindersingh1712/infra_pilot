@@ -56,6 +56,10 @@ type ContainerRuntime interface {
 	State(ctx context.Context, name string) (runtime.ContainerState, error)
 	// RemoveVolume deletes a named volume; a missing volume is not an error.
 	RemoveVolume(ctx context.Context, name string) error
+	// ReleaseAlias drops alias from every container on network that does not
+	// belong to keepServiceID, keeping its other aliases, and returns the
+	// containers it changed (Plan 4 P2-3, SEC-2).
+	ReleaseAlias(ctx context.Context, network, alias, keepServiceID string) ([]string, error)
 	// RemoveServiceContainers removes every container labelled with the service id.
 	RemoveServiceContainers(ctx context.Context, serviceID string) error
 	// UsedPorts always returns a usable (possibly empty) map; a non-nil error
@@ -171,9 +175,18 @@ type BuildOutput struct {
 	CommitSha string `json:",omitempty"`
 }
 
-// BuildInput carries only the deployment ID: the repo URL may embed a token,
-// so BuildImage reads it from the store instead of workflow history.
-type BuildInput struct{ DeploymentID string }
+// BuildInput names the deployment to build, never its repo URL (it may embed
+// a token: BuildImage reads it from the store, not from workflow history).
+// ServiceName and Slug are the
+// ones the deploy loaded at its start (LoadJob), so the build's system
+// variables agree with the container's alias and variables when the service
+// is renamed mid-deploy (Plan 4 P2-3, P2-2 STAFF-3). A history recorded
+// before P2-3 sends neither; the build then reads them from the store.
+type BuildInput struct {
+	DeploymentID string
+	ServiceName  string `json:",omitempty"`
+	Slug         string `json:",omitempty"`
+}
 type RunInput struct {
 	Job     store.Job
 	Network string
@@ -297,6 +310,9 @@ func (a *Activities) BuildImage(ctx context.Context, in BuildInput) (BuildOutput
 	}
 	if err != nil {
 		return BuildOutput{}, err
+	}
+	if in.Slug != "" {
+		job.ServiceName, job.Slug = in.ServiceName, in.Slug
 	}
 	if job.RepoURL == nil || *job.RepoURL == "" {
 		return BuildOutput{}, temporal.NewNonRetryableApplicationError("repoUrl_required_for_build", "MissingRepo", nil)
@@ -793,8 +809,39 @@ func (a *Activities) RunContainer(ctx context.Context, in RunInput) (RunResult, 
 	return res, err
 }
 
+// ownedDomain is the private domain RunContainer adds (and releases from
+// other services' containers): PrivateDomain of the deploy's start slug, but
+// only while the service still has that slug and is not deleted (P2-3
+// STAFF-2/SEC-1). A deploy that started before a rename, or that runs after
+// the service was deleted, must not take the domain from the service that
+// owns it now: it gets "" (svc-<id> only); its INFRAPILOT_* variables keep
+// the start snapshot until the next deploy.
+func (a *Activities) ownedDomain(ctx context.Context, job store.Job) (string, error) {
+	domain := PrivateDomain(job.Slug)
+	if domain == "" {
+		return "", nil
+	}
+	cur, err := a.Store.GetJob(ctx, job.DeploymentID)
+	if errors.Is(err, store.ErrNotFound) { // service soft-deleted (or the deployment gone)
+		slog.Info("service deleted during the deploy: no private domain", "serviceId", job.ServiceID,
+			"deploymentId", job.DeploymentID, "domain", domain)
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the service's current name: %w", err)
+	}
+	if cur.Slug != job.Slug {
+		slog.Info("service renamed during the deploy: the private domain applies on the next deploy",
+			"serviceId", job.ServiceID, "deploymentId", job.DeploymentID, "domain", domain)
+		return "", nil
+	}
+	return domain, nil
+}
+
 func (a *Activities) runContainer(ctx context.Context, in RunInput) (RunResult, error) {
-	job := in.Job
+	// One source for the name and slug (P2-2 STAFF-3): the job the deploy
+	// loaded at its start, so the alias and INFRAPILOT_PRIVATE_DOMAIN agree.
+	job := a.withIdentity(ctx, in.Job)
 	stop := keepAlive(ctx, 20*time.Second, "running") // image pulls can outlast the heartbeat timeout
 	defer stop()
 	env, err := a.decryptedEnv(ctx, job.ServiceID) // plaintext stays in this activity: never a result, input or heartbeat
@@ -806,6 +853,16 @@ func (a *Activities) runContainer(ctx context.Context, in RunInput) (RunResult, 
 		Network: in.Network,
 		Aliases: []string{ServiceAlias(job.ServiceID)},
 		Labels:  containerLabels(job),
+	}
+	// Plan 4 P2-3: the private domain <slug>.internal, for apps and managed
+	// databases alike; never the bare slug (P2-1 ruling 2). Data inside this
+	// activity, so no workflow version.
+	domain, err := a.ownedDomain(ctx, job)
+	if err != nil {
+		return RunResult{}, err
+	}
+	if domain != "" {
+		spec.Aliases = append(spec.Aliases, domain)
 	}
 	if m, ok := Managed[job.ServiceType]; ok {
 		spec.Image, spec.ContainerPort, spec.Volume, spec.Cmd = m.Image, m.Port, in.Volume, m.Cmd
@@ -851,6 +908,22 @@ func (a *Activities) runContainer(ctx context.Context, in RunInput) (RunResult, 
 			}
 		}
 		spec.CapAdd = TenantCaps
+	}
+
+	if domain != "" {
+		// SEC-2: no other service's container may keep answering for the
+		// domain (a renamed service not redeployed since, or a deleted one
+		// whose teardown has not finished): drop it from that container,
+		// which keeps its svc-<id>. The service's own previous container
+		// keeps it until it is retired, like svc-<id>.
+		released, err := a.Docker.ReleaseAlias(ctx, in.Network, domain, job.ServiceID)
+		if err != nil {
+			return RunResult{}, fmt.Errorf("release private domain: %w", err)
+		}
+		for _, c := range released {
+			slog.Info("private domain moved from another service's container", "serviceId", job.ServiceID,
+				"deploymentId", job.DeploymentID, "domain", domain, "container", c)
+		}
 	}
 
 	id, err := a.Docker.Run(ctx, spec)

@@ -76,6 +76,21 @@ type fakeDocker struct {
 	onceCode     int
 	onceErr      error
 	releaseErr   error // ReleaseAlias result (Plan 4 P2-3)
+	execFail     int   // failing Exec calls before one succeeds; -1 = always fail (Plan 4 P2-4)
+}
+
+func (f *fakeDocker) Exec(_ context.Context, container string, cmd []string) error {
+	f.rec("exec " + container + " " + strings.Join(cmd, " "))
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.execFail < 0 {
+		return errors.New("exit status 1")
+	}
+	if f.execFail > 0 {
+		f.execFail--
+		return errors.New("exit status 1")
+	}
+	return nil
 }
 
 func (f *fakeDocker) ReleaseAlias(_ context.Context, network, alias, keepServiceID string) ([]string, error) {
@@ -1431,18 +1446,34 @@ func TestRunContainerWithoutImageIsNonRetryable(t *testing.T) {
 	}
 }
 
-// Plan 4 Task 1: postgres/mysql are managed (no build) but have no Managed
-// entry until Part 2 Task 4, so RunContainer refuses them with the existing
-// non-retryable image_not_built_yet and starts nothing.
-func TestRunContainerPostgresMySQLWithoutManagedEntryFailImageMissing(t *testing.T) {
+// Plan 4 P2-4: postgres/mysql run their Managed spec (no build): image,
+// volume at DataDir, verified caps, the image env plus the password, and
+// unless-stopped. Without a password nothing starts (managed_password_empty).
+func TestRunContainerPostgresMySQLManagedSpec(t *testing.T) {
+	ctx := context.Background()
 	for _, typ := range []string{store.TypePostgres, store.TypeMySQL} {
+		m := Managed[typ]
 		e := newEnv(t)
 		j := e.job(t, typ)
-		if _, err := e.run(t, e.acts.RunContainer, RunInput{Job: j, Network: "n", Volume: "v"}); !isNonRetryableType(err, "ImageMissing") {
-			t.Fatalf("%s: err = %v", typ, err)
+		if _, err := e.run(t, e.acts.RunContainer, RunInput{Job: j, Network: "n", Volume: "v"}); !isNonRetryableType(err, "PasswordMissing") {
+			t.Fatalf("%s without a password: err = %v", typ, err)
 		}
 		if len(e.docker.specs) != 0 {
-			t.Fatalf("%s: container started: %+v", typ, e.docker.specs)
+			t.Fatalf("%s: container started without a password", typ)
+		}
+		mustT(t, e.acts.EnsureCredentials(ctx, j))
+		if _, err := e.run(t, e.acts.RunContainer, RunInput{Job: j, Network: "n", Volume: "v"}); err != nil {
+			t.Fatalf("%s: %v", typ, err)
+		}
+		spec := e.docker.specs[len(e.docker.specs)-1]
+		if spec.Image != m.Image || spec.ContainerPort != m.Port || spec.Volume != "v" || spec.VolumeTarget != m.DataDir ||
+			!slices.Equal(spec.CapAdd, m.CapAdd) || spec.Restart != "unless-stopped" || len(spec.Env[m.PasswordEnv]) != 32 {
+			t.Fatalf("%s: spec %+v", typ, spec)
+		}
+		for k, v := range m.Env {
+			if spec.Env[k] != v {
+				t.Fatalf("%s: env %s = %q", typ, k, spec.Env[k])
+			}
 		}
 	}
 }

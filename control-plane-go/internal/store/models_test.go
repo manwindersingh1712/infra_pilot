@@ -81,3 +81,34 @@ func TestIsSystemVarKey(t *testing.T) {
 		}
 	}
 }
+
+// Plan 4 P2-4 (SEC-1): the generated password of every managed type is
+// reserved for that type only.
+func TestReservedEnvKeyManagedTypes(t *testing.T) {
+	cases := []struct {
+		typ, key string
+		want     bool
+	}{
+		{TypeRedis, "REDIS_PASSWORD", true},
+		{TypeMongoDB, "MONGO_INITDB_ROOT_PASSWORD", true},
+		{TypePostgres, "POSTGRES_PASSWORD", true},
+		{TypeMySQL, "MYSQL_ROOT_PASSWORD", true},
+		{TypePostgres, "MYSQL_ROOT_PASSWORD", false},
+		{TypeMySQL, "POSTGRES_PASSWORD", false},
+		{TypeApp, "POSTGRES_PASSWORD", false},
+		{TypeApp, "MYSQL_ROOT_PASSWORD", false},
+		// SEC-2: switches that would turn the database's auth off.
+		{TypePostgres, "POSTGRES_HOST_AUTH_METHOD", true},
+		{TypeMySQL, "MYSQL_ALLOW_EMPTY_PASSWORD", true},
+		{TypeMySQL, "MYSQL_RANDOM_ROOT_PASSWORD", true},
+		{TypeMySQL, "POSTGRES_HOST_AUTH_METHOD", false},
+		{TypePostgres, "MYSQL_ALLOW_EMPTY_PASSWORD", false},
+		{TypeApp, "POSTGRES_HOST_AUTH_METHOD", false},
+		{TypeApp, "MYSQL_ALLOW_EMPTY_PASSWORD", false},
+	}
+	for _, c := range cases {
+		if got := ReservedEnvKey(c.typ, c.key); got != c.want {
+			t.Errorf("ReservedEnvKey(%s, %s) = %v, want %v", c.typ, c.key, got, c.want)
+		}
+	}
+}

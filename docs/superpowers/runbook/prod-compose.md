@@ -184,6 +184,8 @@ dcp up -d
 
 `pg_restore` reads the dump from stdin (`< file`). Recreating the database matters: `pg_restore --clean` drops only the objects that are in the dump, so restoring a backup taken before a goose migration would keep the newer tables and types while `goose_db_version` goes back, and the next `migrate up` fails with "already exists". `dropdb` fails while something is still connected: check that the services above are stopped. `dcp up -d` then runs `migrate up`, which reapplies any migration newer than the backup.
 
+A restored managed MySQL volume (`cp-vol-<serviceId>`) must be owned by uid 999 (`mysql`): the container runs without `CHOWN`, so a root-owned copy fails its health check; fix it with a one-off container, e.g. `docker run --rm -v cp-vol-<serviceId>:/v busybox:1.36 chown -R 999:999 /v`.
+
 ## From an existing host (dev compose or a Node-era database)
 
 The overlay keeps the compose project `control-plane` and its volumes (`cp_pgdata`, `clickhouse_data`, `registry_data`, `redis_data`), so it can take over a host that ran the dev compose. Some things do not carry over by themselves. In order: steps 1 to 3 before the first `dcp up`, step 4 is the up, step 5 after it:

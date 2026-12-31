@@ -52,6 +52,20 @@ func (s *Store) DeploymentExists(ctx context.Context, id string) (bool, error) {
 	return ok, err
 }
 
+// HasOtherStartedDeployment reports whether the service has a deployment
+// other than exceptID whose status is not queued (started, or ended without
+// starting), so it may have started a managed database on the service's
+// volume (Plan 4 P2-4, SEC-1). Counting a queued → failed deployment that
+// never ran is the conservative direction: the stored password is kept. Statuses
+// never return to queued after building or deploying except through
+// MarkBuilt, which managed services never run.
+func (s *Store) HasOtherStartedDeployment(ctx context.Context, serviceID, exceptID string) (bool, error) {
+	var ok bool
+	err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM "Deployment"
+		WHERE "serviceId" = $1 AND "id" <> $2 AND "status" <> 'queued'::"DeploymentStatus")`, serviceID, exceptID).Scan(&ok)
+	return ok, err
+}
+
 // ListDeployments returns the 50 newest deployments, optionally for one service.
 func (s *Store) ListDeployments(ctx context.Context, serviceID string) ([]Deployment, error) {
 	rows, err := s.db.Query(ctx,

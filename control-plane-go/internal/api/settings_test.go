@@ -62,8 +62,6 @@ func TestCreateServiceBodies(t *testing.T) {
 		body map[string]any
 		code string
 	}{
-		"postgres":            {map[string]any{"projectId": f.ProjectID, "database": "postgres"}, "service_type_not_available"},
-		"mysql":               {map[string]any{"projectId": f.ProjectID, "database": "mysql"}, "service_type_not_available"},
 		"image":               {map[string]any{"projectId": f.ProjectID, "image": "nginx:1.27"}, "service_type_not_available"},
 		"unknown database":    {map[string]any{"projectId": f.ProjectID, "database": "sqlite"}, "invalid_request"},
 		"app type as db":      {map[string]any{"projectId": f.ProjectID, "database": "app"}, "invalid_request"},

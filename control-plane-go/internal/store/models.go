@@ -198,7 +198,13 @@ type OutboxEvent struct {
 const (
 	RedisPasswordEnv = "REDIS_PASSWORD"
 	MongoPasswordEnv = "MONGO_INITDB_ROOT_PASSWORD" // #nosec G101 -- an env var name, not a credential
+	// Plan 4 P2-4.
+	PostgresPasswordEnv = "POSTGRES_PASSWORD"   // #nosec G101 -- an env var name, not a credential
+	MySQLPasswordEnv    = "MYSQL_ROOT_PASSWORD" // #nosec G101 -- an env var name, not a credential
 )
+
+// ManagedPasswordEnvs lists every generated-password env var name.
+var ManagedPasswordEnvs = []string{RedisPasswordEnv, MongoPasswordEnv, PostgresPasswordEnv, MySQLPasswordEnv}
 
 // SystemVarPrefix starts the names of the system variables the worker sets
 // on every build and container (Plan 4 P2-2, INFRAPILOT_SERVICE_ID, …).
@@ -215,13 +221,40 @@ func IsSystemVarKey(key string) bool {
 }
 
 // ReservedEnvKey reports whether key holds the generated password of a managed
-// service of the given type. Non-managed services may use the same names.
+// service of the given type, or is one of the image switches that would turn
+// that database's authentication off (AuthDisablingEnvKey, review SEC-2).
+// Non-managed services may use the same names.
 func ReservedEnvKey(serviceType, key string) bool {
+	return ManagedPasswordKey(serviceType, key) || AuthDisablingEnvKey(serviceType, key)
+}
+
+// AuthDisablingEnvKey reports whether key is an image variable that would let
+// a managed database of the given type run without a password
+// (POSTGRES_HOST_AUTH_METHOD=trust, MYSQL_ALLOW_EMPTY_PASSWORD,
+// MYSQL_RANDOM_ROOT_PASSWORD, which replaces the generated password). The API
+// refuses to set one; the worker drops a Node-era row of that name.
+func AuthDisablingEnvKey(serviceType, key string) bool {
+	switch serviceType {
+	case TypePostgres:
+		return key == "POSTGRES_HOST_AUTH_METHOD"
+	case TypeMySQL:
+		return key == "MYSQL_ALLOW_EMPTY_PASSWORD" || key == "MYSQL_RANDOM_ROOT_PASSWORD"
+	}
+	return false
+}
+
+// ManagedPasswordKey reports whether key holds the generated password of a
+// managed service of the given type.
+func ManagedPasswordKey(serviceType, key string) bool {
 	switch serviceType {
 	case TypeRedis:
 		return key == RedisPasswordEnv
 	case TypeMongoDB:
 		return key == MongoPasswordEnv
+	case TypePostgres:
+		return key == PostgresPasswordEnv
+	case TypeMySQL:
+		return key == MySQLPasswordEnv
 	}
 	return false
 }

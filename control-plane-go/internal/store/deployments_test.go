@@ -673,3 +673,39 @@ func TestAddDeploymentWarningCapTruncateDedupe(t *testing.T) {
 		t.Fatalf("missing: %v", err)
 	}
 }
+
+// Plan 4 P2-4 (SEC-1): a deployment other than the given one that left
+// queued may have started the database on its volume.
+func TestHasOtherStartedDeployment(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypePostgres)
+	first, err := st.CreateDeployment(ctx, f.ServiceID, "latest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.HasOtherStartedDeployment(ctx, f.ServiceID, first.ID); err != nil || got {
+		t.Fatalf("only deployment: got %v err %v", got, err)
+	}
+	second, err := st.CreateDeployment(ctx, f.ServiceID, "latest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.HasOtherStartedDeployment(ctx, f.ServiceID, first.ID); err != nil || got {
+		t.Fatalf("other deployment still queued: got %v err %v", got, err)
+	}
+	for _, status := range []string{store.StatusBuilding, store.StatusDeploying, store.StatusDeployed, store.StatusFailed} {
+		if err := st.SetDeploymentStatus(ctx, second.ID, status); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := st.HasOtherStartedDeployment(ctx, f.ServiceID, first.ID); err != nil || !got {
+			t.Fatalf("other deployment %s: got %v err %v", status, got, err)
+		}
+		if got, err := st.HasOtherStartedDeployment(ctx, f.ServiceID, second.ID); err != nil || got {
+			t.Fatalf("the deployment itself (%s) must not count: got %v err %v", status, got, err)
+		}
+	}
+	g := testutil.Seed(t, st, store.TypePostgres)
+	if got, err := st.HasOtherStartedDeployment(ctx, g.ServiceID, ""); err != nil || got {
+		t.Fatalf("another service's deployments must not count: got %v err %v", got, err)
+	}
+}

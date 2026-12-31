@@ -112,15 +112,15 @@ func TestCreateAndListServices(t *testing.T) {
 	expectStatus(t, hs.do("GET", "/services", "", nil), 401)
 }
 
-// STAFF-2 / PROD-1: image, postgres and mysql are refused at create until
-// the tasks that make them deployable (image: P2-7; postgres/mysql: P2-4).
+// STAFF-2 / PROD-1: image is refused at create until the task that makes it
+// deployable (P2-7). postgres and mysql are created since P2-4 (below).
 // app builds like docker and is accepted.
 func TestCreateServiceRefusesUnavailableTypes(t *testing.T) {
 	hs := newHarness(t)
 	ctx := context.Background()
 	f := testutil.Seed(t, hs.st, store.TypeNodejs)
 	tok := hs.token(f.UserID)
-	for _, typ := range []string{store.TypeImage, store.TypePostgres, store.TypeMySQL} {
+	for _, typ := range []string{store.TypeImage} {
 		for _, body := range []map[string]any{
 			{"projectId": f.ProjectID, "name": "new-" + typ, "serviceType": typ},
 			// Task 11 bodies: {database} for postgres/mysql, {image} for image.
@@ -142,6 +142,53 @@ func TestCreateServiceRefusesUnavailableTypes(t *testing.T) {
 	expectStatus(t, rec, 200)
 	if got := decode[map[string]any](t, rec)["serviceType"]; got != "app" {
 		t.Fatalf("app serviceType %v", got)
+	}
+}
+
+// Plan 4 P2-4 (STAFF-2 / PROD-1): postgres and mysql are created, by the
+// {database} body (name defaults to the type) and by serviceType; their
+// generated password key is reserved for the env API.
+func TestCreateServicePostgresMySQL(t *testing.T) {
+	hs := newHarness(t)
+	f := testutil.Seed(t, hs.st, store.TypeNodejs)
+	tok := hs.token(f.UserID)
+	for _, typ := range []string{store.TypePostgres, store.TypeMySQL} {
+		rec := hs.do("POST", "/services", tok, map[string]any{"projectId": f.ProjectID, "database": typ})
+		expectStatus(t, rec, 200)
+		got := decode[map[string]any](t, rec)
+		if got["serviceType"] != typ || got["name"] != typ || got["repoUrl"] != nil {
+			t.Fatalf("database %s: %v", typ, got)
+		}
+		id, _ := got["id"].(string)
+		key := store.PostgresPasswordEnv
+		if typ == store.TypeMySQL {
+			key = store.MySQLPasswordEnv
+		}
+		rec = hs.do("POST", "/services/"+id+"/env", tok, map[string]any{"key": key, "value": "x"})
+		expectStatus(t, rec, 400)
+		expectBody(t, rec, `{"error":"reserved_env_var"}`)
+		expectStatus(t, hs.do("DELETE", "/services/"+id+"/env/"+key, tok, nil), 400)
+		// SEC-2: a switch that would turn auth off cannot be set; an old row
+		// of that name can still be deleted.
+		off := "POSTGRES_HOST_AUTH_METHOD"
+		if typ == store.TypeMySQL {
+			off = "MYSQL_ALLOW_EMPTY_PASSWORD"
+		}
+		rec = hs.do("POST", "/services/"+id+"/env", tok, map[string]any{"key": off, "value": "trust"})
+		expectStatus(t, rec, 400)
+		expectBody(t, rec, `{"error":"reserved_env_var"}`)
+		if _, err := hs.st.UpsertEnvVar(context.Background(), id, off, "enc:v1:old"); err != nil {
+			t.Fatal(err)
+		}
+		if rec := hs.do("DELETE", "/services/"+id+"/env/"+off, tok, nil); rec.Code >= 300 {
+			t.Fatalf("delete %s: %d %s", off, rec.Code, rec.Body)
+		}
+
+		rec = hs.do("POST", "/services", tok, map[string]any{"projectId": f.ProjectID, "name": "db-" + typ, "serviceType": typ})
+		expectStatus(t, rec, 200)
+		if got := decode[map[string]any](t, rec)["serviceType"]; got != typ {
+			t.Fatalf("serviceType body %s: %v", typ, got)
+		}
 	}
 }
 

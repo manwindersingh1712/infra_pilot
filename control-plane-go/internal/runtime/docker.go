@@ -474,6 +474,37 @@ func (d Docker) Probe(ctx context.Context, network, host string, port int) error
 	return err
 }
 
+// execTimeout bounds one Exec (a ready command answers in well under a second
+// once the database is up), so a WaitHealthy round stays inside its heartbeat.
+const execTimeout = 10 * time.Second
+
+// Exec runs cmd in the running container with docker exec (argv only, never
+// a shell on the host) and reports whether it exited 0 (Plan 4 P2-4, a managed
+// database's ready command). The output is discarded and a failure carries
+// only the exit code: the command's output is the database's own text.
+func (d Docker) Exec(ctx context.Context, container string, cmd []string) error {
+	if err := checkName("container", container); err != nil {
+		return err
+	}
+	if len(cmd) == 0 {
+		return errors.New("exec: empty command")
+	}
+	ctx, cancel := context.WithTimeout(ctx, execTimeout)
+	defer cancel()
+	_, err := d.R.Run(ctx, "", "docker", append([]string{"exec", container}, cmd...)...)
+	if err == nil {
+		return nil
+	}
+	var xe *ExitError
+	if errors.As(err, &xe) {
+		return fmt.Errorf("exec in %s: exit %d", container, xe.Code)
+	}
+	if ctx.Err() != nil {
+		return fmt.Errorf("exec in %s: %w", container, ctx.Err())
+	}
+	return fmt.Errorf("exec in %s failed", container)
+}
+
 // HTTPStatusError is HTTPProbe's error when the app answered with a status
 // that is not 2xx (after the redirects busybox wget follows). Only the code is
 // kept: the reason phrase is the app's own text.

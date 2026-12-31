@@ -136,6 +136,7 @@ func TestListOpenDeploymentIDs(t *testing.T) {
 func TestScrubDeletedServiceKeepsOnlyTheGeneratedPassword(t *testing.T) {
 	for _, c := range []struct{ typ, secret string }{
 		{store.TypeRedis, store.RedisPasswordEnv}, {store.TypeMongoDB, store.MongoPasswordEnv},
+		{store.TypePostgres, store.PostgresPasswordEnv}, {store.TypeMySQL, store.MySQLPasswordEnv},
 	} {
 		for _, keep := range []bool{true, false} {
 			st, ctx := newStore(t), context.Background()

@@ -350,34 +350,6 @@ func TestDeployManagedStopsPreviousBeforeStart(t *testing.T) {
 	}
 }
 
-// Plan 4 Task 1: a postgres/mysql deploy takes the managed path (no build)
-// and fails at RunContainer with image_not_built_yet (no Managed entry until
-// Part 2 Task 4): the deployment is marked failed and no route is touched.
-func TestDeployPostgresMySQLFailsImageMissingUntilManagedEntry(t *testing.T) {
-	for _, typ := range []string{store.TypePostgres, store.TypeMySQL} {
-		env, tr := newWorkflowEnv(), &trace{}
-		var a *Activities
-		env.OnActivity(a.RunContainer, mock.Anything, mock.Anything).Return(func(_ context.Context, in RunInput) (RunResult, error) {
-			tr.rec("run", in)
-			if _, ok := Managed[in.Job.ServiceType]; ok || in.Job.Image != nil {
-				return RunResult{ContainerID: "c1", ContainerName: "cp-d1"}, nil
-			}
-			return RunResult{}, nonRetryable("image_not_built_yet", "ImageMissing")
-		}).Once()
-		job := appJob()
-		job.ServiceType = typ
-		mockAll(env, tr, job)
-		env.ExecuteWorkflow(DeployWorkflow, "d1")
-
-		err := env.GetWorkflowError()
-		got := tr.get()
-		if err == nil || !strings.Contains(err.Error(), "image_not_built_yet") || tr.has("build") || tr.has("claim:building") ||
-			tr.has("healthy") || tr.has("route") || tr.has("deployed") || !tr.has("failed") {
-			t.Fatalf("%s: err=%v steps=%v", typ, err, got)
-		}
-	}
-}
-
 // Failure path 1: before SwitchRoute the new container is removed and the row marked failed.
 func TestHealthFailureRemovesContainer(t *testing.T) {
 	env, tr := newWorkflowEnv(), &trace{}

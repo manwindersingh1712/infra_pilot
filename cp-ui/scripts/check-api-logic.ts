@@ -724,6 +724,33 @@ await check("buildConnectionRows: masked by default, Copy carries the real value
   assert.equal(rows("redis", 0, { kind: "ready", password: "x" }, true).some((r) => r.field === "local"), false);
   assert.equal(passwordEnvKey("redis"), "REDIS_PASSWORD");
   assert.equal(passwordEnvKey("mongodb"), "MONGO_INITDB_ROOT_PASSWORD");
+  assert.equal(passwordEnvKey("postgres"), "POSTGRES_PASSWORD"); // Plan 4 P2-4
+  assert.equal(passwordEnvKey("mysql"), "MYSQL_ROOT_PASSWORD");
+});
+
+await check("buildConnectionRows: postgres and mysql get their own port, URL and CLI (VER-1)", () => {
+  const ok = { kind: "ready", password: "p@ss" } as PasswordState;
+  const pick = (rs: ReturnType<typeof buildConnectionRows>, f: string) => rs.find((r) => r.field === f);
+  const pg = buildConnectionRows("postgres", "abc", null, ok, true);
+  assert.equal(pick(pg, "port")?.value, "5432");
+  assert.equal(pick(pg, "url")?.copyValue, "postgresql://postgres:p%40ss@svc-abc:5432/app");
+  assert.equal(pick(pg, "cli")?.copyValue, "psql 'postgresql://postgres:p%40ss@svc-abc:5432/app'");
+  const pgLocal = buildConnectionRows("postgres", "abc", 20002, ok, false);
+  assert.equal(pick(pgLocal, "local")?.copyValue, "postgresql://postgres:p%40ss@localhost:20002/app");
+  assert.equal(pick(pgLocal, "cli")?.value, "psql 'postgresql://postgres:••••••••••@localhost:20002/app'");
+  const my = buildConnectionRows("mysql", "abc", null, ok, true);
+  assert.equal(pick(my, "port")?.value, "3306");
+  assert.equal(pick(my, "url")?.copyValue, "mysql://root:p%40ss@svc-abc:3306/app");
+  assert.equal(pick(my, "cli")?.copyValue, "mysql -h svc-abc -P 3306 -u root -p app");
+  const myLocal = buildConnectionRows("mysql", "abc", 20003, ok, false);
+  assert.equal(pick(myLocal, "cli")?.value, "mysql -h 127.0.0.1 -P 20003 -u root -p app");
+  for (const rs of [my, myLocal]) {
+    const cli = pick(rs, "cli");
+    assert.ok(cli && !cli.secret && !cli.copyValue?.includes("p@ss") && !cli.copyValue?.includes("p%40ss"), "the mysql CLI never carries the password");
+  }
+  // Redis and Mongo are unchanged.
+  assert.equal(pick(buildConnectionRows("redis", "abc", null, ok, true), "cli")?.copyValue, "redis-cli -u 'redis://default:p%40ss@svc-abc:6379'");
+  assert.equal(pick(buildConnectionRows("mongodb", "abc", null, ok, true), "port")?.value, "27017");
 });
 
 await check("buildConnectionRows: loading, failed and no stored password never give a URL row", () => {

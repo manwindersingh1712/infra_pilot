@@ -722,3 +722,38 @@ func TestContainerState(t *testing.T) {
 		t.Fatal("unsafe name must be refused")
 	}
 }
+
+// Plan 4 P2-4: Exec runs the ready command with docker exec, argv only, and
+// refuses a bad container name or an empty command without calling docker.
+func TestExec(t *testing.T) {
+	var calls []testutil.Call
+	r := &testutil.FakeRunner{Handle: func(c testutil.Call) (string, error) {
+		calls = append(calls, c)
+		return "secret output", nil
+	}}
+	d := newDocker(r)
+	cmd := []string{"sh", "-c", `exec mysqladmin ping -p"$MYSQL_ROOT_PASSWORD"`}
+	if err := d.Exec(context.Background(), "cp-d1", cmd); err != nil {
+		t.Fatal(err)
+	}
+	want := append([]string{"exec", "cp-d1"}, cmd...)
+	if len(calls) != 1 || calls[0].Name != "docker" || !slices.Equal(calls[0].Args, want) {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if err := d.Exec(context.Background(), "bad name;", cmd); err == nil {
+		t.Fatal("bad container name accepted")
+	}
+	if err := d.Exec(context.Background(), "cp-d1", nil); err == nil {
+		t.Fatal("empty command accepted")
+	}
+	if len(calls) != 1 {
+		t.Fatalf("docker called for a refused exec: %+v", calls)
+	}
+	// A failure never carries the command's output.
+	r.Handle = func(testutil.Call) (string, error) {
+		return "", NewExitError(1, "Access denied for user root", "docker exec: exit status 1")
+	}
+	if err := d.Exec(context.Background(), "cp-d1", cmd); err == nil || strings.Contains(err.Error(), "Access denied") {
+		t.Fatalf("err = %v", err)
+	}
+}

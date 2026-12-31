@@ -91,6 +91,22 @@ export interface ConnectionRow {
 
 const MONGO_PORT = 27017;
 const REDIS_PORT = 6379;
+const POSTGRES_PORT = 5432;
+const MYSQL_PORT = 3306;
+
+// managedPort is the port a managed database listens on inside its network.
+export function managedPort(serviceType: string): number {
+  switch (serviceType) {
+    case "mongodb":
+      return MONGO_PORT;
+    case "postgres":
+      return POSTGRES_PORT;
+    case "mysql":
+      return MYSQL_PORT;
+    default:
+      return REDIS_PORT;
+  }
+}
 export const MASK = "••••••••••";
 export const NO_PASSWORD_TEXT = "Redeploy to generate a password";
 
@@ -109,9 +125,16 @@ export function connectionHost(serviceId: string): string {
 // drawn as dots instead.
 export function buildConnectionUrl(serviceType: string, host: string, port: number, password: string, mask = false): string {
   const pw = mask ? MASK : safeEncodeURIComponent(password);
-  return serviceType === "mongodb"
-    ? `mongodb://admin:${pw}@${host}:${port}/?authSource=admin`
-    : `redis://default:${pw}@${host}:${port}`;
+  switch (serviceType) {
+    case "mongodb":
+      return `mongodb://admin:${pw}@${host}:${port}/?authSource=admin`;
+    case "postgres":
+      return `postgresql://postgres:${pw}@${host}:${port}/app`;
+    case "mysql":
+      return `mysql://root:${pw}@${host}:${port}/app`;
+    default:
+      return `redis://default:${pw}@${host}:${port}`;
+  }
 }
 
 // shellQuote wraps a value in single quotes for a POSIX shell. encodeURIComponent
@@ -132,7 +155,7 @@ export function buildConnectionRows(
   revealed: boolean
 ): ConnectionRow[] {
   const isMongo = serviceType === "mongodb";
-  const port = isMongo ? MONGO_PORT : REDIS_PORT;
+  const port = managedPort(serviceType);
   const host = connectionHost(serviceId);
   const plain = (label: string, value: string, field: string): ConnectionRow => ({ label, value, copyValue: value, field, secret: false });
   const rows: ConnectionRow[] = [plain("Host", host, "host"), plain("Port", String(port), "port")];
@@ -169,13 +192,30 @@ export function buildConnectionRows(
     cliUrl = local;
     cliMasked = localMasked;
   }
-  const tool = isMongo ? "mongosh" : "redis-cli -u";
+  if (serviceType === "mysql") {
+    // The mysql client asks for the password (-p): it never goes in an
+    // argument, where other users of the machine could read it. 127.0.0.1,
+    // not localhost: the client reads localhost as its Unix socket.
+    const cli = hostPort ? `mysql -h 127.0.0.1 -P ${hostPort} -u root -p app` : `mysql -h ${host} -P ${port} -u root -p app`;
+    rows.push(plain("CLI", cli, "cli"));
+    return rows;
+  }
+  const tool = isMongo ? "mongosh" : serviceType === "postgres" ? "psql" : "redis-cli -u";
   rows.push(secret("CLI", `${tool} ${shellQuote(cliUrl)}`, `${tool} ${shellQuote(cliMasked)}`, "cli"));
   return rows;
 }
 
 export function passwordEnvKey(serviceType: string): string {
-  return serviceType === "mongodb" ? "MONGO_INITDB_ROOT_PASSWORD" : "REDIS_PASSWORD";
+  switch (serviceType) {
+    case "mongodb":
+      return "MONGO_INITDB_ROOT_PASSWORD";
+    case "postgres": // Plan 4 P2-4 (PROD-2, the key only; the URL form is P2-5)
+      return "POSTGRES_PASSWORD";
+    case "mysql":
+      return "MYSQL_ROOT_PASSWORD";
+    default:
+      return "REDIS_PASSWORD";
+  }
 }
 
 // revealKeysPath is the env request that reveals only the named keys; every

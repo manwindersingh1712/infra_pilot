@@ -60,6 +60,9 @@ type ContainerRuntime interface {
 	// belong to keepServiceID, keeping its other aliases, and returns the
 	// containers it changed (Plan 4 P2-3, SEC-2).
 	ReleaseAlias(ctx context.Context, network, alias, keepServiceID string) ([]string, error)
+	// Exec runs cmd in the running container (docker exec, no shell on the
+	// host) and reports whether it exited 0 (Plan 4 P2-4, ready commands).
+	Exec(ctx context.Context, container string, cmd []string) error
 	// RemoveServiceContainers removes every container labelled with the service id.
 	RemoveServiceContainers(ctx context.Context, serviceID string) error
 	// UsedPorts always returns a usable (possibly empty) map; a non-nil error
@@ -217,6 +220,10 @@ type WaitInput struct {
 	// maxHealthTimeout).
 	Path    string        `json:",omitempty"`
 	Timeout time.Duration `json:",omitempty"`
+	// ServiceType is set for managed databases (Plan 4 P2-4): after the TCP
+	// probe answers, WaitHealthy runs Managed[ServiceType].ReadyCmd, when the
+	// image has one. An activity input only: no workflow version.
+	ServiceType string `json:",omitempty"`
 }
 
 // PreDeployInput is PreDeploy's input (Plan 4 Task 10). The command is read
@@ -687,7 +694,10 @@ func (a *Activities) EnsureCredentials(ctx context.Context, job store.Job) error
 				return fmt.Errorf("env var %s: %w", m.PasswordEnv, derr)
 			}
 			if plain != "" {
-				return nil
+				replace, rerr := a.replaceUnusedPassword(ctx, job)
+				if rerr != nil || !replace {
+					return rerr
+				}
 			}
 			done, err = a.Store.ReplaceEnvVarIfEquals(ctx, job.ServiceID, m.PasswordEnv, raw, enc)
 		}
@@ -700,6 +710,28 @@ func (a *Activities) EnsureCredentials(ctx context.Context, job store.Job) error
 		// Lost a race: re-read; the winner's value is normally non-empty now.
 	}
 	return fmt.Errorf("could not store a password for %s after repeated conflicts", m.PasswordEnv)
+}
+
+// replaceUnusedPassword decides whether EnsureCredentials replaces a
+// non-empty postgres/mysql password it did not generate in this deployment
+// (Plan 4 P2-4, SEC-1): POST /services refused these types before P2-4, so a
+// stored password was written some other way. It is replaced only while no
+// other deployment of the service ever left queued (none reached deployed,
+// and none could have run initdb on the volume with it); a WARN names the
+// key, never the value. A retry of this deployment's activity sees only its
+// own deployment, so it may replace a password nothing used yet. Every other
+// case, and every other type, keeps the stored value.
+func (a *Activities) replaceUnusedPassword(ctx context.Context, job store.Job) (bool, error) {
+	if job.ServiceType != store.TypePostgres && job.ServiceType != store.TypeMySQL {
+		return false, nil
+	}
+	started, err := a.Store.HasOtherStartedDeployment(ctx, job.ServiceID, job.DeploymentID)
+	if err != nil || started {
+		return false, err
+	}
+	a.Log.Warn("replacing a managed database password that the worker did not generate; no deployment has used it yet",
+		"serviceId", job.ServiceID, "deploymentId", job.DeploymentID, "key", Managed[job.ServiceType].PasswordEnv)
+	return true, nil
 }
 
 // EnsureVolume returns the managed DB's named volume, creating it on first
@@ -872,7 +904,7 @@ func (a *Activities) runContainer(ctx context.Context, in RunInput) (RunResult, 
 			// Defence in depth: never start a managed DB without auth.
 			return RunResult{}, temporal.NewNonRetryableApplicationError("managed_password_empty", "PasswordMissing", nil)
 		}
-		spec.Env = managedEnv(m, env, a.systemVars(ctx, job))
+		spec.Env = managedEnvFor(a.Log, job.ServiceType, m, env, a.systemVars(ctx, job))
 		if a.Cfg.ExposeManagedPorts {
 			if spec.PublishPort, err = a.allocatePort(ctx); err != nil {
 				return RunResult{}, err
@@ -978,6 +1010,27 @@ func appEnv(job store.Job, env, sys map[string]string) (map[string]string, int, 
 // (P2-2).
 func managedEnv(m ManagedImage, env, sys map[string]string) map[string]string {
 	return merge(merge(m.Env, env), sys)
+}
+
+// managedEnvFor is managedEnv without the owner variables that would turn the
+// database's authentication off (store.AuthDisablingEnvKey, review SEC-2).
+// The API refuses to set them; a row written before that is dropped here
+// with a WARN naming the key, never its value.
+func managedEnvFor(log *slog.Logger, serviceType string, m ManagedImage, env, sys map[string]string) map[string]string {
+	var kept map[string]string
+	for k := range env {
+		if store.AuthDisablingEnvKey(serviceType, k) {
+			if kept == nil {
+				kept = maps.Clone(env)
+			}
+			delete(kept, k)
+			log.Warn("managed database: dropped a variable that would turn authentication off", "key", k, "serviceType", serviceType)
+		}
+	}
+	if kept != nil {
+		env = kept
+	}
+	return managedEnv(m, env, sys)
 }
 
 // defaultRestartMaxRetries is restartMaxRetries when unset (the column
@@ -1148,7 +1201,9 @@ func (a *Activities) waitForHealth(ctx context.Context, in WaitInput) (WaitResul
 		activity.RecordHeartbeat(ctx, in.Host)
 		err := a.probe(ctx, in, in.Port)
 		if err == nil {
-			return WaitResult{Port: in.Port}, "", nil
+			if err = a.ready(ctx, in); err == nil {
+				return WaitResult{Port: in.Port}, "", nil
+			}
 		}
 		if in.Discover && time.Since(start) >= discoverAfter && ctx.Err() == nil {
 			activity.RecordHeartbeat(ctx, in.Host)
@@ -1174,6 +1229,23 @@ func (a *Activities) waitForHealth(ctx context.Context, in WaitInput) (WaitResul
 		case <-time.After(interval):
 		}
 	}
+}
+
+// errNotReady: the managed database accepts connections, but its ready
+// command has not succeeded yet (Plan 4 P2-4).
+var errNotReady = errors.New("the database did not report ready")
+
+// ready runs the managed database's ready command, when it has one. Its
+// output is never kept: a failure is errNotReady.
+func (a *Activities) ready(ctx context.Context, in WaitInput) error {
+	m, ok := Managed[in.ServiceType]
+	if !ok || len(m.ReadyCmd) == 0 {
+		return nil
+	}
+	if err := a.Docker.Exec(ctx, in.Host, m.ReadyCmd); err != nil {
+		return errNotReady
+	}
+	return nil
 }
 
 // waitState is what WaitHealthy's discovery remembers between rounds.
@@ -1302,6 +1374,11 @@ func (a *Activities) healthError(in WaitInput, timeout time.Duration, probeErr e
 	if errors.As(probeErr, &status) {
 		msg := fmt.Sprintf("health check failed: %s on port %d did not answer with a 2xx status within %s (last answer: HTTP %d). "+
 			"Make the app answer 2xx there, or change Healthcheck path in Settings.", in.Path, in.Port, humanDuration(timeout), status.Code)
+		return msg, errors.New(msg)
+	}
+	if errors.Is(probeErr, errNotReady) {
+		msg := fmt.Sprintf("health check failed: the database accepts connections on port %d but did not report ready within %s; "+
+			"check the deploy logs", in.Port, humanDuration(timeout))
 		return msg, errors.New(msg)
 	}
 	msg := fmt.Sprintf("health check failed: nothing answered on port %d within %s", in.Port, humanDuration(timeout))

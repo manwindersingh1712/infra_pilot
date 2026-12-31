@@ -43,7 +43,7 @@ func (s *Store) FailOpenDeployments(ctx context.Context, serviceID string) ([]st
 
 // ScrubDeletedService removes what a soft delete leaves behind: the service's
 // env vars (ciphertext), its connections, and its repo URL (which may embed a
-// token). With keepGeneratedSecret, a mongodb or redis service keeps ONLY its
+// token). With keepGeneratedSecret, a managed database keeps ONLY its
 // generated password row (as stored, still encrypted) so an operator can read a
 // volume that was kept; every other env row goes. Other service types ignore
 // the flag. It refuses a service that is not soft-deleted (ErrNotFound), so a
@@ -57,8 +57,8 @@ func (s *Store) ScrubDeletedService(ctx context.Context, serviceID string, keepG
 		}
 		keepKey := ""
 		if keepGeneratedSecret {
-			for _, k := range []string{RedisPasswordEnv, MongoPasswordEnv} {
-				if ReservedEnvKey(serviceType, k) {
+			for _, k := range ManagedPasswordEnvs {
+				if ManagedPasswordKey(serviceType, k) {
 					keepKey = k
 				}
 			}

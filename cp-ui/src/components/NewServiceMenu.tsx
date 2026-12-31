@@ -11,8 +11,9 @@ import type { DetectResult } from "../lib/detect";
 // The New menu (Plan 4 Task 12, Railway-like): GitHub repo, Docker image,
 // Database, Empty service. A repo creates an app service and shows the detect
 // card (Deploy from there); a database is created and deployed at once.
-// Docker image, Postgres and MySQL wait for the API (P2-7, P2-4) and an empty
-// service needs a repo-less create (backlog): shown as "Coming soon".
+// Docker image waits for the API (P2-7) and an empty service needs a
+// repo-less create (backlog): shown as "Coming soon". PostgreSQL and MySQL
+// are available since P2-4.
 
 type Step = "menu" | "repo" | "database" | "detect";
 type Database = "postgres" | "mysql" | "redis" | "mongodb";
@@ -27,8 +28,8 @@ interface NewServiceMenuProps {
 }
 
 const DATABASES: { id: Database; label: string; available: boolean }[] = [
-  { id: "postgres", label: "PostgreSQL", available: false },
-  { id: "mysql", label: "MySQL", available: false },
+  { id: "postgres", label: "PostgreSQL", available: true },
+  { id: "mysql", label: "MySQL", available: true },
   { id: "redis", label: "Redis", available: true },
   { id: "mongodb", label: "MongoDB", available: true },
 ];

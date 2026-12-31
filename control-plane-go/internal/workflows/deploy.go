@@ -329,6 +329,9 @@ func waitHealthy(ctx workflow.Context, job store.Job, network string, run RunRes
 	// managed databases have a fixed port.
 	wait.Discover = !store.IsManaged(job.ServiceType) && !store.IsLegacyBuildType(job.ServiceType) && job.Settings.TargetPort == nil
 	wait.DeploymentID, wait.ServiceID = job.DeploymentID, job.ServiceID
+	if store.IsManaged(job.ServiceType) {
+		wait.ServiceType = job.ServiceType // the ready command (Plan 4 P2-4)
+	}
 	if deploySettings && !store.IsManaged(job.ServiceType) {
 		if p := job.Settings.HealthcheckPath; p != nil {
 			wait.Path = *p

@@ -72,14 +72,11 @@ func (s *Server) ownsProject(w http.ResponseWriter, r *http.Request, projectID s
 }
 
 // createAvailable reports whether POST /services may create a service of a
-// valid type today (STAFF-2 / PROD-1). image waits for Plan 4 Part 2 P2-7,
-// postgres and mysql for P2-4; until then they could only fail at deploy.
+// valid type today (STAFF-2 / PROD-1). image waits for Plan 4 Part 2 P2-7;
+// until then it could only fail at deploy. postgres and mysql are created
+// since P2-4.
 func createAvailable(typ string) bool {
-	switch typ {
-	case store.TypeImage, store.TypePostgres, store.TypeMySQL:
-		return false
-	}
-	return true
+	return typ != store.TypeImage
 }
 
 // createService creates a service from one of three bodies (Plan 4 Task 11):
@@ -87,8 +84,8 @@ func createAvailable(typ string) bool {
 //   - {projectId, repoUrl, branch?, name?}: an app built from the repo
 //     (Dockerfile or Railpack, decided at build time); name defaults to the
 //     repo's last path segment without .git, slugified.
-//   - {projectId, database, name?}: a managed database (redis, mongodb;
-//     postgres and mysql answer service_type_not_available until P2-4).
+//   - {projectId, database, name?}: a managed database (redis, mongodb,
+//     postgres, mysql).
 //   - {projectId, image, name?}: an image service (service_type_not_available
 //     until P2-7).
 //
@@ -550,7 +547,9 @@ func (s *Server) deleteServiceEnv(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if store.ReservedEnvKey(svc.ServiceType, r.PathValue("key")) {
+	// Only the generated password is protected here: an auth-disabling row
+	// (SEC-2) written before the set path refused it can still be removed.
+	if store.ManagedPasswordKey(svc.ServiceType, r.PathValue("key")) {
 		writeError(w, http.StatusBadRequest, "reserved_env_var")
 		return
 	}

@@ -32,7 +32,8 @@ func gitSub(args []string) string {
 }
 
 // fakeDocker simulates git clone (creates the repo dir with files), an
-// existing or missing buildx builder, and captures the Dockerfile at build time.
+// existing or missing buildx builder, and captures the Dockerfile (-f) at
+// build time.
 func fakeDocker(files map[string]string, builderExists bool, dockerfile *string) *testutil.FakeRunner {
 	return &testutil.FakeRunner{Handle: func(c testutil.Call) (string, error) {
 		switch {
@@ -49,7 +50,7 @@ func fakeDocker(files map[string]string, builderExists bool, dockerfile *string)
 		case c.Name == "docker" && c.Args[0] == "buildx" && c.Args[1] == "inspect" && !builderExists:
 			return "", errors.New("no builder \"cp-builder\" found")
 		case c.Name == "docker" && c.Args[0] == "buildx" && c.Args[1] == "build":
-			b, _ := os.ReadFile(filepath.Join(c.Dir, "Dockerfile"))
+			b, _ := os.ReadFile(argAfter(c.Args, "-f"))
 			*dockerfile = string(b)
 		}
 		return "", nil
@@ -62,13 +63,16 @@ func pushErr(b Builder, ctx context.Context, s Spec) error {
 	return err
 }
 
-// withClone makes the fake clone create the repo dir, as a real clone does,
-// before r's own handler runs.
+// withClone makes the fake clone create the repo dir with a Dockerfile, as
+// a real clone of such a repo does, before r's own handler runs: the build
+// then takes the Detect dockerfile path without Railpack (Task 5 STAFF-6).
 func withClone(r *testutil.FakeRunner) *testutil.FakeRunner {
 	h := r.Handle
 	r.Handle = func(c testutil.Call) (string, error) {
 		if c.Name == "git" && gitSub(c.Args) == "clone" {
-			_ = os.MkdirAll(c.Args[len(c.Args)-1], 0o750)
+			dir := c.Args[len(c.Args)-1]
+			_ = os.MkdirAll(dir, 0o750)
+			_ = os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM scratch\n"), 0o600)
 		}
 		if h == nil {
 			return "", nil
@@ -82,14 +86,14 @@ func newBuilder(r *testutil.FakeRunner) Builder {
 	return Builder{R: r, Name: "cp-builder", Memory: "2g", CPUs: 2, Log: slog.New(slog.DiscardHandler), Resolver: publicResolver}
 }
 
-func TestBuildAndPushCreatesBuilderAndGeneratesDockerfile(t *testing.T) {
+func TestBuildAndPushCreatesBuilder(t *testing.T) {
 	var dockerfile string
-	r := fakeDocker(map[string]string{"package.json": `{"scripts":{"start":"node app.js"}}`}, false, &dockerfile)
+	r := fakeDocker(map[string]string{"Dockerfile": "FROM custom\n"}, false, &dockerfile)
 	wd := filepath.Join(t.TempDir(), "dep1")
 
 	err := pushErr(newBuilder(r), context.Background(), Spec{
 		RepoURL: "https://example.com/r.git", Branch: "main", CommitSha: "abc1234",
-		ImageTag: "localhost:5001/svc:abc1234", WorkDir: wd, ServiceType: "nodejs",
+		ImageTag: "localhost:5001/svc:abc1234", WorkDir: wd, ServiceType: "app",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -105,25 +109,25 @@ func TestBuildAndPushCreatesBuilderAndGeneratesDockerfile(t *testing.T) {
 		"git " + safe + " rev-parse HEAD",
 		"docker buildx inspect cp-builder",
 		"docker buildx create --name cp-builder --driver docker-container --driver-opt memory=2g --driver-opt cpu-period=100000 --driver-opt cpu-quota=200000 --bootstrap",
-		"docker buildx build --builder cp-builder --progress plain --provenance=false --sbom=false --load -t localhost:5001/svc:abc1234 .",
+		"docker buildx build --builder cp-builder --progress plain --provenance=false --sbom=false -f " + filepath.Join(repo, "Dockerfile") + " --load -t localhost:5001/svc:abc1234 " + repo,
 		"docker push localhost:5001/svc:abc1234",
 	}
 	if got := r.Commands(); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("commands:\n%s", strings.Join(got, "\n"))
 	}
-	if !strings.Contains(dockerfile, `CMD ["sh", "-c", "npm start"]`) {
-		t.Fatalf("generated Dockerfile:\n%s", dockerfile)
+	if dockerfile != "FROM custom\n" {
+		t.Fatalf("Dockerfile at build time:\n%s", dockerfile)
 	}
 	if _, err := os.Stat(wd); !os.IsNotExist(err) {
 		t.Fatal("work dir should be removed")
 	}
 }
 
-func TestBuildAndPushReusesBuilderAndKeepsDockerfile(t *testing.T) {
+func TestBuildAndPushReusesBuilder(t *testing.T) {
 	var dockerfile string
 	r := fakeDocker(map[string]string{"Dockerfile": "FROM custom"}, true, &dockerfile)
 	err := pushErr(newBuilder(r), context.Background(), Spec{
-		RepoURL: "https://example.com/r.git", Branch: "main", CommitSha: "main", ImageTag: "img:main", WorkDir: t.TempDir() + "/w", ServiceType: "nodejs",
+		RepoURL: "https://example.com/r.git", Branch: "main", CommitSha: "main", ImageTag: "img:main", WorkDir: t.TempDir() + "/w", ServiceType: "app",
 	})
 	if err != nil || dockerfile != "FROM custom" {
 		t.Fatalf("err=%v dockerfile=%q", err, dockerfile)
@@ -145,7 +149,7 @@ func TestBuildAndPushStopsOnBuildFailure(t *testing.T) {
 		}
 		return "", nil
 	}})
-	err := pushErr(newBuilder(r), context.Background(), Spec{RepoURL: "https://example.com/r.git", Branch: "main", CommitSha: "abc1234", ImageTag: "i:abc1234", WorkDir: t.TempDir() + "/w", ServiceType: "nodejs"})
+	err := pushErr(newBuilder(r), context.Background(), Spec{RepoURL: "https://example.com/r.git", Branch: "main", CommitSha: "abc1234", ImageTag: "i:abc1234", WorkDir: t.TempDir() + "/w", ServiceType: "app"})
 	if err == nil || !strings.Contains(err.Error(), "build broke") {
 		t.Fatalf("err = %v", err)
 	}
@@ -156,52 +160,37 @@ func TestBuildAndPushStopsOnBuildFailure(t *testing.T) {
 	}
 }
 
-// SEC-1: a repo that ships a dangling Dockerfile symlink must not make the
-// worker write through it. Since CTO-7 a link out of the checkout fails the
-// build before anything is written (ErrSymlinkEscape); a dangling link that
-// stays inside it passes the guard and must still not be written through.
-func TestBuildAndPushDoesNotWriteThroughDanglingDockerfileSymlink(t *testing.T) {
+// SEC-1 / CTO-7: a Dockerfile symlink out of the checkout fails the build
+// before docker runs, and nothing is written through it. (The generated
+// Dockerfile that once could be written through such a link is gone since
+// Task 13 step 5; nothing writes into the clone any more.)
+func TestBuildAndPushRefusesEscapingDockerfileSymlink(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "victim")
-	for _, tc := range []struct {
-		target  string // link target; "" means the absolute outside path
-		victim  func(repo string) string
-		wantErr error
-	}{
-		{victim: func(string) string { return outside }, wantErr: ErrSymlinkEscape},
-		{target: "sub/victim", victim: func(repo string) string { return filepath.Join(repo, "sub", "victim") }},
-	} {
-		var repo string
+	for _, typ := range []string{"app", "docker"} {
 		r := &testutil.FakeRunner{Handle: func(c testutil.Call) (string, error) {
 			if c.Name == "git" && gitSub(c.Args) == "rev-parse" {
 				return fakeSha, nil
 			}
 			if c.Name == "git" && gitSub(c.Args) == "clone" {
-				repo = c.Args[len(c.Args)-1]
-				_ = os.MkdirAll(filepath.Join(repo, "sub"), 0o750)
-				_ = os.WriteFile(filepath.Join(repo, "package.json"), []byte(`{}`), 0o600)
-				target := tc.target
-				if target == "" {
-					target = outside
-				}
-				if err := os.Symlink(target, filepath.Join(repo, "Dockerfile")); err != nil {
+				repo := c.Args[len(c.Args)-1]
+				_ = os.MkdirAll(repo, 0o750)
+				if err := os.Symlink(outside, filepath.Join(repo, "Dockerfile")); err != nil {
 					t.Fatal(err)
-				}
-			}
-			if c.Name == "docker" && len(c.Args) > 1 && c.Args[1] == "build" {
-				if _, err := os.Lstat(tc.victim(repo)); !os.IsNotExist(err) {
-					t.Errorf("symlink target was created: %v", err)
 				}
 			}
 			return "", nil
 		}}
 		err := pushErr(newBuilder(r), context.Background(), Spec{
-			RepoURL: "https://example.com/r.git", Branch: "main", CommitSha: "abc1234", ImageTag: "img:abc1234", WorkDir: t.TempDir() + "/w", ServiceType: "nodejs",
+			RepoURL: "https://example.com/r.git", Branch: "main", CommitSha: "abc1234", ImageTag: "img:abc1234", WorkDir: t.TempDir() + "/w", ServiceType: typ,
 		})
-		if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && err != nil) {
-			t.Fatalf("target %q: err = %v, want %v", tc.target, err, tc.wantErr)
+		if !errors.Is(err, ErrSymlinkEscape) {
+			t.Fatalf("%s: err = %v", typ, err)
+		}
+		if ranDocker(r) {
+			t.Fatalf("%s: docker ran: %v", typ, r.Commands())
 		}
 		if _, err := os.Lstat(outside); !os.IsNotExist(err) {
-			t.Fatalf("symlink target was created: %v", err)
+			t.Fatalf("%s: symlink target was created: %v", typ, err)
 		}
 	}
 }
@@ -258,7 +247,7 @@ func TestBuildAndPushHidesRepoCredentials(t *testing.T) {
 		}}
 		b := newBuilder(r)
 		b.Log = slog.New(slog.NewJSONHandler(&logs, nil))
-		err := pushErr(b, context.Background(), Spec{RepoURL: url, Branch: "main", CommitSha: "abc1234", ImageTag: "img:abc1234", WorkDir: t.TempDir() + "/w", ServiceType: "nodejs"})
+		err := pushErr(b, context.Background(), Spec{RepoURL: url, Branch: "main", CommitSha: "abc1234", ImageTag: "img:abc1234", WorkDir: t.TempDir() + "/w", ServiceType: "app"})
 		if err == nil || strings.Contains(err.Error(), "ghp_") || strings.Contains(logs.String(), "ghp_") {
 			t.Fatalf("leak: err=%v logs=%s", err, logs.String())
 		}
@@ -266,9 +255,9 @@ func TestBuildAndPushHidesRepoCredentials(t *testing.T) {
 		// success run: logs carry the redacted form only
 		logs.Reset()
 		var df string
-		b = newBuilder(fakeDocker(nil, true, &df))
+		b = newBuilder(fakeDocker(map[string]string{"Dockerfile": "FROM x\n"}, true, &df))
 		b.Log = slog.New(slog.NewJSONHandler(&logs, nil))
-		if err := pushErr(b, context.Background(), Spec{RepoURL: url, Branch: "main", CommitSha: "abc1234", ImageTag: "img:abc1234", WorkDir: t.TempDir() + "/w", ServiceType: "nodejs"}); err != nil {
+		if err := pushErr(b, context.Background(), Spec{RepoURL: url, Branch: "main", CommitSha: "abc1234", ImageTag: "img:abc1234", WorkDir: t.TempDir() + "/w", ServiceType: "app"}); err != nil {
 			t.Fatal(err)
 		}
 		if strings.Contains(logs.String(), "ghp_") || !strings.Contains(logs.String(), "****@example.com") {
@@ -283,16 +272,19 @@ func TestBuildAndPushReturnsContextErrorOnCloneFailure(t *testing.T) {
 		cancel()
 		return "", errors.New("signal: killed")
 	}}
-	err := pushErr(newBuilder(r), ctx, Spec{RepoURL: "https://example.com/r.git", Branch: "main", CommitSha: "abc1234", ImageTag: "img:abc1234", WorkDir: t.TempDir() + "/w", ServiceType: "nodejs"})
+	err := pushErr(newBuilder(r), ctx, Spec{RepoURL: "https://example.com/r.git", Branch: "main", CommitSha: "abc1234", ImageTag: "img:abc1234", WorkDir: t.TempDir() + "/w", ServiceType: "app"})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
 	}
 }
 
-// gitSpec is a legacy nodejs build: these tests are about git, refs and
-// scrubbing, which every build type shares.
+// gitSpec is an app build (with withClone, of a repo with a Dockerfile):
+// these tests are about git, refs, the buildx builder, push and scrubbing,
+// which every build shares. Until Task 13 step 5 they ran as a legacy nodejs
+// build (Task 5 STAFF-6: they are the only coverage of buildx-create,
+// buildx-build and push failure scrubbing).
 func gitSpec(ref string) Spec {
-	return Spec{RepoURL: "https://example.com/r.git", Branch: "main", CommitSha: ref, ImageTag: "img:" + ref, ServiceType: "nodejs"}
+	return Spec{RepoURL: "https://example.com/r.git", Branch: "main", CommitSha: ref, ImageTag: "img:" + ref, ServiceType: "app"}
 }
 
 func countSub(cmds []string, sub string) int {
@@ -533,7 +525,9 @@ func TestBuildAndPushLegacyDefaultRef(t *testing.T) {
 			r := &testutil.FakeRunner{Handle: func(c testutil.Call) (string, error) {
 				switch {
 				case c.Name == "git" && gitSub(c.Args) == "clone":
-					_ = os.MkdirAll(c.Args[len(c.Args)-1], 0o750)
+					dir := c.Args[len(c.Args)-1]
+					_ = os.MkdirAll(dir, 0o750)
+					_ = os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM scratch\n"), 0o600)
 				case c.Name == "git" && gitSub(c.Args) == "fetch":
 					return "", errors.New("shallow fetch failed")
 				case c.Name == "git" && gitSub(c.Args) == "switch" && tc.wantErr:
@@ -563,7 +557,7 @@ func TestBuildAndPushLegacyDefaultRef(t *testing.T) {
 				}
 			}
 			built := slices.ContainsFunc(cmds, func(c string) bool {
-				return strings.Contains(c, "buildx build") && strings.HasSuffix(c, "-t img:"+tc.ref+" .")
+				return strings.Contains(c, "buildx build") && strings.Contains(c, " -t img:"+tc.ref+" ")
 			})
 			if built == tc.wantErr {
 				t.Errorf("build ran = %v, wantErr %v: %v", built, tc.wantErr, cmds)

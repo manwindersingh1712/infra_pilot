@@ -121,6 +121,28 @@ func (s *Store) UpdateServiceSource(ctx context.Context, id string, repoURL *str
 	return rowRequired(tag, err)
 }
 
+// ConvertServiceType sets a live service's type from `from` to `to` (Plan 4
+// Task 13: a legacy build type becomes app). It changes nothing and yields
+// ErrNotFound when the service is missing, soft-deleted or no longer of type
+// from. Call it inside InTx after GetServiceForUpdate.
+func (s *Store) ConvertServiceType(ctx context.Context, id, from, to string) error {
+	tag, err := s.db.Exec(ctx,
+		`UPDATE "Service" SET "serviceType" = $3::"ServiceType"
+		 WHERE "id" = $1 AND "deletedAt" IS NULL AND "serviceType"::text = $2`, id, from, to)
+	return rowRequired(tag, err)
+}
+
+// ListLegacyServices returns every live service of a legacy build type
+// (docker, nodejs, nextjs, react), oldest first (Plan 4 Task 13
+// convert-services; not owner-scoped: an operator command).
+func (s *Store) ListLegacyServices(ctx context.Context) ([]Service, error) {
+	rows, err := s.db.Query(ctx,
+		`SELECT `+serviceCols+` FROM "Service"
+		 WHERE "deletedAt" IS NULL AND "serviceType"::text IN ('docker', 'nodejs', 'nextjs', 'react')
+		 ORDER BY "createdAt", "id"`)
+	return collect(rows, err, scanService)
+}
+
 // UpdateServiceSettings replaces all of a live service's settings. Nil
 // optional fields are stored as NULL; a nil Builder, empty RestartPolicy and
 // nil RestartMaxRetries store the column defaults. The table's CHECK

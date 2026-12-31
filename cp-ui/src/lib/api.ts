@@ -194,6 +194,16 @@ export function getDetect(serviceId: string, runId: string, signal?: AbortSignal
   return apiFetch<DetectRunJSON>(`/services/${encodeURIComponent(serviceId)}/detect/${encodeURIComponent(runId)}`, { signal });
 }
 
+// convertService is POST /services/:id/convert (Plan 4 Task 13) with a done
+// detect run: dryRun answers the proposal ("What changes") without writing.
+// It never redeploys.
+export function convertService(serviceId: string, detectRunId: string, dryRun: boolean): Promise<unknown> {
+  return apiFetch<unknown>(`/services/${encodeURIComponent(serviceId)}/convert`, {
+    method: "POST",
+    body: JSON.stringify({ detectRunId, dryRun }),
+  });
+}
+
 export function deployService(serviceId: string): Promise<unknown> {
   return apiFetch(`/services/${encodeURIComponent(serviceId)}/deploy`, { method: "POST", body: JSON.stringify({ commitSha: "HEAD" }) });
 }

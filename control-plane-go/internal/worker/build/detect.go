@@ -35,6 +35,11 @@ type DetectInput struct {
 	// this Detect (STAFF-13); Task 11's detect run has no deployment.
 	ServiceID    string
 	DeploymentID string
+	// BuilderForced: the dashboard builder was forced to dockerfile (a legacy
+	// docker service, detectInput), so the stored Builder setting is ignored
+	// and the missing-Dockerfile hint does not suggest changing it (Task 13
+	// PROD-2).
+	BuilderForced bool
 }
 
 // DetectResult is the builder choice and what Railpack found. Its JSON is the
@@ -67,6 +72,12 @@ type DetectResult struct {
 	RailpackConfig string              `json:"railpackConfig,omitempty"` // "railpack.json" when present (CTO-7)
 	Ignored        []string            `json:"ignored"`                  // RepoConfig.Ignored
 	Warnings       []string            `json:"warnings"`                 // RepoConfig.Warnings
+	// LegacyImagePorts is set only by the detect preview of a legacy docker
+	// service (Plan 4 Task 13, Task 8 PROD-2): the EXPOSEd ports of its last
+	// deployed image, sorted ([] when it EXPOSEs none). Absent when the
+	// service never deployed or the image could not be inspected; a build's
+	// buildInfo never has it.
+	LegacyImagePorts *[]int `json:"legacyImagePorts,omitempty"`
 	// PlanSecrets are the Railpack plan's secret ids, sorted (names only,
 	// never values; Task 6 STAFF-1). Railpack's frontend requires every one,
 	// so buildx gets exactly these. Not part of the JSON (not stored).
@@ -245,7 +256,7 @@ func (b Builder) Detect(ctx context.Context, in DetectInput) (DetectResult, erro
 	}
 	switch {
 	case builder == BuilderDockerfile && dockerfileState == fileMissing:
-		return DetectResult{}, failDetect(sc.hint(missingDockerfileHint(eff, dockerfile)))
+		return DetectResult{}, failDetect(sc.hint(missingDockerfileHint(eff, dockerfile, in.BuilderForced)))
 	case builder == BuilderDockerfile && dockerfileState == fileNotRegular:
 		return DetectResult{}, failDetect(sc.hint(notRegularHint(dockerfile)))
 	case builder == BuilderDockerfile, builder == svcconfig.DefaultBuilder && dockerfileState == fileRegular:
@@ -324,10 +335,13 @@ func fileState(root *os.Root, name string) fileKind {
 
 // missingDockerfileHint is the Task 5 PROD-1 wording; path is relative to
 // the root directory. When a repo config file chose the builder, it says so.
-func missingDockerfileHint(eff svcconfig.Effective, path string) string {
+func missingDockerfileHint(eff svcconfig.Effective, path string, builderForced bool) string {
 	if src := eff.Origin["builder"]; src != "" && src != svcconfig.OriginDashboard && src != svcconfig.OriginDefault {
 		return src + " sets the builder to DOCKERFILE, but no Dockerfile was found at " + path +
 			". Add a Dockerfile there, or change build.builder in " + src + "." // PROD-5 (b)
+	}
+	if builderForced {
+		return "No Dockerfile found at " + path + ". Add one to the repository, or change Dockerfile Path in Settings."
 	}
 	return "No Dockerfile found at " + path + ". Add one to the repository, or change Dockerfile Path or the builder in Settings."
 }

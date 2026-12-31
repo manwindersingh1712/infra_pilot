@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"infrapilot/internal/store"
 	"infrapilot/internal/testutil"
@@ -333,6 +335,48 @@ func TestSetEnvRefusesBadPortForApp(t *testing.T) {
 	expectStatus(t, hs.do("POST", base, tok, map[string]any{"key": "OTHER_PORT", "value": "abc"}), 200)
 	node := testutil.Seed(t, hs.st, store.TypeNodejs)
 	expectStatus(t, hs.do("POST", "/services/"+node.ServiceID+"/env", hs.token(node.UserID), map[string]any{"key": "PORT", "value": "abc"}), 200)
+}
+
+// Plan 4 Part 1 gate SEC-G1/STAFF-2: the PORT check reads the type under
+// the service's row lock. A conversion to app that holds the lock when the
+// write arrives commits first, so a bad PORT is refused (before the fix the
+// check read the committed nodejs row and the write succeeded).
+func TestSetEnvPortCheckWaitsForTheRowLock(t *testing.T) {
+	hs := newHarness(t)
+	ctx := context.Background()
+	f := testutil.Seed(t, hs.st, store.TypeNodejs)
+	tok := hs.token(f.UserID)
+	var rec *httptest.ResponseRecorder
+	done := make(chan struct{})
+	err := hs.st.InTx(ctx, func(tx *store.Store) error {
+		if _, err := tx.GetServiceForUpdate(ctx, f.ServiceID); err != nil {
+			return err
+		}
+		if err := tx.ConvertServiceType(ctx, f.ServiceID, store.TypeNodejs, store.TypeApp); err != nil {
+			return err
+		}
+		go func() {
+			defer close(done)
+			rec = hs.do("POST", "/services/"+f.ServiceID+"/env", tok, map[string]any{"key": "PORT", "value": "abc"})
+		}()
+		select {
+		case <-done:
+			t.Error("the env write did not wait for the row lock")
+		case <-time.After(500 * time.Millisecond):
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "invalid_port_variable") {
+		t.Fatalf("PORT=abc after the conversion: %d %s", rec.Code, rec.Body.String())
+	}
+	vars, err := hs.st.ListEnvVars(ctx, f.ServiceID)
+	if err != nil || len(vars) != 0 {
+		t.Fatalf("a refused PORT was stored: %v %v", vars, err)
+	}
 }
 
 // Fix round 1 PROD-1: PATCH changes repoUrl and branch with create's checks;

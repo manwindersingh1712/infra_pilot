@@ -30,11 +30,13 @@ export function defaultView(status: string | undefined, entries: Pick<LogEntry, 
 }
 
 // The [code] tags Infra Pilot puts at the end of its [error] lines
-// (internal/workflows activities.go and predeploy.go).
+// (internal/workflows activities.go and predeploy.go). No repo_host_forbidden:
+// ruling 4 tags a forbidden host [repo_unreachable] so tenants cannot tell the
+// two apart (Plan 4 Part 1 gate STAFF-8).
 export const KNOWN_CODE_TAGS: ReadonlySet<string> = new Set([
-  "invalid_build_source", "worker_misconfigured", "repo_unreachable", "repo_host_forbidden", "build_timeout", "build_failed",
+  "invalid_build_source", "worker_misconfigured", "repo_unreachable", "build_timeout", "build_failed",
   "push_failed", "clone_failed", "detect_failed", "invalid_root_directory", "repo_too_large", "invalid_port_variable",
-  "invalid_target_port", "invalid_spec", "health_check_failed", "predeploy_failed",
+  "invalid_target_port", "invalid_spec", "health_check_failed", "predeploy_failed", "builder_removed",
 ]);
 
 const SUMMARY_SOURCES: ReadonlySet<string> = new Set(["build", "predeploy", "system"]);

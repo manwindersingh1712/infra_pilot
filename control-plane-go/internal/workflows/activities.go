@@ -300,7 +300,9 @@ func (a *Activities) BuildImage(ctx context.Context, in BuildInput) (BuildOutput
 	}
 	svcconfig.Normalize(&job.Settings)
 	var env map[string]string
-	if build.UsesDetect(job.ServiceType) {
+	// A removed JS type (nodejs, nextjs, react) gets no variables: its build
+	// fails at once with builder_removed (Plan 4 Task 13 step 5).
+	if !build.RemovedBuildType(job.ServiceType) {
 		// Plaintext stays in this activity: Detect only scrubs these values
 		// from its output (Task 6 passes them to the build as secrets).
 		if env, err = a.decryptedEnv(ctx, job.ServiceID); err != nil {
@@ -425,6 +427,10 @@ func buildError(err error, attempt int32) error {
 	var unreachable *build.RepoUnreachableError
 	var resolveErr *gitsrc.ResolveError
 	switch {
+	case errors.Is(err, build.ErrBuilderRemoved):
+		// Plan 4 Task 13 step 5: the same row fails the same way until it
+		// is converted.
+		return temporal.NewNonRetryableApplicationError(build.ErrBuilderRemoved.Error(), "BuilderRemoved", nil)
 	case errors.Is(err, build.ErrSymlinkEscape):
 		return temporal.NewNonRetryableApplicationError("invalid_build_source: symlink points outside the repository", "InvalidSource", nil)
 	case errors.Is(err, build.ErrInvalidRoot):
@@ -477,6 +483,7 @@ func buildError(err error, attempt int32) error {
 // tail, an exit code or a resolver answer. lib/errors.ts (Task 12) uses the
 // same sentences.
 const (
+	msgBuilderRemoved     = "This service uses the old Node/Next/React builder, which has been removed. Click Switch to auto-detect on the service, then deploy again. [builder_removed]"
 	msgSymlink            = "The repository has a symlink that points outside it; remove or fix the link. [invalid_build_source]"
 	msgWorkerMisconfig    = "The build server is misconfigured; this is not a problem with your app. Contact the operator. [worker_misconfigured]"
 	msgRepoNotFound       = "Repository not found, or it is private. Check the URL and branch; private repositories are not supported yet. [repo_unreachable]"
@@ -516,6 +523,8 @@ func failureLines(err, mapped error, summary, last bool) []build.Hint {
 		return []build.Hint{{Text: msg}}
 	}
 	switch {
+	case errors.Is(err, build.ErrBuilderRemoved):
+		return one(msgBuilderRemoved)
 	case errors.Is(err, build.ErrSymlinkEscape):
 		return one(msgSymlink)
 	case errors.Is(err, build.ErrInvalidRoot):

@@ -10,10 +10,14 @@ import {
   originBadge, parseDetectResult, pollDetectRun, startErrorMessage,
 } from "../src/lib/detect.ts";
 import {
-  FIELD_LABELS, defaultServiceName, displayValue, formFromService, sourceProblem, settingsDiff, settingsError, settingsErrorText, targetPortFromWarning, type ServiceJSON,
+  FIELD_LABELS, VARIABLES_HELP_LEGACY_DOCKER_PORT, defaultServiceName, displayValue, formFromService, sourceProblem, settingsDiff, settingsError, settingsErrorText, targetPortFromWarning, type ServiceJSON,
 } from "../src/lib/settings.ts";
+import {
+  CHANGE_BUILDER, CHANGE_NODE_ENV, CHANGE_NO_SINGLE_PORT, CHANGE_PORT_VARIABLE, CONVERT_BANNER_DOCKER, CONVERT_BANNER_JS, CONVERT_FAILED_NOTE, CONVERT_FAILED_NOTE_JS, NOTHING_CHANGES_NOTE,
+  changeTargetPort, convertBannerText, convertErrorMessage, convertFailedNote, parseConvertAnswer, whatChangesLines,
+} from "../src/lib/convert.ts";
 import { defaultView, failureSummary, filterView, isWorkerPredeployLine, lineKind, noSummaryText } from "../src/lib/deployLogs.ts";
-import { isLegacyBuildType, isManagedDb, needsRepo, nodeStatus, usesLegacyGenerator } from "../src/lib/serviceActions.ts";
+import { isLegacyBuildType, isManagedDb, isRemovedBuilderType, needsRepo, nodeStatus } from "../src/lib/serviceActions.ts";
 import {
   DEFAULT_RATE_LIMIT_WAIT_S, MAX_SILENT_IN_WINDOW, SILENT_WINDOW_MS, recentSilent, FAILED_OPENS_BEFORE_HINT, HIDDEN_STALE_MS, MAX_LINES, MIN_RESTART_GAP_MS, STABLE_MS,
   TOO_MANY_STREAMS_MESSAGE, attemptsAfterClose, backoffDelay, bufferAppend, bufferMerge, bufferReset,
@@ -972,6 +976,7 @@ await check("humanizeApiError matches the code before ':' and knows the Plan 4 c
     "detect_not_applicable", "detect_run_not_found", "invalid_port_variable", "detect_failed", "invalid_root_directory",
     "invalid_build_source", "repo_unreachable", "repo_host_forbidden", "repo_too_large", "worker_misconfigured", "detect_unavailable",
     "detect_timeout", "build_failed", "build_timeout", "predeploy_failed", "health_check_failed", "invalid_spec", "invalid_target_port",
+    "builder_removed",
   ]) {
     const m = humanizeApiError(new ApiError(418, c));
     assert.notEqual(m, fallback, `${c} has no message of its own`);
@@ -1207,9 +1212,6 @@ await check("one managed-database helper for all four types", () => {
   for (const t of ["postgres", "mysql", "redis", "mongodb"]) assert.equal(isManagedDb(t), true, t);
   for (const t of ["app", "image", "docker", "nodejs", "nextjs", "react", ""]) assert.equal(isManagedDb(t), false, t);
   for (const t of ["docker", "nodejs", "nextjs", "react"]) assert.equal(isLegacyBuildType(t), true, t);
-  // Only the JS types use the old generator; docker builds through Detect (STAFF-3).
-  for (const t of ["nodejs", "nextjs", "react"]) assert.equal(usesLegacyGenerator(t), true, t);
-  for (const t of ["docker", "app", "image", "redis", "postgres"]) assert.equal(usesLegacyGenerator(t), false, t);
   assert.equal(isLegacyBuildType("app"), false);
   assert.equal(needsRepo("app"), true);
   assert.equal(needsRepo("react"), true);
@@ -1258,6 +1260,8 @@ await check("failureSummary: last [error] of build/predeploy/system, tagged line
   assert.equal(failureSummary([L("system", "[error] b", 9), L("system", "[error] a", 3)]), "b");
   // Unknown tags count as untagged; within build, tagged beats a later untagged line.
   assert.equal(failureSummary([L("build", "[error] y [build_failed]", 0), L("build", "[error] x [made_up]", 1)]), "y [build_failed]");
+  // Task 13 step 5: the worker's builder_removed line is a known tag.
+  assert.equal(failureSummary([L("build", "[error] Switch it to auto-detect. [builder_removed]", 0)]), "Switch it to auto-detect. [builder_removed]");
   assert.equal(
     noSummaryText("dep1"),
     "This log does not show why it failed (older lines may have expired). Try deploying again; if it keeps failing, contact the operator with deployment ID dep1."
@@ -1305,6 +1309,70 @@ await check("lineKind styles Infra Pilot's own lines only", () => {
   assert.equal(lineKind({ source: "stdout", message: "[error] app" }), "plain");
   assert.equal(lineKind({ source: "build", message: "#5 RUN npm ci" }), "plain");
   assert.equal(parseLogEvent(JSON.stringify({ message: "m", timestamp: "x", source: "predeploy" }))?.source, "predeploy");
+});
+
+await check("conversion banner texts (Task 12 Product, final)", () => {
+  // Plan 4 Part 1 gate PROD-G1: the JS builder is gone, so the banner and the failed note say so.
+  assert.equal(convertBannerText("nodejs"), "This service uses the old Node/Next/React builder, which has been removed. It cannot deploy until you switch it to auto-detect. Switching shows the build first and does not redeploy.");
+  assert.equal(CONVERT_FAILED_NOTE_JS, "Fix the repository or Settings and try again. Until then this service cannot deploy; the running version keeps serving.");
+  for (const t of ["nodejs", "nextjs", "react"]) assert.equal(convertFailedNote(t), CONVERT_FAILED_NOTE_JS);
+  assert.equal(convertFailedNote("docker"), CONVERT_FAILED_NOTE);
+  assert.equal(CONVERT_FAILED_NOTE, "Fix the repository or Settings and try again; the service keeps building with the old builder until then.");
+  // PROD-G2: one builder_removed sentence (the worker's [error] line says the same).
+  assert.equal(humanizeApiError(new ApiError(409, "builder_removed")),
+    "This service uses the old Node/Next/React builder, which has been removed. Click Switch to auto-detect on the service, then deploy again.");
+  // STAFF-4/PROD-G3: no Deploy button for the removed builder types.
+  for (const t of ["nodejs", "nextjs", "react"]) assert.equal(isRemovedBuilderType(t), true);
+  for (const t of ["docker", "app", "image", "redis", "mongodb", ""]) assert.equal(isRemovedBuilderType(t), false);
+  assert.equal(convertBannerText("nextjs"), CONVERT_BANNER_JS);
+  assert.equal(convertBannerText("react"), CONVERT_BANNER_JS);
+  assert.equal(convertBannerText("docker"), "Built with the old Dockerfile builder. Switch to auto-detect to get a PORT variable, the Target port setting and port discovery. The image is still built the same way.");
+  assert.equal(CONVERT_BANNER_DOCKER, convertBannerText("docker"));
+  for (const t of ["app", "image", "redis", "mongodb", ""]) assert.equal(convertBannerText(t), null);
+  assert.equal(humanizeApiError(new ApiError(409, "detect_stale")), "This detection is more than an hour old. Run it again, then convert.");
+  assert.equal(humanizeApiError(new ApiError(409, "detect_not_done")), "This detection has not finished or did not succeed. Run it again, then convert.");
+  assert.equal(humanizeApiError(new ApiError(409, "convert_not_applicable")),
+    "This service already uses auto-detect, so there is nothing to convert. Reload the page to see its current settings.");
+  assert.equal(VARIABLES_HELP_LEGACY_DOCKER_PORT, "This service still uses the old port rules: the running service gets `NODE_ENV=production` and no `PORT`, and traffic goes to the lowest port its image EXPOSEs (3080 if it EXPOSEs none). Switch to auto-detect to get `PORT` and Target port.");
+  assert.equal(NOTHING_CHANGES_NOTE, "Your app keeps its port and variables. The new builder is used from the next deploy.");
+  // PROD-4: invalid_settings names the field by its label, never the server message.
+  assert.equal(convertErrorMessage(new ApiError(400, "invalid_settings", undefined, "healthcheckPath", "healthcheckPath must start with /")),
+    "One of this service's saved settings is not valid (Healthcheck path). Fix it in Settings, then try again.");
+  assert.equal(convertErrorMessage(new ApiError(400, "invalid_settings", undefined, "bogus", "x")),
+    "One of this service's saved settings is not valid. Fix it in Settings, then try again.");
+  assert.equal(convertErrorMessage(new ApiError(409, "detect_stale")), "This detection is more than an hour old. Run it again, then convert.");
+  for (const c of ["detect_not_done", "convert_not_applicable", "invalid_port_variable", "service_not_found", "detect_run_not_found"]) {
+    assert.ok(!humanizeApiError(new ApiError(409, c)).startsWith("Something went wrong"), c);
+  }
+});
+
+await check("What changes lines: each only when the server sends it, in order", () => {
+  assert.equal(changeTargetPort(3000), "Target port will be set to 3000, the port your image declares.");
+  assert.equal(CHANGE_NO_SINGLE_PORT, "Your image declares no single port: the app will get PORT=8080 (Infra Pilot finds another port and warns if the app ignores it).");
+  assert.equal(CHANGE_NODE_ENV, "NODE_ENV=production will no longer be set; add it under Variables if your app needs it.");
+  assert.equal(CHANGE_PORT_VARIABLE, "Your app will get a PORT variable (8080) and should listen on 0.0.0.0:$PORT; Railpack's start command does this for most apps.");
+  assert.equal(CHANGE_BUILDER, "Builder will be set to Dockerfile, which this service builds with today (the old builder ignored the saved Builder setting).");
+  assert.deepEqual(whatChangesLines([{ code: "builder_dockerfile" }, { code: "target_port", port: 80 }]), [CHANGE_BUILDER, changeTargetPort(80)]);
+  // docker with one EXPOSE
+  assert.deepEqual(whatChangesLines([{ code: "target_port", port: 3000 }, { code: "node_env_dropped" }]), [changeTargetPort(3000), CHANGE_NODE_ENV]);
+  // docker without a single EXPOSE, plus a repo notice
+  const notice = "railway.json sets deploy.healthcheckPath=/health: deploys now wait for it.";
+  assert.deepEqual(whatChangesLines([{ code: "no_single_port" }, { code: "node_env_dropped" }, { code: "repo_config", text: notice }]),
+    [CHANGE_NO_SINGLE_PORT, CHANGE_NODE_ENV, notice]);
+  // JS types
+  assert.deepEqual(whatChangesLines([{ code: "port_variable" }]), [CHANGE_PORT_VARIABLE]);
+  assert.deepEqual(whatChangesLines([]), []);
+  // bad port, unknown code, unsafe or missing notice text: skipped
+  assert.deepEqual(whatChangesLines([{ code: "target_port", port: 0 }, { code: "target_port", port: 70000 }, { code: "target_port", port: 80.5 }, { code: "target_port" },
+    { code: "mystery", text: "x" }, { code: "repo_config", text: "a\nb" }, { code: "repo_config", text: "x\u001b[2J" }, { code: "repo_config", text: "bidi \u202e" },
+    { code: "repo_config", text: "y".repeat(301) }, { code: "repo_config" }]), []);
+});
+
+await check("parseConvertAnswer reads the convert response", () => {
+  const a = parseConvertAnswer({ service: { id: "s", serviceType: "app" }, applied: true, proposal: { settings: {}, changes: [{ code: "target_port", port: 3000, text: "t" }, { nope: 1 }, "x"] } });
+  assert.deepEqual(a, { applied: true, serviceType: "app", changes: [{ code: "target_port", port: 3000, text: "t" }] });
+  assert.deepEqual(parseConvertAnswer({ service: { serviceType: "docker" }, applied: false })?.changes, []);
+  for (const bad of [null, [], {}, { applied: "yes", service: { serviceType: "app" } }, { applied: true, service: {} }]) assert.equal(parseConvertAnswer(bad), null);
 });
 
 console.log(`ok: ${passed} checks passed`);

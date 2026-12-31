@@ -178,11 +178,13 @@ func TestBuildAndPushDockerfileArgv(t *testing.T) {
 }
 
 // docker without a Dockerfile is a detect failure now, before any docker command.
+// The hint does not suggest the builder setting: a legacy docker service
+// ignores it (Task 13 PROD-2).
 func TestBuildAndPushDockerTypeNeedsADockerfile(t *testing.T) {
 	r := newDetectRunner(t, "express", "express", nil)
 	_, err := newRailpackBuilder(r.FakeRunner).BuildAndPush(context.Background(), appSpec(t, store.TypeDocker))
 	df := detectFailed(t, err)
-	if !slices.Equal(df.Hints, []string{"No Dockerfile found at Dockerfile. Add one to the repository, or change Dockerfile Path or the builder in Settings."}) {
+	if !slices.Equal(df.Hints, []string{"No Dockerfile found at Dockerfile. Add one to the repository, or change Dockerfile Path in Settings."}) {
 		t.Fatalf("hints %q", df.Hints)
 	}
 	if ranDocker(r.FakeRunner) || len(prepareCalls(r.FakeRunner)) != 0 {
@@ -203,35 +205,32 @@ func TestBuildAndPushRepoConfigBuilderWinsForDocker(t *testing.T) {
 	}
 }
 
-// Legacy types keep the generated Dockerfile and today's argv; Detect never runs.
-func TestBuildAndPushLegacyReactKeepsGeneratedDockerfile(t *testing.T) {
-	r := newDetectRunner(t, "vite-spa", "vite-spa", nil)
-	var dockerfile string
-	h := r.Handle
-	r.Handle = func(c testutil.Call) (string, error) {
-		if c.Name == "docker" && len(c.Args) > 1 && c.Args[1] == "build" {
-			b, _ := os.ReadFile(filepath.Join(c.Dir, "Dockerfile"))
-			dockerfile = string(b)
+// Task 13 step 5: the JS types' generated Dockerfiles are gone. A leftover
+// nodejs/nextjs/react row fails with ErrBuilderRemoved before anything runs
+// (no clone, no work dir); a legacy docker service still builds (above).
+func TestBuildAndPushRemovedJSTypes(t *testing.T) {
+	for _, typ := range []string{store.TypeNodejs, store.TypeNextjs, store.TypeReact} {
+		r := newDetectRunner(t, "vite-spa", "vite-spa", nil)
+		s := appSpec(t, typ)
+		s.BuildEnv = map[string]string{"NPM_TOKEN": sentinel}
+		_, err := newRailpackBuilder(r.FakeRunner).BuildAndPush(context.Background(), s)
+		if !errors.Is(err, ErrBuilderRemoved) || err.Error() != ErrBuilderRemoved.Error() {
+			t.Fatalf("%s: err = %v", typ, err)
 		}
-		return h(c)
+		if cmds := r.Commands(); len(cmds) != 0 {
+			t.Fatalf("%s: ran %v", typ, cmds)
+		}
+		if _, err := os.Stat(s.WorkDir); !os.IsNotExist(err) {
+			t.Fatalf("%s: work dir was touched", typ)
+		}
+		if !RemovedBuildType(typ) {
+			t.Fatalf("%s is not a removed type", typ)
+		}
 	}
-	s := appSpec(t, store.TypeReact)
-	s.Settings.StartCommand = sp("echo never used")
-	res, err := newRailpackBuilder(r.FakeRunner).BuildAndPush(context.Background(), s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"buildx", "build", "--builder", "cp-builder", "--progress", "plain", "--provenance=false", "--sbom=false", "--load", "-t", "img:abc1234", "."}; !slices.Equal(r.buildArgs, want) {
-		t.Fatalf("argv %q", r.buildArgs)
-	}
-	if r.buildDir != filepath.Join(s.WorkDir, "repo") || !strings.Contains(dockerfile, "nginx:alpine") || strings.Contains(dockerfile, "never used") {
-		t.Fatalf("dir %q dockerfile:\n%s", r.buildDir, dockerfile)
-	}
-	if len(prepareCalls(r.FakeRunner)) != 0 || res.Detect.Builder != "" {
-		t.Fatalf("legacy build ran Detect: %+v", res.Detect)
-	}
-	if info, err := res.Detect.BuildInfo(); err != nil || info != nil {
-		t.Fatalf("legacy build info %s, %v", info, err)
+	for _, typ := range []string{store.TypeApp, store.TypeDocker, store.TypeImage, store.TypeRedis, ""} {
+		if RemovedBuildType(typ) {
+			t.Fatalf("%q must not be a removed type", typ)
+		}
 	}
 }
 

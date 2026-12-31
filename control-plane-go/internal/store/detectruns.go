@@ -146,12 +146,33 @@ func (s *Store) GetDetectRunForOwner(ctx context.Context, userID, serviceID, run
 		runID, serviceID, userID))
 }
 
-// DeleteUnfinishedDetectRuns deletes the service's queued or running run, so
-// a settings change supersedes a preview of the old settings (Task 11 fix
-// round 2, R2-1); its workflow treats the missing row as superseded.
-func (s *Store) DeleteUnfinishedDetectRuns(ctx context.Context, serviceID string) error {
-	_, err := s.db.Exec(ctx,
-		`DELETE FROM "DetectRun" WHERE "serviceId" = $1 AND "status" IN ('queued', 'running')`, serviceID)
+// GetServiceDetectRun returns run runID of service serviceID (no owner
+// check: the caller already checked the service) and whether it finished
+// less than maxAge ago (its updatedAt, database clock). ErrNotFound when the
+// run is missing or belongs to another service. Plan 4 Task 13: a
+// conversion needs a done run at most an hour old.
+func (s *Store) GetServiceDetectRun(ctx context.Context, serviceID, runID string, maxAge time.Duration) (DetectRun, bool, error) {
+	var fresh bool
+	var r DetectRun
+	var result []byte
+	err := s.db.QueryRow(ctx,
+		`SELECT `+detectRunCols+`, "updatedAt" > now() - $3::bigint * interval '1 millisecond'
+		 FROM "DetectRun" WHERE "id" = $1 AND "serviceId" = $2`,
+		runID, serviceID, maxAge.Milliseconds()).Scan(&r.ID, &r.ServiceID, &r.Status, &result,
+		&r.CreatedAt.Time, &r.UpdatedAt.Time, &r.Stale, &fresh)
+	if result != nil {
+		r.Result = json.RawMessage(result)
+	}
+	return r, fresh, noRows(err)
+}
+
+// DeleteDetectRuns deletes every detect run of the service, so a settings
+// change supersedes a preview of the old settings (Task 11 fix round 2,
+// R2-1): an unfinished run's workflow treats the missing row as superseded,
+// and a finished run can no longer drive a conversion (Plan 4 Task 13
+// STAFF-2 / SEC-1; convert then answers detect_run_not_found).
+func (s *Store) DeleteDetectRuns(ctx context.Context, serviceID string) error {
+	_, err := s.db.Exec(ctx, `DELETE FROM "DetectRun" WHERE "serviceId" = $1`, serviceID)
 	return err
 }
 

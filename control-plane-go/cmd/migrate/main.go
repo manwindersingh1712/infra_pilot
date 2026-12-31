@@ -1,5 +1,6 @@
-// Command migrate manages the Postgres schema: `migrate up`, `migrate status`, `migrate baseline` or
-// `migrate encrypt-env [--dry-run] [--yes] [--allow-suspect] [--print-key-fingerprint]`.
+// Command migrate manages the Postgres schema: `migrate up`, `migrate status`, `migrate baseline`,
+// `migrate encrypt-env [--dry-run] [--yes] [--allow-suspect] [--print-key-fingerprint]` or
+// `migrate convert-services [--dry-run] | --apply --ids a,b | --apply --all-clean` (Plan 4 Task 13).
 package main
 
 import (
@@ -60,9 +61,14 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		// Validates the key before it connects to the database.
 		return runEncryptEnv(ctx, args[1:], os.Getenv, connectDB, stdout)
 	}
+	if len(args) >= 1 && args[0] == "convert-services" {
+		loadDotenv(stdout)
+		return runConvertServices(ctx, args[1:], os.Getenv, connectDB, stdout)
+	}
 	_ = godotenv.Load()
 	if len(args) != 1 {
-		return errors.New("usage: migrate up|status|baseline, or migrate encrypt-env [--dry-run] [--yes] [--allow-suspect] [--print-key-fingerprint]")
+		return errors.New("usage: migrate up|status|baseline, or migrate encrypt-env [--dry-run] [--yes] [--allow-suspect] [--print-key-fingerprint], " +
+			"or migrate convert-services [--dry-run] | --apply --ids <id,...> | --apply --all-clean")
 	}
 	dbURL := os.Getenv("DATABASE_URL")
 	if dbURL == "" {
@@ -86,7 +92,7 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	case "baseline":
 		return db.MarkBaseline(ctx, pool)
 	default:
-		return fmt.Errorf("unknown command %q (want up|status|baseline|encrypt-env)", args[0])
+		return fmt.Errorf("unknown command %q (want up|status|baseline|encrypt-env|convert-services)", args[0])
 	}
 }
 

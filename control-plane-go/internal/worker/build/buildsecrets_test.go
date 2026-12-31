@@ -292,28 +292,6 @@ func TestBuildAndPushDockerfileSecrets(t *testing.T) {
 	}
 }
 
-// Legacy generator types get no build secrets (Task 6 legacy rule): no
-// --secret, no secrets-hash, buildx through Run.
-func TestBuildAndPushLegacyGetsNoSecrets(t *testing.T) {
-	r := fakeDocker(map[string]string{"package.json": `{"scripts":{"start":"node app.js"}}`}, true, new(string))
-	b := newBuilder(r)
-	b.SecretsHashKey = testHashKey
-	s := appSpec(t, store.TypeNodejs)
-	s.BuildEnv = map[string]string{"NPM_TOKEN": sentinel}
-	if _, err := b.BuildAndPush(context.Background(), s); err != nil {
-		t.Fatal(err)
-	}
-	bx := callsNamed(r, isBuildx)
-	if len(bx) != 1 || bx[0].Env != nil {
-		t.Fatalf("buildx calls %v", bx)
-	}
-	for _, a := range bx[0].Args {
-		if a == "--secret" || strings.HasPrefix(a, "secrets-hash=") || strings.Contains(a, sentinel) {
-			t.Fatalf("legacy argv %q", bx[0].Args)
-		}
-	}
-}
-
 // runOnly is a Runner without RunEnv.
 type runOnly struct{ r *testutil.FakeRunner }
 

@@ -147,6 +147,7 @@ func (s *Server) routes(mux router) {
 	mux.Handle("PATCH /services/{id}/settings", s.private(s.updateSettings))
 	mux.Handle("POST /services/{id}/detect", s.private(userLimited(s.detectLimit, s.startDetect)))
 	mux.Handle("GET /services/{id}/detect/{runId}", s.private(s.getDetect))
+	mux.Handle("POST /services/{id}/convert", s.private(s.convertService)) // Plan 4 Task 13
 
 	mux.Handle("GET /projects/{id}/canvas", s.private(s.getCanvas))
 	mux.Handle("PUT /projects/{id}/canvas", s.private(s.updateCanvas))

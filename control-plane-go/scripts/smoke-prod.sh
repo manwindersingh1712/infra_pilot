@@ -20,13 +20,27 @@
 # goes through Caddy with its local CA (CADDY_TLS_ISSUER=internal; curl trusts
 # that CA's root only): /readyz on the API host, the built UI on the APP host,
 # CORS, HTTP->HTTPS redirect, HSTS/frame-ancestors/cache headers, "worker up", Temporal namespace `default`,
-# hardening flags, a real nodejs deploy, a stream ticket plus the SSE `history`
-# event, the tenant app through Caddy's plain-HTTP catch-all -> nginx, and
-# rate-limit keying on the client rather than on Caddy. On exit (trap) the
-# deployed service is deleted with purgeData=true (leftover app objects are
-# then removed by their labels/names, this run's IDs only), the smoke buildx
-# builder removed, and the project taken down with ITS OWN volumes after
-# checking every volume name carries the project prefix.
+# hardening flags, the worker's /tmp mounted noexec (and a binary copied there
+# refused), the baked mise linked into /tmp/railpack/mise (CTO-1), summary-mode
+# build logs; then, through Caddy, an app service created with the Plan 4
+# body (repoUrl + root directory, no type): a detect run that finishes with
+# Railpack and the node provider, a real Railpack build and deploy inside the
+# worker image (builder=railpack, no mise downloaded into /tmp), the tenant app
+# through Caddy's plain-HTTP catch-all -> nginx; one failing build (a
+# buildCommand that exits 1) whose build log holds only [info]/[hint]/[error]
+# lines with no BuildKit output and no exit code, both in Redis (worker side)
+# and through the API (?sources=build); the in-image git honouring the clone
+# pin (http.curloptResolve to 127.0.0.1: curl tries only that address); a
+# stream ticket plus the SSE `history` event; and rate-limit keying on the
+# client rather than on Caddy. On exit (trap) both services are deleted with
+# purgeData=true (leftover app objects are then removed by their
+# labels/names, this run's IDs only), the smoke buildx builder removed, and
+# the project taken down with ITS OWN volumes after checking every volume
+# name carries the project prefix.
+#
+# Needs roughly 10 GB of free disk (api, worker and caddy images, the
+# Railpack frontend and node base images in the smoke builder) and outbound
+# HTTPS (github.com, ghcr.io, registry.npmjs.org, mise version hosts).
 #
 # Environment (all optional):
 #   SMOKE_PROJECT    compose project (default cp-prodsmoke; never control-plane)
@@ -34,9 +48,11 @@
 #   SMOKE_REGISTRY_PORT 15001  SMOKE_UI_PORT 18233
 #   SMOKE_API_HOST api.prodsmoke.test  SMOKE_APP_HOST app.prodsmoke.test
 #   SMOKE_EDGE_NET_PREFIX 10.253.153  (edge network <prefix>.0/28, Caddy <prefix>.2)
-#   SMOKE_REPO       repo to deploy (default https://github.com/fishcharlie/HelloWorldExpressServer)
-#   SMOKE_BRANCH     branch (default master)
-#   SMOKE_DEADLINE_SECONDS 600   how long to wait for `deployed`
+#   SMOKE_REPO       repo to deploy (default https://github.com/manwindersingh1712/infra-pilot-fixtures)
+#   SMOKE_BRANCH     branch (default main)
+#   SMOKE_ROOT_DIR   root directory in the repo (default express; "" for the repo root)
+#   SMOKE_EXPECT     text the deployed app's / must contain (default "express ok")
+#   SMOKE_DEADLINE_SECONDS 900   how long to wait for a deployment to finish
 #   SMOKE_KEEP=1     keep the stack and temp dir on exit (debugging)
 #   SMOKE_CONFIG_ONLY=1  stop after the isolation check (starts nothing)
 set -euo pipefail
@@ -49,9 +65,11 @@ UI_PORT="${SMOKE_UI_PORT:-18233}"
 API_HOST="${SMOKE_API_HOST:-api.prodsmoke.test}"
 APP_HOST="${SMOKE_APP_HOST:-app.prodsmoke.test}"
 EDGE_NET_PREFIX="${SMOKE_EDGE_NET_PREFIX:-10.253.153}"
-REPO="${SMOKE_REPO:-https://github.com/fishcharlie/HelloWorldExpressServer}"
-BRANCH="${SMOKE_BRANCH:-master}"
-DEADLINE="${SMOKE_DEADLINE_SECONDS:-600}"
+REPO="${SMOKE_REPO:-https://github.com/manwindersingh1712/infra-pilot-fixtures}"
+BRANCH="${SMOKE_BRANCH:-main}"
+ROOT_DIR="${SMOKE_ROOT_DIR-express}"
+EXPECT="${SMOKE_EXPECT:-express ok}"
+DEADLINE="${SMOKE_DEADLINE_SECONDS:-900}"
 DEV_PORTS=(80 443 5001 5173 5432 6380 7233 8080 8123 8233 9009 9090 9091)
 BUILDER="${P}-builder"
 NGINX="${P}-nginx"
@@ -62,6 +80,10 @@ step() { echo "smoke: $*"; }
 # --- guards -------------------------------------------------------------
 [[ "$P" =~ ^[a-z][a-z0-9-]{2,30}$ ]] || die "SMOKE_PROJECT must match ^[a-z][a-z0-9-]{2,30}\$ (got '$P')"
 case "$P" in control-plane|controlplane|cp) die "refusing to use the dev project name '$P'";; esac
+[[ "$REPO" =~ ^https://[A-Za-z0-9.-]+/[A-Za-z0-9._/-]+$ ]] || die "SMOKE_REPO must be a plain https URL (got '$REPO')"
+[[ "$BRANCH" =~ ^[A-Za-z0-9._/-]{1,100}$ ]] || die "bad SMOKE_BRANCH '$BRANCH'"
+[[ "$ROOT_DIR" =~ ^[A-Za-z0-9._/-]{0,200}$ ]] || die "bad SMOKE_ROOT_DIR '$ROOT_DIR'"
+[[ "$DEADLINE" =~ ^[0-9]+$ ]] || die "SMOKE_DEADLINE_SECONDS is not a number"
 for h in "$API_HOST" "$APP_HOST"; do [[ "$h" =~ ^[a-z0-9][a-z0-9.-]{1,60}$ ]] || die "bad host name '$h'"; done
 [[ "$EDGE_NET_PREFIX" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || die "bad SMOKE_EDGE_NET_PREFIX '$EDGE_NET_PREFIX'"
 for port in "$HTTP_PORT" "$HTTPS_PORT" "$REG_PORT" "$UI_PORT"; do
@@ -87,7 +109,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GO_DIR="$(cd "$HERE/.." && pwd)"
 
 TMP=""; STACK_UP=0
-SERVICE_ID=""; DEP_ID=""; PROJECT_ID=""; TOKEN=""
+SERVICE_ID=""; FAIL_SERVICE_ID=""; DEP_ID=""; PROJECT_ID=""; TOKEN=""
 API="https://$API_HOST:$HTTPS_PORT"
 APP="https://$APP_HOST:$HTTPS_PORT"
 
@@ -99,34 +121,36 @@ cleanup() {
   if [[ "${SMOKE_KEEP:-}" == "1" ]]; then echo "smoke: SMOKE_KEEP=1, leaving $TMP and project $P"; exit "$rc"; fi
   if [[ "$STACK_UP" == 1 ]]; then
     step "tearing down"
-    if [[ -n "$SERVICE_ID" && -n "$TOKEN" ]]; then
-      code="$(api -X DELETE "$API/services/$SERVICE_ID?purgeData=true" -o /dev/null -w '%{http_code}')"
-      # Access token expired (15 min): rotate the refresh token saved at
-      # register. Not /auth/login: the rate-limit check below drives this
-      # client's login bucket to 429 on purpose; refresh has its own bucket.
-      if [[ "$code" == 401 && -s "$TMP/refresh.json" ]]; then
-        TOKEN="$(curl -sS --max-time 20 "${CURL_TLS[@]}" -H 'Content-Type: application/json' --data @"$TMP/refresh.json" "$API/auth/refresh" | jq -r .token)"
-        [[ -n "$TOKEN" && "$TOKEN" != null ]] && printf 'Authorization: Bearer %s\n' "$TOKEN" >"$TMP/auth.hdr"
-        code="$(api -X DELETE "$API/services/$SERVICE_ID?purgeData=true" -o /dev/null -w '%{http_code}')"
+    local sid
+    for sid in "$SERVICE_ID" "$FAIL_SERVICE_ID"; do
+      [[ -z "$sid" ]] && continue
+      if [[ -n "$TOKEN" ]]; then
+        code="$(api -X DELETE "$API/services/$sid?purgeData=true" -o /dev/null -w '%{http_code}')"
+        # Access token expired (15 min): rotate the refresh token saved at
+        # register. Not /auth/login: the rate-limit check below drives this
+        # client's login bucket to 429 on purpose; refresh has its own bucket.
+        if [[ "$code" == 401 && -s "$TMP/refresh.json" ]]; then
+          TOKEN="$(curl -sS --max-time 20 "${CURL_TLS[@]}" -H 'Content-Type: application/json' --data @"$TMP/refresh.json" "$API/auth/refresh" | jq -r .token)"
+          [[ -n "$TOKEN" && "$TOKEN" != null ]] && printf 'Authorization: Bearer %s\n' "$TOKEN" >"$TMP/auth.hdr"
+          code="$(api -X DELETE "$API/services/$sid?purgeData=true" -o /dev/null -w '%{http_code}')"
+        fi
+        echo "smoke: DELETE service $sid -> $code"
+        # Wait for the teardown only when the API accepted it; otherwise go
+        # straight to the label fallback below.
+        if [[ "$code" == 202 ]]; then
+          for _ in $(seq 1 60); do
+            [[ -z "$(docker ps -aq --filter "label=cp.serviceId=$sid")" ]] && break
+            sleep 2
+          done
+        fi
       fi
-      echo "smoke: DELETE service -> $code"
-      # Wait for the teardown only when the API accepted it; otherwise go
-      # straight to the label fallback below.
-      if [[ "$code" == 202 ]]; then
-        for _ in $(seq 1 60); do
-          [[ -z "$(docker ps -aq --filter "label=cp.serviceId=$SERVICE_ID")" ]] && break
-          sleep 2
-        done
-      fi
-    fi
-    # Fallback when the API could not delete (dead API, expired token): the
-    # host daemon created these, so `down` would not remove them. Only this
-    # run's IDs (validated when they were read).
-    if [[ -n "$SERVICE_ID" ]]; then
-      ids="$(docker ps -aq --filter "label=cp.serviceId=$SERVICE_ID")"
-      if [[ -n "$ids" ]]; then echo "smoke: removing leftover app containers by label cp.serviceId=$SERVICE_ID"; docker rm -f $ids >/dev/null; fi
-      docker volume inspect "cp-vol-$SERVICE_ID" >/dev/null 2>&1 && { echo "smoke: removing leftover volume cp-vol-$SERVICE_ID"; docker volume rm "cp-vol-$SERVICE_ID" >/dev/null; }
-    fi
+      # Fallback when the API could not delete (dead API, expired token): the
+      # host daemon created these, so `down` would not remove them. Only this
+      # run's IDs (validated when they were read).
+      ids="$(docker ps -aq --filter "label=cp.serviceId=$sid")"
+      if [[ -n "$ids" ]]; then echo "smoke: removing leftover app containers by label cp.serviceId=$sid"; docker rm -f $ids >/dev/null; fi
+      docker volume inspect "cp-vol-$sid" >/dev/null 2>&1 && { echo "smoke: removing leftover volume cp-vol-$sid"; docker volume rm "cp-vol-$sid" >/dev/null; }
+    done
     "${DC[@]}" exec -T worker docker buildx rm -f "$BUILDER" >/dev/null 2>&1
     docker rm -f "buildx_buildkit_${BUILDER}0" >/dev/null 2>&1
     docker volume rm "buildx_buildkit_${BUILDER}0_state" >/dev/null 2>&1
@@ -144,7 +168,9 @@ cleanup() {
     # Deleting a service keeps its project's network (it belongs to the project);
     # this run created the project, so remove the network once the stack is gone.
     [[ -n "$PROJECT_ID" ]] && docker network rm "cp-proj-$PROJECT_ID" >/dev/null 2>&1
-    [[ -n "$SERVICE_ID" ]] && docker images --format '{{.Repository}}:{{.Tag}}' | grep "^localhost:$REG_PORT/$SERVICE_ID:" | xargs -r docker rmi >/dev/null 2>&1
+    for sid in "$SERVICE_ID" "$FAIL_SERVICE_ID"; do
+      [[ -n "$sid" ]] && docker images --format '{{.Repository}}:{{.Tag}}' | grep "^localhost:$REG_PORT/$sid:" | xargs -r docker rmi >/dev/null 2>&1
+    done
   fi
   rm -rf "$TMP"
   exit "$rc"
@@ -305,8 +331,52 @@ if "${DC[@]}" exec -T worker touch /usr/local/bin/x 2>/dev/null; then die "worke
 echo "worker rootfs write refused: ok"
 echo "api ports: $(docker inspect -f '{{json .NetworkSettings.Ports}}' "$("${DC[@]}" ps -q api)")  nginx ports: $(docker inspect -f '{{json .NetworkSettings.Ports}}' "$NGINX")"
 
-# --- a real deploy through Caddy ------------------------------------------
-step "register, project, nodejs service, deploy (through Caddy)"
+# --- worker image: noexec /tmp, baked mise, summary mode ------------------
+step "worker /tmp, baked mise, build-log mode"
+tmp_mount="$("${DC[@]}" exec -T worker cat /proc/mounts | awk '$2 == "/tmp"')"
+echo "worker /tmp mount: $tmp_mount"
+[[ -n "$tmp_mount" ]] || die "the worker has no /tmp mount"
+awk '{print $4}' <<<"$tmp_mount" | tr ',' '\n' | grep -qx noexec || die "the worker's /tmp is not mounted noexec"
+# Prove it: a binary copied to /tmp must not run.
+"${DC[@]}" exec -T worker cp /bin/busybox /tmp/smoke-noexec || die "could not copy a binary into the worker's /tmp"
+if "${DC[@]}" exec -T worker /tmp/smoke-noexec true 2>/dev/null; then
+  "${DC[@]}" exec -T worker rm -f /tmp/smoke-noexec; die "a binary in the worker's /tmp ran (noexec not enforced)"
+fi
+"${DC[@]}" exec -T worker rm -f /tmp/smoke-noexec
+echo "worker /tmp noexec (a copied binary is refused): ok"
+mise_bin="$(jq -r '.services.worker.environment.RAILPACK_MISE_BIN // empty' "$TMP/config.json")"
+[[ "$mise_bin" =~ ^/opt/railpack/mise-[0-9.]+$ ]] || die "RAILPACK_MISE_BIN in the prod compose is '$mise_bin', expected /opt/railpack/mise-<version>"
+mise_link="$("${DC[@]}" exec -T worker readlink "/tmp/railpack/mise/${mise_bin##*/}" || true)"
+[[ "$mise_link" == "$mise_bin" ]] || die "/tmp/railpack/mise/${mise_bin##*/} does not link to $mise_bin (got '$mise_link')"
+echo "baked mise: /tmp/railpack/mise/${mise_bin##*/} -> $mise_link (worker arch $("${DC[@]}" exec -T worker uname -m))"
+"${DC[@]}" logs --no-log-prefix worker | grep -q '"msg":"build logs: summary mode"' || die "the worker did not log build logs: summary mode"
+echo "worker build logs: summary mode"
+
+# --- the in-image git honours the clone pin (Task 6a) ---------------------
+# The worker pins every clone to the address it checked with
+# http.curloptResolve. Prove this image's git and libcurl honour the option:
+# with github.com pinned to 127.0.0.1 (nothing listens on 443 in the worker's
+# network namespace), curl must add the pin, try that address and no other,
+# and fail at once. (192.0.2.1 would prove the same but waits for the TCP
+# connect timeout, about 2 minutes, in git-remote-https, which a timeout on
+# git alone does not stop.)
+step "clone pin in the worker image"
+PIN=127.0.0.1
+pin_out=""
+if pin_out="$("${DC[@]}" exec -T -e GIT_TRACE_CURL=1 -e GIT_TERMINAL_PROMPT=0 worker timeout 60 \
+  git -c "http.curloptResolve=github.com:443:$PIN" -c http.followRedirects=false -c http.proxy= \
+  ls-remote https://github.com/manwindersingh1712/infra-pilot-fixtures 2>&1)"; then
+  die "git ls-remote succeeded although github.com was pinned to $PIN"
+fi
+tried="$(grep -o 'Trying [^ ]*' <<<"$pin_out" | sort -u | tr '\n' ' ' || true)"
+echo "pinned ls-remote tried: ${tried:-nothing}"
+grep -qiE "added github\.com:443:${PIN//./\\.} to (DNS )?cache" <<<"$pin_out" || { tail -5 <<<"$pin_out"; die "libcurl did not take the pin"; }
+grep -qF "Trying $PIN:443" <<<"$pin_out" || { tail -5 <<<"$pin_out"; die "git did not try the pinned address $PIN"; }
+if grep 'Trying ' <<<"$pin_out" | grep -vqF "Trying $PIN:443"; then die "git tried an address other than the pinned one: $tried"; fi
+echo "in-image git honours http.curloptResolve: ok"
+
+# --- a real Plan 4 deploy through Caddy -----------------------------------
+step "register, project, app service (Plan 4 body), detect, deploy (through Caddy)"
 email="smoke-$(openssl rand -hex 4)@smoke.invalid"
 printf '{"email":"%s","password":"%s"}' "$email" "$(openssl rand -hex 16)" >"$TMP/login.json"
 curl -sS --max-time 20 "${CURL_TLS[@]}" -H 'Content-Type: application/json' --data @"$TMP/login.json" -o "$TMP/register.out" "$API/auth/register" || true
@@ -318,19 +388,72 @@ rm -f "$TMP/register.out"
 printf 'Authorization: Bearer %s\n' "$TOKEN" >"$TMP/auth.hdr"
 id_ok() { [[ "$1" =~ ^[a-z0-9]{10,40}$ ]]; }
 v="$(api -d '{"name":"prodsmoke"}' "$API/projects" | jq -r .id)"; id_ok "$v" || die "create project failed"; PROJECT_ID="$v"
-v="$(api -d "{\"projectId\":\"$PROJECT_ID\",\"name\":\"hello\",\"serviceType\":\"nodejs\",\"repoUrl\":\"$REPO\",\"branch\":\"$BRANCH\"}" \
-  "$API/services" | jq -r .id)"; id_ok "$v" || die "create service failed"; SERVICE_ID="$v"
+
+# new_app NAME [EXTRA_SETTINGS_JSON]: creates an app service from $REPO with
+# the Task 11 body (no serviceType), sets its root directory (plus any extra
+# settings) and prints its id.
+new_app() {
+  local name="$1" extra="${2:-}" out id settings
+  [[ -n "$extra" ]] || extra='{}'
+  jq -n --arg p "$PROJECT_ID" --arg n "$name" --arg r "$REPO" --arg b "$BRANCH" \
+    '{projectId: $p, name: $n, repoUrl: $r, branch: $b}' >"$TMP/svc.json"
+  out="$(api --data @"$TMP/svc.json" "$API/services")"
+  id="$(jq -r .id <<<"$out")"
+  id_ok "$id" || { echo "$out" >&2; return 1; }
+  [[ "$(jq -r .serviceType <<<"$out")" == app ]] || { echo "service type is not app: $out" >&2; return 1; }
+  settings="$(jq -nc --arg rd "$ROOT_DIR" --argjson x "$extra" '(if $rd == "" then {} else {rootDirectory: $rd} end) + $x')"
+  if [[ "$settings" != '{}' ]]; then
+    printf '%s' "$settings" >"$TMP/settings.json"
+    out="$(api -X PATCH --data @"$TMP/settings.json" -o "$TMP/settings.out" -w '%{http_code}' "$API/services/$id/settings")"
+    [[ "$out" == 200 ]] || { cat "$TMP/settings.out" >&2; return 1; }
+  fi
+  echo "$id"
+}
+
+# wait_deployment SERVICE_ID: polls the newest deployment until deployed or
+# failed and prints its JSON.
+wait_deployment() {
+  local sid="$1" d="" st="" start=$SECONDS
+  while (( SECONDS - start < DEADLINE )); do
+    d="$(api "$API/deployments?serviceId=$sid" | jq -c '.[0]')"
+    st="$(jq -r .status <<<"$d")"
+    [[ "$st" == deployed || "$st" == failed ]] && break
+    sleep 5
+  done
+  echo "smoke: deployment of $sid: $st after $((SECONDS - start))s" >&2
+  echo "$d"
+}
+
+v="$(new_app hello)" || die "create app service failed"; SERVICE_ID="$v"
+step "service=$SERVICE_ID (app, $REPO@$BRANCH, root '${ROOT_DIR}')"
+
+# A detect run (railpack prepare with the baked mise, on the noexec /tmp).
+v="$(api -X POST -d '{}' "$API/services/$SERVICE_ID/detect" | jq -r .id)"; id_ok "$v" || die "POST detect failed"
+run="$v"; det=""; start=$SECONDS
+while (( SECONDS - start < 330 )); do
+  det="$(api "$API/services/$SERVICE_ID/detect/$run")"
+  [[ "$(jq -r .status <<<"$det")" == done || "$(jq -r .status <<<"$det")" == failed ]] && break
+  sleep 2
+done
+echo "detect: $(jq -c '{status, code, builder: .result.builder, providers: .result.providers, versions: .result.versions, start: .result.startCommand}' <<<"$det") after $((SECONDS - start))s"
+[[ "$(jq -r .status <<<"$det")" == done ]] || die "detect did not finish done"
+if [[ -z "${SMOKE_REPO:-}" ]]; then
+  [[ "$(jq -r .result.builder <<<"$det")" == railpack ]] || die "detect did not pick railpack for the express fixture"
+  jq -e '.result.providers | index("node")' <<<"$det" >/dev/null || die "detect did not find the node provider"
+fi
+
 v="$(api -X POST -d '{}' "$API/services/$SERVICE_ID/deploy" | jq -r .deploymentId)"; id_ok "$v" || die "deploy failed"; DEP_ID="$v"
 step "project=$PROJECT_ID service=$SERVICE_ID deployment=$DEP_ID"
-
-status=""; start=$SECONDS
-while (( SECONDS - start < DEADLINE )); do
-  status="$(api "$API/deployments?serviceId=$SERVICE_ID" | jq -r '.[0].status')"
-  [[ "$status" == deployed || "$status" == failed ]] && break
-  sleep 5
-done
-echo "deployment status: $status after $((SECONDS - start))s"
-[[ "$status" == deployed ]] || { "${DC[@]}" logs --tail 40 worker; die "deployment did not reach deployed"; }
+dep="$(wait_deployment "$SERVICE_ID")"
+echo "deployment: $(jq -c '{status, builder, warnings}' <<<"$dep")"
+[[ "$(jq -r .status <<<"$dep")" == deployed ]] || { "${DC[@]}" logs --tail 40 worker; die "deployment did not reach deployed"; }
+if [[ -z "${SMOKE_REPO:-}" ]]; then
+  [[ "$(jq -r .builder <<<"$dep")" == railpack ]] || die "the deployment was not built by railpack"
+fi
+# Railpack found the baked mise: nothing downloaded a mise binary into /tmp.
+dl="$("${DC[@]}" exec -T worker find /tmp -name 'mise-*' -type f 2>/dev/null || true)"
+[[ -z "$dl" ]] || die "a mise binary was downloaded into the worker's /tmp: $dl"
+echo "railpack build in the worker image with the baked mise (no download into /tmp): ok"
 
 body=""
 for _ in $(seq 1 20); do
@@ -338,7 +461,41 @@ for _ in $(seq 1 20); do
   [[ -n "$body" && "$body" != *not_found* && "$body" != *"Bad Gateway"* ]] && break; sleep 2
 done
 echo "app via Caddy http catch-all -> nginx: $(head -c 200 <<<"$body")"
-[[ "$body" == *"Hello World"* ]] || die "app did not answer through Caddy and nginx"
+[[ "$body" == *"$EXPECT"* ]] || die "app did not answer '$EXPECT' through Caddy and nginx"
+
+# --- a failing build in summary mode (Task 7 ruling) -----------------------
+# The build command prints a marker and exits 1 inside BuildKit. In
+# production the tenant sees only Infra Pilot's own [info]/[hint]/[error]
+# lines: no BuildKit output (the marker, "#5 RUN ...", "exit code: 1").
+step "failing build in summary mode"
+marker="smoke-leak-$(openssl rand -hex 6)"
+v="$(new_app failing "{\"buildCommand\":\"echo $marker; exit 1\"}")" || die "create the failing service failed"; FAIL_SERVICE_ID="$v"
+v="$(api -X POST -d '{}' "$API/services/$FAIL_SERVICE_ID/deploy" | jq -r .deploymentId)"; id_ok "$v" || die "deploy of the failing service failed"; fail_dep="$v"
+dep="$(wait_deployment "$FAIL_SERVICE_ID")"
+[[ "$(jq -r .status <<<"$dep")" == failed ]] || die "the failing build did not fail (status $(jq -r .status <<<"$dep"))"
+# Worker side: the Redis stream holds what the summary sink wrote.
+"${DC[@]}" exec -T redis redis-cli --json XRANGE "logs:stream:$fail_dep" - + >"$TMP/fail.redis.json" || die "could not read the failing deployment's Redis stream"
+# Each entry is [id, [field, value, ...]] (or [id, {field: value}] in a map reply).
+jq -r '.[] | .[1] | (if type == "object" then . else ([range(0; length; 2) as $i | {key: .[$i], value: .[$i + 1]}] | from_entries) end)
+  | select(.source == "build") | .message' \
+  "$TMP/fail.redis.json" >"$TMP/fail.redis.txt" || die "could not parse the Redis stream"
+# API side: what a production API serves for ?sources=build.
+api "$API/logs/deployments/$fail_dep?sources=build&limit=500" -o "$TMP/fail.api.json" || die "GET logs ?sources=build failed"
+jq -r '.logs[] | .message' "$TMP/fail.api.json" >"$TMP/fail.api.txt" || die "could not parse the logs answer"
+check_summary_lines() { # FILE LABEL
+  local f="$1" label="$2"
+  echo "$label build lines:"; sed 's/^/  | /' "$f"
+  [[ -s "$f" ]] || die "$label: no build lines"
+  if grep -Ev '^\[(info|hint|error)\] ' "$f" | grep -q .; then die "$label: a build line is not [info]/[hint]/[error]"; fi
+  if grep -Eqi "$marker|exit code|did not complete successfully|^#[0-9]|\[build\]|\[clone\]|\[detect\]|\[push\]" "$f"; then
+    die "$label: BuildKit or tool output reached the summary log"
+  fi
+  grep -qxF '[info] Build output is turned off on this server; only hints and the failure reason are shown.' "$f" || die "$label: no summary-mode [info] line"
+  grep -qxF '[error] The build failed: a build step exited with an error. [build_failed]' "$f" || die "$label: no summary [error] ... [build_failed] line"
+}
+check_summary_lines "$TMP/fail.redis.txt" "Redis (worker)"
+check_summary_lines "$TMP/fail.api.txt" "API ?sources=build"
+echo "failing build in summary mode: only [info]/[hint]/[error], no BuildKit output, no exit code: ok"
 
 step "log stream through Caddy"
 ticket="$(api -X POST "$API/logs/deployments/$DEP_ID/stream-ticket" | jq -r .ticket)"

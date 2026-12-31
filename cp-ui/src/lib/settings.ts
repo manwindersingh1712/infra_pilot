@@ -213,8 +213,8 @@ export const HELP_BUILDER =
   "Auto: use the Dockerfile when there is one (see Dockerfile path), otherwise Railpack detects the language and builds without one. Dockerfile: always use the Dockerfile; the build fails if it is missing. Railpack: ignore any Dockerfile.";
 export const HELP_DOCKERFILE_PATH = "Path to the Dockerfile, relative to the root directory (for example docker/Dockerfile.prod). Empty uses Dockerfile.";
 export const HELP_DETECTED_COMMAND = "Empty uses the detected command.";
-// Build-side fields on a service still built by the old Node/Next/React
-// generator (Task 12 STAFF-6): they do nothing until Task 13 converts it.
+// The Builder field of a legacy docker service, whose builder is forced to
+// dockerfile (Task 13 PROD-2): it does nothing until the service is converted.
 export const HELP_LEGACY_BUILD_FIELD = "Applies after switching this service to auto-detect.";
 // The detect preview reads the saved settings (Product D4).
 export const PREVIEW_SAVED_NOTE = "The preview uses the saved settings.";
@@ -248,14 +248,10 @@ export const VARIABLES_HELP_BAKED =
 export const VARIABLES_HELP_MASK = "Variable values shorter than 8 characters are not masked in build errors and logs.";
 export const VARIABLES_HELP_PORT =
   "`PORT` is set for you (8080 or the target port); add your own `PORT` to change it. Node apps built by Railpack also get `NODE_ENV=production`; Dockerfile builds do not, so set it here or in your Dockerfile.";
-export const VARIABLES_HELP_LEGACY_BUILD =
-  "This service uses the old builder: its builds do not get your variables (the running service does). Switch to auto-detect to use variables at build time.";
-export const VARIABLES_HELP_LEGACY_PORT =
-  "This service is built with the old Node/Next/React builder: it gets `NODE_ENV=production` and no `PORT`; it listens on the port its image EXPOSEs (else 3080).";
 // A legacy docker service builds through Detect with its Dockerfile and gets
 // variables as build secrets (STAFF-3); only its port rules are the old ones.
 export const VARIABLES_HELP_LEGACY_DOCKER_PORT =
-  "This service is built with the old Dockerfile builder: it gets `NODE_ENV=production` and no `PORT`; it listens on the port its image EXPOSEs (else 3080).";
+  "This service still uses the old port rules: the running service gets `NODE_ENV=production` and no `PORT`, and traffic goes to the lowest port its image EXPOSEs (3080 if it EXPOSEs none). Switch to auto-detect to get `PORT` and Target port.";
 
 // ---- Settings form helpers (Task 12 fix round 1)
 

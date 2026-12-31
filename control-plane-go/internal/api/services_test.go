@@ -230,7 +230,7 @@ func deploymentCount(t *testing.T) int {
 func TestDeployService(t *testing.T) {
 	hs := newHarness(t)
 	ctx := context.Background()
-	node := testutil.Seed(t, hs.st, store.TypeNodejs)
+	node := testutil.Seed(t, hs.st, store.TypeApp)
 	tok := hs.token(node.UserID)
 
 	rec := hs.do("POST", "/services/"+node.ServiceID+"/deploy", tok, map[string]any{"commitSha": "HEAD"})
@@ -262,7 +262,7 @@ func TestDeployService(t *testing.T) {
 func TestDeployDefaultsToTheServiceBranch(t *testing.T) {
 	hs := newHarness(t)
 	ctx := context.Background()
-	f := testutil.Seed(t, hs.st, store.TypeNodejs)
+	f := testutil.Seed(t, hs.st, store.TypeApp)
 	tok := hs.token(f.UserID)
 	for branch, want := range map[string]string{"master": "master", "main": "main", "feature/x": "HEAD", "v1": "HEAD"} {
 		rec := hs.do("POST", "/services", tok, map[string]any{
@@ -281,7 +281,7 @@ func TestDeployDefaultsToTheServiceBranch(t *testing.T) {
 
 func TestDeployRejectsUnsafeRefsAndUnknownServices(t *testing.T) {
 	hs := newHarness(t)
-	f := testutil.Seed(t, hs.st, store.TypeNodejs)
+	f := testutil.Seed(t, hs.st, store.TypeApp)
 	tok := hs.token(f.UserID)
 	base := "/services/" + f.ServiceID + "/deploy"
 	for _, sha := range []string{"--upload-pack=touch /tmp/pwn", "-abc", "a..bc", "feature/x", "ab", "", "abc\u0000d", strings.Repeat("a", 101)} {
@@ -318,7 +318,7 @@ func TestDeployRejectsUnsafeRefsAndUnknownServices(t *testing.T) {
 func TestDeployDeletedServiceIs404(t *testing.T) {
 	hs := newHarness(t)
 	ctx := context.Background()
-	f := testutil.Seed(t, hs.st, store.TypeNodejs)
+	f := testutil.Seed(t, hs.st, store.TypeApp)
 	if err := hs.st.SoftDeleteService(ctx, f.ServiceID); err != nil {
 		t.Fatal(err)
 	}
@@ -328,6 +328,24 @@ func TestDeployDeletedServiceIs404(t *testing.T) {
 	if deploymentCount(t) != 0 || len(outboxEvents(t)) != 0 {
 		t.Fatal("deploy of a deleted service left rows")
 	}
+}
+
+// Plan 4 Part 1 gate STAFF-4/PROD-G3: a Node/Next/React service cannot build
+// any more, so its deploy answers 409 builder_removed and writes nothing; a
+// legacy docker service still deploys.
+func TestDeployRemovedBuilderTypesIs409(t *testing.T) {
+	hs := newHarness(t)
+	for _, typ := range []string{store.TypeNodejs, store.TypeNextjs, store.TypeReact} {
+		f := testutil.Seed(t, hs.st, typ)
+		rec := hs.do("POST", "/services/"+f.ServiceID+"/deploy", hs.token(f.UserID), map[string]any{"commitSha": "HEAD"})
+		expectStatus(t, rec, 409)
+		expectBody(t, rec, `{"error":"builder_removed"}`)
+	}
+	if deploymentCount(t) != 0 || len(outboxEvents(t)) != 0 {
+		t.Fatal("a refused deploy left rows")
+	}
+	docker := testutil.Seed(t, hs.st, store.TypeDocker)
+	expectStatus(t, hs.do("POST", "/services/"+docker.ServiceID+"/deploy", hs.token(docker.UserID), nil), 200)
 }
 
 func TestServiceEnvIsEncryptedAndMasked(t *testing.T) {
@@ -742,7 +760,7 @@ func TestDeleteServiceIsAtomicWithItsOutboxEvent(t *testing.T) {
 // STAFF-4b: the deployment row and its outbox event commit together.
 func TestDeployServiceIsAtomicWithItsOutboxEvent(t *testing.T) {
 	hs := newHarness(t)
-	f := testutil.Seed(t, hs.st, store.TypeNodejs)
+	f := testutil.Seed(t, hs.st, store.TypeApp)
 	failOutboxInserts(t)
 	expectStatus(t, hs.do("POST", "/services/"+f.ServiceID+"/deploy", hs.token(f.UserID), nil), 500)
 	if n := deploymentCount(t); n != 0 {
@@ -791,7 +809,7 @@ func (a *afterOwnerLookup) TraceQueryEnd(_ context.Context, _ *pgx.Conn, d pgx.T
 func TestDeployRacingADeleteIs404(t *testing.T) {
 	var id string
 	hs := newHarnessWith(t, deleteAfterOwnershipCheck(t, &id))
-	f := testutil.Seed(t, hs.st, store.TypeNodejs)
+	f := testutil.Seed(t, hs.st, store.TypeApp)
 	id = f.ServiceID
 	rec := hs.do("POST", "/services/"+f.ServiceID+"/deploy", hs.token(f.UserID), nil)
 	expectStatus(t, rec, 404)

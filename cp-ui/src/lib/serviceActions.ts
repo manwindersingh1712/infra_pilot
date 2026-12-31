@@ -205,22 +205,24 @@ export function isManagedDb(serviceType: string): boolean {
   return (MANAGED_DB_TYPES as readonly string[]).includes(serviceType);
 }
 
-// isLegacyBuildType: the Node-era types, built by the old generators until
-// Task 13 converts them.
+// isLegacyBuildType: the Node-era types, converted to app by Task 13. A
+// legacy docker service still builds (through Detect with its Dockerfile)
+// with the old port rules; nodejs/nextjs/react no longer build at all
+// (builder_removed, Task 13 step 5) until they are converted.
 export function isLegacyBuildType(serviceType: string): boolean {
   return (LEGACY_BUILD_TYPES as readonly string[]).includes(serviceType);
+}
+
+// isRemovedBuilderType: nodejs/nextjs/react, whose builder was removed. The
+// API answers their deploy with 409 builder_removed (Plan 4 Part 1 gate
+// STAFF-4/PROD-G3), so the panel offers no Deploy button for them.
+export function isRemovedBuilderType(serviceType: string): boolean {
+  return serviceType === "nodejs" || serviceType === "nextjs" || serviceType === "react";
 }
 
 // hasTypeIcon: the types components/TypeIcon.tsx draws.
 export function hasTypeIcon(serviceType: string): boolean {
   return serviceType === "app" || serviceType === "image" || serviceType === "postgres" || serviceType === "mysql";
-}
-
-// usesLegacyGenerator: built by the old generated Dockerfile, without Detect
-// and without build-time variables (mirrors build.UsesDetect: only nodejs,
-// nextjs and react; a legacy docker service builds through Detect).
-export function usesLegacyGenerator(serviceType: string): boolean {
-  return serviceType === "nodejs" || serviceType === "nextjs" || serviceType === "react";
 }
 
 // needsRepo: built from a git repository (app or a legacy type).

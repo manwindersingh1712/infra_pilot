@@ -279,6 +279,13 @@ func (s *Server) deployService(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Plan 4 Part 1 gate STAFF-4/PROD-G3: the old Node/Next/React builder was
+	// removed, so a deploy of such a service would only queue a deployment
+	// certain to fail in the worker (whose builder_removed stays the backstop).
+	if store.IsRemovedBuildType(svc.ServiceType) {
+		writeError(w, http.StatusConflict, "builder_removed")
+		return
+	}
 	managed := store.IsManaged(svc.ServiceType)
 	sha, event := defaultRef(svc), store.EventBuildRequested
 	if managed {
@@ -385,6 +392,10 @@ func (s *Server) getServiceEnv(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, vars)
 }
 
+// errInvalidPortVariable aborts setServiceEnv's transaction for a PORT that is
+// not a port.
+var errInvalidPortVariable = errors.New("invalid_port_variable")
+
 func (s *Server) setServiceEnv(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Key   string  `json:"key"`
@@ -416,23 +427,42 @@ func (s *Server) setServiceEnv(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "reserved_env_var")
 		return
 	}
-	// Plan 4 Task 8 PROD-3: app and image services listen on PORT, so a
-	// value that is not a port (ASCII digits, 1..65535) is refused here; the
-	// worker's deploy-time check stays as the backstop. Legacy types pass
-	// PORT through untouched.
-	if body.Key == "PORT" && (svc.ServiceType == store.TypeApp || svc.ServiceType == store.TypeImage) {
-		if _, ok := runtime.ParsePort(*body.Value); !ok {
-			writeError(w, http.StatusBadRequest, "invalid_port_variable")
-			return
-		}
-	}
 	enc, err := s.Secrets.Encrypt(*body.Value)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
 	}
-	ev, err := s.Store.UpsertEnvVar(r.Context(), svc.ID, body.Key, enc)
-	if err != nil {
+	// The type check and the write run under the service's row lock (Plan 4
+	// Part 1 gate SEC-G1/STAFF-2), so a PORT write racing a conversion
+	// (which takes the same lock) sees the type the write lands on.
+	ctx := r.Context()
+	var ev store.EnvVar
+	err = s.Store.InTx(ctx, func(tx *store.Store) error {
+		cur, err := tx.GetServiceForUpdate(ctx, svc.ID)
+		if err != nil {
+			return err
+		}
+		// Plan 4 Task 8 PROD-3: app and image services listen on PORT, so a
+		// value that is not a port (ASCII digits, 1..65535) is refused here;
+		// the worker's deploy-time check stays as the backstop. Legacy types
+		// pass PORT through untouched.
+		if body.Key == "PORT" && (cur.ServiceType == store.TypeApp || cur.ServiceType == store.TypeImage) {
+			if _, ok := runtime.ParsePort(*body.Value); !ok {
+				return errInvalidPortVariable
+			}
+		}
+		ev, err = tx.UpsertEnvVar(ctx, svc.ID, body.Key, enc)
+		return err
+	})
+	switch {
+	case errors.Is(err, errInvalidPortVariable):
+		writeError(w, http.StatusBadRequest, "invalid_port_variable")
+		return
+	case errors.Is(err, store.ErrNotFound):
+		// Deleted between the ownership check and the lock.
+		writeError(w, http.StatusNotFound, "service_not_found")
+		return
+	case err != nil:
 		s.internalError(w, r, err)
 		return
 	}

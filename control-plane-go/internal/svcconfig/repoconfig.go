@@ -316,6 +316,11 @@ var railwayKey = map[string]string{
 	"restartMaxRetries":  "deploy.restartPolicyMaxRetries",
 }
 
+// RepoKey is the config file key a settings field (its JSON name) is read
+// from ("healthcheckPath" → "deploy.healthcheckPath"), or "" for a field no
+// config file sets.
+func RepoKey(field string) string { return railwayKey[field] }
+
 // normalizeAndValidate runs Normalize and Validate on the file's values
 // (STAFF-2), so an error names the file and the key
 // ("railway.json: deploy.healthcheckTimeout must be between 1 and 600 seconds"),

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"infrapilot/internal/gitsrc"
+	"infrapilot/internal/runtime"
 	"infrapilot/internal/store"
 	"infrapilot/internal/worker/build"
 )
@@ -193,12 +195,54 @@ func (a *Activities) Detect(ctx context.Context, runID string) (DetectOutput, er
 		// stored form, so neither the card nor the database sees them.
 		res = res.WithoutRawHints()
 	}
+	if svc.ServiceType == store.TypeDocker {
+		res.LegacyImagePorts = a.legacyImagePorts(ctx, log, svc.ID)
+	}
 	info, err := res.BuildInfo() // the public JSON, capped at 64 KiB (SEC-4)
 	if err != nil {
 		return DetectOutput{}, temporal.NewNonRetryableApplicationError(err.Error(), "BuildInfo", nil)
 	}
 	log.Info("detect preview done", "builder", res.Builder, "providers", res.Providers)
 	return DetectOutput{Status: store.DetectDone, Result: info}, nil
+}
+
+// legacyPortsTimeout bounds the lookup (inspect, pull, inspect), so a slow
+// pull cannot fail the detect run it only adds a field to (STAFF-3).
+var legacyPortsTimeout = 60 * time.Second
+
+// legacyImagePorts is the EXPOSEd ports of a legacy docker service's last
+// deployed image (Plan 4 Task 13, Task 8 PROD-2: the conversion proposes the
+// single one as the target port): [] when the image EXPOSEs none, nil when
+// the service never deployed or the image cannot be inspected (not even after
+// a pull from the registry), or when the lookup takes longer than
+// legacyPortsTimeout. Best effort: a failure only drops the field.
+func (a *Activities) legacyImagePorts(ctx context.Context, log *slog.Logger, serviceID string) *[]int {
+	ctx, cancel := context.WithTimeout(ctx, legacyPortsTimeout)
+	defer cancel()
+	image, err := a.Store.LastDeployedImage(ctx, serviceID)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			log.Warn("detect preview: reading the last deployed image failed", "error", err)
+		}
+		return nil
+	}
+	ports, err := a.Docker.ExposedPorts(ctx, image)
+	if err != nil && !errors.Is(err, runtime.ErrNoExposedPorts) && ctx.Err() == nil {
+		// Not on this host any more (pruned): pull it from the registry once.
+		if perr := a.Docker.Pull(ctx, image); perr == nil {
+			ports, err = a.Docker.ExposedPorts(ctx, image)
+		}
+	}
+	switch {
+	case errors.Is(err, runtime.ErrNoExposedPorts):
+		return &[]int{}
+	case err != nil && ctx.Err() != nil:
+		return nil // timed out (or the activity ended): no field, no noise
+	case err != nil:
+		log.Warn("detect preview: the last deployed image's ports are unknown")
+		return nil
+	}
+	return &ports
 }
 
 // failedDetect is a failed output with its code and hints.

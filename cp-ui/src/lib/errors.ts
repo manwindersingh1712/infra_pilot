@@ -103,6 +103,10 @@ const CODE_MESSAGES: Record<string, string> = {
   detect_not_applicable: "Detection needs a service built from a repository.",
   detect_run_not_found: "This detection was replaced or the service was deleted. Run it again.",
   invalid_port_variable: "The PORT variable must be a whole number from 1 to 65535. Fix it under Variables, or delete it to use the default (8080).",
+  // Converting a legacy service (Plan 4 Task 13, Task 12 Product).
+  detect_stale: "This detection is more than an hour old. Run it again, then convert.",
+  detect_not_done: "This detection has not finished or did not succeed. Run it again, then convert.",
+  convert_not_applicable: "This service already uses auto-detect, so there is nothing to convert. Reload the page to see its current settings.",
   // Detect and build failure codes (also the [code] tags of [error] log lines).
   detect_failed: "Infra Pilot could not work out how to build this app.",
   invalid_root_directory: "The Root Directory is not valid.",
@@ -117,6 +121,8 @@ const CODE_MESSAGES: Record<string, string> = {
   detect_timeout: "Detection took too long and was stopped. Try again; if it keeps happening, the build server may be down.",
   build_failed: "The build failed: a build step exited with an error.",
   build_timeout: "The build ran longer than the build time limit and was stopped.",
+  // Plan 4 Task 13 step 5: a nodejs/nextjs/react service that was never converted.
+  builder_removed: "This service uses the old Node/Next/React builder, which has been removed. Click Switch to auto-detect on the service, then deploy again.",
   push_failed: "Pushing the image to the registry failed; this is not a problem with your app.",
   clone_failed: "Cloning the repository failed (network or host error).",
   predeploy_failed: "The pre-deploy command failed; the new version was not started. See the pre-deploy lines in the log.",

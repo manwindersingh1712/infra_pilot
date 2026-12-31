@@ -67,7 +67,8 @@ type fakeDocker struct {
 	httpStatus map[int]int
 	// RunOnce: onceSpecs/onceCmds record the calls; onceOut is written to
 	// out, then onceCode and onceErr are returned.
-	pullFail     int // failing pulls before one succeeds; -1 = always fail
+	pullFail     int  // failing pulls before one succeeds; -1 = always fail
+	pullWait     bool // Pull blocks until its context ends (Task 13 STAFF-3)
 	onceTimeouts []time.Duration
 	onceSpecs    []runtime.RunSpec
 	onceCmds     [][]string
@@ -113,8 +114,12 @@ func (f *fakeDocker) rec(s string) {
 	f.calls = append(f.calls, s)
 }
 
-func (f *fakeDocker) Pull(_ context.Context, image string) error {
+func (f *fakeDocker) Pull(ctx context.Context, image string) error {
 	f.rec("pull " + image)
+	if f.pullWait {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.pullFail != 0 {
@@ -448,7 +453,10 @@ func TestBuildImage(t *testing.T) {
 	if image != "reg:5001/"+j.ServiceID+":main" {
 		t.Fatalf("image = %s", image)
 	}
-	// A legacy build: no builder, no info, no providers, the job's settings.
+	// A zero build result (the fake's): no builder, no info, no providers,
+	// the job's settings. A removed JS type (nodejs) gets no variables
+	// (BuildEnv nil below); the real builder then refuses it with
+	// build.ErrBuilderRemoved (Task 13 step 5, TestBuildImageDetectErrors).
 	if out.Builder != "" || out.Info != nil || out.Providers == nil || len(out.Providers) != 0 ||
 		out.Settings.RestartPolicy != "on_failure" || out.Settings.StartCommand != nil {
 		t.Fatalf("out %+v", out)
@@ -495,6 +503,8 @@ func TestBuildImageDetectErrors(t *testing.T) {
 		typ, msg string
 	}{
 		{"symlink escape", build.ErrSymlinkEscape, "InvalidSource", "invalid_build_source: symlink points outside the repository"},
+		// Task 13 step 5: a leftover nodejs/nextjs/react row.
+		{"builder removed", build.ErrBuilderRemoved, "BuilderRemoved", "builder_removed: the old Node/Next/React builder was removed; switch this service to auto-detect"},
 		{"invalid root", &build.InvalidRootError{Reason: "does not exist, is not a directory or is outside the repository"},
 			"InvalidRootDirectory", "invalid_root_directory: does not exist, is not a directory or is outside the repository"},
 		// STAFF-5: the reason is read through errors.As, so another wrap
@@ -2183,6 +2193,8 @@ func TestBuildImageWritesBuildLog(t *testing.T) {
 		{"invalid root", false, &build.InvalidRootError{Reason: "must be relative"},
 			[]string{"[info] " + msgSummaryMode, "[error] Root Directory must be relative. Fix it in Settings. [invalid_root_directory]"}},
 		{"symlink", false, build.ErrSymlinkEscape, []string{"[info] " + msgSummaryMode, "[error] " + msgSymlink}},
+		{"builder removed", true, build.ErrBuilderRemoved, []string{"[build] #1 [redacted]",
+			"[error] This service uses the old Node/Next/React builder, which has been removed. Click Switch to auto-detect on the service, then deploy again. [builder_removed]"}},
 		{"repo not found", false, &build.RepoUnreachableError{Reason: build.ReasonRepoNotFound}, []string{"[info] " + msgSummaryMode, "[error] " + msgRepoNotFound}},
 		{"repo redirects", false, &build.RepoUnreachableError{Reason: build.ReasonRepoRedirect}, []string{"[info] " + msgSummaryMode, "[error] " + msgRepoRedirect}},
 		{"branch not found", false, &build.RepoUnreachableError{Reason: build.ReasonBranchNotFound},

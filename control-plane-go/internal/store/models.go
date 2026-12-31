@@ -56,6 +56,18 @@ func IsLegacyBuildType(serviceType string) bool {
 	return false
 }
 
+// IsRemovedBuildType reports whether the service type is one of the Node-era
+// JS types (nodejs, nextjs, react) whose builder Plan 4 Task 13 step 5
+// removed: such a service cannot deploy until it is converted to TypeApp. A
+// legacy docker service still builds.
+func IsRemovedBuildType(serviceType string) bool {
+	switch serviceType {
+	case TypeNodejs, TypeNextjs, TypeReact:
+		return true
+	}
+	return false
+}
+
 // NeedsRepo reports whether the service type is built from a git repository.
 func NeedsRepo(serviceType string) bool {
 	return serviceType == TypeApp || IsLegacyBuildType(serviceType)

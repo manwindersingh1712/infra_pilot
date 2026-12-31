@@ -289,6 +289,19 @@ func (s *Store) ListLiveDeployments(ctx context.Context, serviceID, exceptID str
 	return collect(rows, err, scanDeployment)
 }
 
+// LastDeployedImage returns the image of the service's last deployed
+// deployment: the running one first, else the newest retired one (Plan 4
+// Task 13: a legacy docker service's conversion reads its EXPOSEd ports).
+// ErrNotFound when the service never deployed.
+func (s *Store) LastDeployedImage(ctx context.Context, serviceID string) (string, error) {
+	var image string
+	err := s.db.QueryRow(ctx,
+		`SELECT "image" FROM "Deployment"
+		 WHERE "serviceId" = $1 AND "status" = 'deployed' AND "image" IS NOT NULL AND "image" <> ''
+		 ORDER BY ("stoppedAt" IS NULL) DESC, "createdAt" DESC, "id" DESC LIMIT 1`, serviceID).Scan(&image)
+	return image, noRows(err)
+}
+
 // ListRunningDeployments returns deployed, not-stopped deployments with a
 // container: the ones whose logs should be streamed.
 func (s *Store) ListRunningDeployments(ctx context.Context) ([]Deployment, error) {

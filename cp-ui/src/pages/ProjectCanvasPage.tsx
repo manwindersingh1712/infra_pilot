@@ -719,6 +719,12 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
           void loadCanvasData(true);
         }}
         onDeleteFailed={(name, message) => setToast(deleteFailedNotice(name, message))}
+        onConverted={(id) => {
+          // Plan 4 Task 13: the service is now app; the canvas reload confirms.
+          setServices((prev) => prev.map((s) => (s.id === id ? { ...s, serviceType: "app" } : s)));
+          setSelectedService((prev) => (prev && prev.id === id ? { ...prev, serviceType: "app" } : prev));
+          void loadCanvasData(true);
+        }}
       />
 
       {(toast || notice) && (

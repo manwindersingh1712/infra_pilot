@@ -372,7 +372,7 @@ func TestDetectRunStaleRules(t *testing.T) {
 	}
 }
 
-func TestDeleteUnfinishedDetectRuns(t *testing.T) {
+func TestDeleteDetectRuns(t *testing.T) {
 	st, ctx := newStore(t), context.Background()
 	f := testutil.Seed(t, st, store.TypeApp)
 	other := testutil.Seed(t, st, store.TypeApp)
@@ -381,10 +381,10 @@ func TestDeleteUnfinishedDetectRuns(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO "DetectRun" ("id","serviceId","status","updatedAt") VALUES ('cdone0000000000000000', $1, 'done', now())`, f.ServiceID); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.DeleteUnfinishedDetectRuns(ctx, f.ServiceID); err != nil {
+	if err := st.DeleteDetectRuns(ctx, f.ServiceID); err != nil {
 		t.Fatal(err)
 	}
-	for id, want := range map[string]bool{open: false, otherRun: true, "cdone0000000000000000": true} {
+	for id, want := range map[string]bool{open: false, otherRun: true, "cdone0000000000000000": false} {
 		if _, err := st.GetDetectRun(ctx, id); (err == nil) != want {
 			t.Errorf("%s exists=%v, want %v", id, err == nil, want)
 		}

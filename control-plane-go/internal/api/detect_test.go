@@ -265,8 +265,9 @@ func TestExistingRunStatus(t *testing.T) {
 }
 
 // Fix round 2 R2-1: a settings PATCH deletes the unfinished run (a preview
-// of the old settings); a finished run and another service's run stay.
-func TestPatchSettingsSupersedesUnfinishedDetect(t *testing.T) {
+// of the old settings), and so is a finished run (Task 13 STAFF-2: it could
+// otherwise still drive a conversion); another service's run stays.
+func TestPatchSettingsSupersedesDetectRuns(t *testing.T) {
 	hs := newHarness(t)
 	ctx := context.Background()
 	f := testutil.Seed(t, hs.st, store.TypeApp)
@@ -289,7 +290,7 @@ func TestPatchSettingsSupersedesUnfinishedDetect(t *testing.T) {
 		t.Fatal("a refused PATCH deleted the run")
 	}
 	expectStatus(t, hs.do("PATCH", "/services/"+f.ServiceID+"/settings", tok, map[string]any{"branch": "dev"}), 200)
-	if exists(open) || !exists("cdonerun000000000000") || !exists(otherRun) {
+	if exists(open) || exists("cdonerun000000000000") || !exists(otherRun) {
 		t.Fatalf("open %v done %v other %v", exists(open), exists("cdonerun000000000000"), exists(otherRun))
 	}
 	// The next POST creates a fresh run.

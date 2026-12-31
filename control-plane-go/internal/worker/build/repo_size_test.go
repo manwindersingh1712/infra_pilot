@@ -39,10 +39,10 @@ func sizeSpec(t *testing.T) Spec {
 		ImageTag: "img:main", WorkDir: filepath.Join(t.TempDir(), "w"), ServiceType: "docker"}
 }
 
-// guardTypes cover both BuildAndPush branches: the legacy generated
-// Dockerfile (nodejs, its own checkRepoTree) and Detect (docker, app), whose
-// walk runs inside Detect (STAFF-7).
-var guardTypes = []string{"nodejs", "docker", "app"}
+// guardTypes are the types that build from a repository: the walk runs
+// inside Detect (STAFF-7). The legacy nodejs type and its own walk are gone
+// since Task 13 step 5.
+var guardTypes = []string{"docker", "app"}
 
 // FS-2: a checkout over MAX_REPO_BYTES fails the build before buildx runs.
 func TestBuildAndPushRejectsOversizedRepo(t *testing.T) {

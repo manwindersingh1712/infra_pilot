@@ -68,3 +68,18 @@
   - **Exact next step: Plan 4 Task 13** (convert existing services and remove the old generators, then the Part 1 gate).
   - Ask the user before the conversion, and before applying migration 00005 to the dev DB (backup first).
   - The gate needs disk: about 16 GiB free, so ask for `go clean -cache` first.
+- 2026-12-31: **Plan 4 Part 1 DONE, CTO GO.**
+  - Task 13 is one commit (conversion tooling, Step 5 generator removal, gate fix round).
+  - **Dev stack:**
+    - backup, then migration 00005 (dev DB at goose 5);
+    - the dev API and worker run from `~/cp-logs/bin` (built from this branch, `RAILPACK_BIN=~/bin/railpack`);
+    - 5 legacy services converted and redeployed (all HTTP 200); `cutover-broken-repo` stays legacy (repo gone).
+  - **Public fixture repos** (throwaway, user-approved): infra-pilot-fixture-fastapi and infra-pilot-fixtures. An unrequested fork `manwindersingh1712/railpack` was created by a subagent on 2026-12-30; deletion is up to the user.
+  - **Docker disk:** filled up; the user stopped all containers. Only the dev infra was restarted, and about 17 GB of unused volumes were removed with approval.
+  - **Pending user decisions:**
+    - push `go-migration`;
+    - how to close SEC-Q1;
+    - open or closed registration for the first VM deploy;
+    - Set Target port 80 on the 5 converted services;
+    - deleting the railpack fork.
+  - **Exact next step:** after the push (CI green), Plan 4 Part 2 Task P2-1. Its first Verifier walk includes the Part 1 condition: a leftover JS service in a browser shows no Deploy button and shows the builder_removed sentence.

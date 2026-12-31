@@ -22,6 +22,9 @@ interface DetectCardProps {
   onDeploy?: () => Promise<void>;
   onOpenSettings?: () => void;
   onResult?: (r: DetectResult) => void;
+  // Every finished run (done or failed) with its id: the conversion banner
+  // converts with that run (Plan 4 Task 13).
+  onOutcome?: (outcome: DetectOutcome, runId: string) => void;
   // Why the preview cannot run right now (unsaved Settings edits); the
   // button is disabled and the reason shown. A note shown under the idle text.
   disabledReason?: string | null;
@@ -83,7 +86,7 @@ export function AmberList({ items, testId }: { items: string[]; testId?: string 
   );
 }
 
-export function DetectCard({ serviceId, autoStart = false, onDeploy, onOpenSettings, onResult, disabledReason, note, onStateChange }: DetectCardProps) {
+export function DetectCard({ serviceId, autoStart = false, onDeploy, onOpenSettings, onResult, onOutcome, disabledReason, note, onStateChange }: DetectCardProps) {
   const [state, setState] = useState<CardState>({ kind: "idle" });
   const [now, setNow] = useState(() => Date.now());
   const [deploying, setDeploying] = useState(false);
@@ -91,6 +94,8 @@ export function DetectCard({ serviceId, autoStart = false, onDeploy, onOpenSetti
   const abort = useRef<AbortController | null>(null);
   const onResultRef = useRef(onResult);
   onResultRef.current = onResult;
+  const onOutcomeRef = useRef(onOutcome);
+  onOutcomeRef.current = onOutcome;
 
   const run = useCallback(async () => {
     abort.current?.abort();
@@ -118,6 +123,7 @@ export function DetectCard({ serviceId, autoStart = false, onDeploy, onOpenSetti
     }
     setState({ kind: "result", outcome: res.outcome });
     if (res.outcome.kind === "done") onResultRef.current?.(res.outcome.result);
+    onOutcomeRef.current?.(res.outcome, runId);
   }, [serviceId]);
 
   // Stop polling on unmount (or a service switch).

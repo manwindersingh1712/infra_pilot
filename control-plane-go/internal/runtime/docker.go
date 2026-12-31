@@ -18,7 +18,8 @@ import (
 	"unicode/utf8"
 )
 
-var errNoExposedPorts = errors.New("no_exposed_ports_found")
+// ErrNoExposedPorts is ExposedPorts' error for an image that EXPOSEs no valid port.
+var ErrNoExposedPorts = errors.New("no_exposed_ports_found")
 
 // Limits caps every container we start.
 type Limits struct {
@@ -104,7 +105,7 @@ func (d Docker) ExposedPorts(ctx context.Context, image string) ([]int, error) {
 func parseExposedPorts(raw string) ([]int, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || raw == "null" {
-		return nil, errNoExposedPorts
+		return nil, ErrNoExposedPorts
 	}
 	var exposed map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(raw), &exposed); err != nil {
@@ -119,7 +120,7 @@ func parseExposedPorts(raw string) ([]int, error) {
 		}
 	}
 	if len(ports) == 0 {
-		return nil, errNoExposedPorts
+		return nil, ErrNoExposedPorts
 	}
 	slices.Sort(ports)
 	return slices.Compact(ports), nil

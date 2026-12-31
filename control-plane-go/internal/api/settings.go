@@ -246,8 +246,9 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		// R2-1: a preview of the old settings or source is superseded.
-		if err := tx.DeleteUnfinishedDetectRuns(ctx, svc.ID); err != nil {
+		// R2-1: a preview of the old settings or source is superseded, and
+		// a finished one can no longer convert the service (Task 13 STAFF-2).
+		if err := tx.DeleteDetectRuns(ctx, svc.ID); err != nil {
 			return err
 		}
 		updated, err = tx.GetService(ctx, svc.ID)

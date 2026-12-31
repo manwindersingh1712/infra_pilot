@@ -17,6 +17,7 @@ import (
 	"go.temporal.io/sdk/testsuite"
 
 	"infrapilot/internal/gitsrc"
+	"infrapilot/internal/runtime"
 	"infrapilot/internal/store"
 	"infrapilot/internal/testutil"
 	"infrapilot/internal/worker/build"
@@ -133,6 +134,77 @@ func TestDetectActivityDone(t *testing.T) {
 		if !strings.Contains(e.logBuf.String(), "detectRunId="+runID) {
 			t.Fatalf("log lines lack the run id: %s", e.logBuf.String())
 		}
+	}
+}
+
+// Plan 4 Task 13 (Task 8 PROD-2): a legacy docker service's detect result
+// carries the EXPOSEd ports of its last deployed image ([] for none; absent
+// when it never deployed or the image cannot be inspected, after one pull);
+// other types never inspect.
+func TestDetectActivityLegacyImagePorts(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name     string
+		typ      string
+		deployed bool
+		exposed  []int
+		portErr  error
+		pullWait bool
+		want     string // the legacyImagePorts JSON, "" for absent
+		calls    []string
+	}{
+		{name: "never deployed", typ: store.TypeDocker, want: ""},
+		{name: "one port", typ: store.TypeDocker, deployed: true, exposed: []int{3000}, want: "[3000]",
+			calls: []string{"exposed"}},
+		{name: "two ports", typ: store.TypeDocker, deployed: true, exposed: []int{80, 443}, want: "[80,443]",
+			calls: []string{"exposed"}},
+		{name: "none", typ: store.TypeDocker, deployed: true, portErr: runtime.ErrNoExposedPorts, want: "[]",
+			calls: []string{"exposed"}},
+		{name: "inspect fails", typ: store.TypeDocker, deployed: true, portErr: errors.New("no such image"), want: "",
+			calls: []string{"exposed", "pull reg:5001/img:1", "exposed"}},
+		{name: "slow pull times out: no field, no warning", typ: store.TypeDocker, deployed: true, portErr: errors.New("no such image"),
+			pullWait: true, want: "", calls: []string{"exposed", "pull reg:5001/img:1"}},
+		{name: "app never inspects", typ: store.TypeApp, deployed: true, exposed: []int{3000}, want: ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t).withDetector(&fakeDetector{res: build.DetectResult{Builder: build.BuilderDockerfile,
+				Providers: []string{}, Ignored: []string{}, Warnings: []string{}}})
+			e.docker.exposed, e.docker.portErr, e.docker.pullWait = c.exposed, c.portErr, c.pullWait
+			defer func(d time.Duration) { legacyPortsTimeout = d }(legacyPortsTimeout)
+			legacyPortsTimeout = 50 * time.Millisecond
+			f, runID := e.detectRun(t, c.typ)
+			if c.deployed {
+				dep, err := e.st.CreateDeployment(ctx, f.ServiceID, "main")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pool.Exec(ctx, `UPDATE "Deployment" SET "status" = 'deployed', "image" = 'reg:5001/img:1' WHERE "id" = $1`, dep.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			val, err := e.run(t, e.acts.Detect, runID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out DetectOutput
+			if err := val.Get(&out); err != nil {
+				t.Fatal(err)
+			}
+			var got map[string]json.RawMessage
+			if err := json.Unmarshal(out.Result, &got); err != nil {
+				t.Fatal(err)
+			}
+			if string(got["legacyImagePorts"]) != c.want {
+				t.Fatalf("legacyImagePorts %s, want %q (result %s)", got["legacyImagePorts"], c.want, out.Result)
+			}
+			if !slices.Equal(e.docker.calls, c.calls) {
+				t.Fatalf("docker calls %v, want %v", e.docker.calls, c.calls)
+			}
+			if c.pullWait && strings.Contains(e.logBuf.String(), "ports are unknown") {
+				t.Fatalf("timeout logged: %s", e.logBuf.String())
+			}
+		})
 	}
 }
 

@@ -3,18 +3,20 @@ import { LogViewer } from "./LogViewer";
 import { DeleteServiceDialog } from "./DeleteServiceDialog";
 import { DeploymentStageTracker } from "./DeploymentStageTracker";
 import { ServiceSettingsTab } from "./ServiceSettingsTab";
+import { ConvertBanner } from "./ConvertBanner";
 import type { DetectResult } from "../lib/detect";
 import { TypeIcon } from "./TypeIcon";
 import { apiFetch, humanizeApiError, updateSettings } from "../lib/api";
+import { codeMessage } from "../lib/errors";
 import {
   buildConnectionRows, connectionPanelState, copyButtonLabel, deploymentBadge, deploymentsOf, hasTypeIcon, isManagedDb, passwordEnvKey,
-  pickConnectionDeployment, revealKeysPath, shouldClosePanel, usesLegacyGenerator,
+  isLegacyBuildType, isRemovedBuilderType, pickConnectionDeployment, revealKeysPath, shouldClosePanel,
   type CopyResult, type PasswordState,
 } from "../lib/serviceActions";
 import {
   RAILPACK_BOOLEAN_NOTE, RAILPACK_BOOLEAN_VARS, RAILPACK_OTHER_VARS, RAILPACK_VERSION_NOTE, RAILPACK_VERSION_VARS,
-  VARIABLES_HELP_BAKED, VARIABLES_HELP_DOCKERFILE, VARIABLES_HELP_DOCKERFILE_LEAD, VARIABLES_HELP_INTRO, VARIABLES_HELP_LEGACY_BUILD,
-  VARIABLES_HELP_LEGACY_DOCKER_PORT, VARIABLES_HELP_LEGACY_PORT, VARIABLES_HELP_MASK, VARIABLES_HELP_PORT, VARIABLES_HELP_RAILPACK,
+  VARIABLES_HELP_BAKED, VARIABLES_HELP_DOCKERFILE, VARIABLES_HELP_DOCKERFILE_LEAD, VARIABLES_HELP_INTRO,
+  VARIABLES_HELP_LEGACY_DOCKER_PORT, VARIABLES_HELP_MASK, VARIABLES_HELP_PORT, VARIABLES_HELP_RAILPACK,
   VARIABLES_HELP_RAILPACK_LEAD, VARIABLES_HELP_RAILPACK_RESERVED, settingsError,
 } from "../lib/settings";
 import { HelpText } from "./HelpText";
@@ -69,47 +71,40 @@ interface ServiceDetailsPanelProps {
   // The newest deployment changed (created, or its status moved): the page
   // refreshes the canvas node status (PROD-5).
   onDeploymentsChanged?: () => void;
+  // The service was converted to auto-detect (Plan 4 Task 13): its type is
+  // now app; the page updates its copy.
+  onConverted?: (id: string) => void;
 }
 
 function VariablesHelp({ serviceType }: { serviceType: string }) {
   const p = { margin: "6px 0" } as const;
   const code = (names: string[]) => <HelpText text={names.map((n) => "`" + n + "`").join(", ")} />;
-  // nodejs/nextjs/react: the old generator, no build-time variables. docker:
-  // builds through Detect with its Dockerfile (variables as build secrets),
-  // only its port rules are the old ones (STAFF-3).
-  const generator = usesLegacyGenerator(serviceType);
+  // A legacy docker service builds through Detect with its Dockerfile
+  // (variables as build secrets); only its port rules are the old ones
+  // (STAFF-3). nodejs/nextjs/react no longer build until converted (Task 13
+  // step 5), so they show the help of the service they will become.
   const legacyDocker = serviceType === "docker";
   return (
     <details data-testid="variables-help" style={{ fontSize: "12px", color: "#9ca3af", lineHeight: 1.6, marginBottom: "16px" }}>
       <summary style={{ cursor: "pointer", color: "#c4b5fd" }}>How builds and the service use variables</summary>
-      {generator ? (
-        <>
-          <p style={p}><HelpText text={VARIABLES_HELP_LEGACY_BUILD} /></p>
-          <p style={p}><HelpText text={VARIABLES_HELP_LEGACY_PORT} /></p>
-          <p style={p}><HelpText text={VARIABLES_HELP_MASK} /></p>
-        </>
-      ) : (
-        <>
-          <p style={p}><HelpText text={VARIABLES_HELP_INTRO} /></p>
-          {!legacyDocker && (
-            <div style={p}>
-              <strong style={{ color: "#e5e7eb" }}>{VARIABLES_HELP_RAILPACK_LEAD}</strong> {VARIABLES_HELP_RAILPACK}
-              <ul style={{ margin: "4px 0", paddingLeft: "18px" }}>
-                <li>{code(RAILPACK_VERSION_VARS)} {RAILPACK_VERSION_NOTE}</li>
-                <li>{code(RAILPACK_BOOLEAN_VARS)} {RAILPACK_BOOLEAN_NOTE}</li>
-                <li>{code(RAILPACK_OTHER_VARS)}</li>
-              </ul>
-              <HelpText text={VARIABLES_HELP_RAILPACK_RESERVED} />
-            </div>
-          )}
-          <p style={p}>
-            <strong style={{ color: "#e5e7eb" }}>{VARIABLES_HELP_DOCKERFILE_LEAD}</strong> <HelpText text={VARIABLES_HELP_DOCKERFILE} />
-          </p>
-          <p style={p}><HelpText text={VARIABLES_HELP_BAKED} /></p>
-          <p style={p}><HelpText text={VARIABLES_HELP_MASK} /></p>
-          <p style={p}><HelpText text={legacyDocker ? VARIABLES_HELP_LEGACY_DOCKER_PORT : VARIABLES_HELP_PORT} /></p>
-        </>
+      <p style={p}><HelpText text={VARIABLES_HELP_INTRO} /></p>
+      {!legacyDocker && (
+        <div style={p}>
+          <strong style={{ color: "#e5e7eb" }}>{VARIABLES_HELP_RAILPACK_LEAD}</strong> {VARIABLES_HELP_RAILPACK}
+          <ul style={{ margin: "4px 0", paddingLeft: "18px" }}>
+            <li>{code(RAILPACK_VERSION_VARS)} {RAILPACK_VERSION_NOTE}</li>
+            <li>{code(RAILPACK_BOOLEAN_VARS)} {RAILPACK_BOOLEAN_NOTE}</li>
+            <li>{code(RAILPACK_OTHER_VARS)}</li>
+          </ul>
+          <HelpText text={VARIABLES_HELP_RAILPACK_RESERVED} />
+        </div>
       )}
+      <p style={p}>
+        <strong style={{ color: "#e5e7eb" }}>{VARIABLES_HELP_DOCKERFILE_LEAD}</strong> <HelpText text={VARIABLES_HELP_DOCKERFILE} />
+      </p>
+      <p style={p}><HelpText text={VARIABLES_HELP_BAKED} /></p>
+      <p style={p}><HelpText text={VARIABLES_HELP_MASK} /></p>
+      <p style={p}><HelpText text={legacyDocker ? VARIABLES_HELP_LEGACY_DOCKER_PORT : VARIABLES_HELP_PORT} /></p>
     </details>
   );
 }
@@ -574,7 +569,12 @@ function ConnectionSection({
   );
 }
 
-export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDeleteFailed, connectedNames = [], projectId, initialTab, presetDetect, onDeploymentsChanged }: ServiceDetailsPanelProps) {
+export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDeleteFailed, connectedNames = [], projectId, initialTab, presetDetect, onDeploymentsChanged, onConverted }: ServiceDetailsPanelProps) {
+  // The service converted in this panel: its banner stays to offer Deploy.
+  const [convertedId, setConvertedId] = useState<string | null>(null);
+  // PROD-G3: no Deploy for a nodejs/nextjs/react service until it is
+  // converted (convertedId covers the props still naming the old type).
+  const deployBlocked = service !== null && isRemovedBuilderType(service.serviceType) && convertedId !== service.id;
   const [activeTab, setActiveTab] = useState<PanelTab>(initialTab ?? "deployments");
   // The "Set Target port to <p>" button on a discovery warning (Task 9 PROD-4).
   const [portAction, setPortAction] = useState<{ port: number; state: "saving" | "saved" | "error"; text?: string } | null>(null);
@@ -866,6 +866,24 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
           </div>
         </div>
 
+        {(isLegacyBuildType(service.serviceType) || convertedId === service.id) && (
+          <ConvertBanner
+            key={service.id}
+            service={service}
+            onConverted={() => {
+              setConvertedId(service.id);
+              onConverted?.(service.id);
+            }}
+            onDeploy={async () => {
+              await triggerDeploy();
+              // VER-OBS-2: the banner goes once the deploy is queued (the
+              // service is app now, so only convertedId kept it).
+              setConvertedId(null);
+              setActiveTab("deployments");
+            }}
+          />
+        )}
+
         {/* Tabs */}
         <div role="tablist" style={{ display: "flex", borderBottom: "1px solid rgba(255,255,255,0.1)" }}>
           {tabs.map((t) => {
@@ -922,6 +940,17 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
                 </div>
               )}
 
+              {/* PROD-G3: a nodejs/nextjs/react service cannot deploy until it
+                  is converted (the API answers 409 builder_removed); the
+                  banner above carries the way out. */}
+              {deployBlocked ? (
+                <div
+                  data-testid="deploy-blocked"
+                  style={{ fontSize: "13px", color: "#9ca3af", marginBottom: "20px" }}
+                >
+                  {codeMessage("builder_removed")}
+                </div>
+              ) : (
               <button
                 onClick={triggerDeploy}
                 style={{
@@ -946,6 +975,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
               >
                 🚀 Deploy Latest
               </button>
+              )}
 
               {loading ? (
                 <div style={{ textAlign: "center", padding: "40px", color: "#9ca3af" }}>
@@ -963,7 +993,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
                   }}
                 >
                   <p>No deployments yet.</p>
-                  <p style={{ fontSize: "14px" }}>Click "Deploy Latest" to create your first deployment.</p>
+                  {!deployBlocked && <p style={{ fontSize: "14px" }}>Click "Deploy Latest" to create your first deployment.</p>}
                 </div>
               ) : (
                 <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>

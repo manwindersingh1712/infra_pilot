@@ -735,3 +735,78 @@ Follow-ups: Engineer implements rulings 1-4, 6 and ruling 5's fix-round parts in
 - `repoUrl` and `branch` are editable through `PATCH /services/:id/settings`, with the same checks as create. Saving supersedes an unfinished detect run. Reason: Task 12's Source section, and error sentences that point to Settings.
 - CTO-3 amendment: the UI polls a detect run every 2 s for up to 5m15s, not 3 min, because the server run timeout is 4m30s and the stale window is 5 min.
 - Raw Railpack hints are filtered when the result is stored, on the worker (only a development worker stores them). This is the same residual as Task 7 ruling 3.
+
+## 2026-12-31 Plan 4 Part 1 gate go/no-go (CTO)
+Context: Plan 4 Part 1 gate (plan "Task 13", Part 1 gate bullet and its carry-forwards). Scope of this ruling: Part 1 merge-ready on `go-migration` and pushable. It is NOT a VM or production deploy. Inputs read: `review/plan4/part1-gate-{security,staff,product,verifier}.md`, `review/plan4/task-13.md` (Steps 2-4 on the real dev stack, Step 5, the gate fix round), `release-note-plan4.md`, `backlog.md`, and the Plan 4 entries in this log (Task 0 CTO-1..7, Task 5 SEC-1 cache isolation, Task 7 rulings 1-6 with gate-lift criteria (a)-(e), Task 11). Tree: HEAD `5896b6b` (7 commits ahead of `origin/go-migration`, none with a Claude trailer) plus uncommitted docs and a one-line `smoke-prod.sh:373` fix (the clone-pin grep accepts libcurl 8.23's `[DNS] added github.com:443:<pin> to cache` as well as the older `Added … to DNS cache`, case-insensitive, dots escaped).
+- Security (`9e379c6`): GO WITH NOTES, 0 critical/high/medium, 3 low, 4 info. Every open item is owned "before first VM deploy" or later.
+- Staff (`9e379c6`): NO-GO on STAFF-1 only (smoke-prod.sh still created a `nodejs` service and had none of the Plan 4 image checks). The Go and UI diff is GO WITH NOTES.
+- Product (`9e379c6`): APPROVE, with PROD-G1 recommended for the fix round.
+- Fix round `5896b6b`: STAFF-1 (smoke rewritten: Task 11 app body, noexec `/tmp` mount flag plus a refused binary, baked-mise link, summary-mode startup line, in-image detect and Railpack build with no mise download, a failing build whose Redis and API `?sources=build` lines are only `[info]`/`[hint]`/`[error]` with no marker, BuildKit line or exit code, and the in-image clone pin). SEC-G1/STAFF-2 (PORT check and upsert under the row lock, with a test that fails on the old handler). STAFF-4/PROD-G3 (409 `builder_removed` before any write, test that fails on the old handler). PROD-G1/G2 texts, STAFF-3/PROD-G6 runbook, STAFF-6, STAFF-8. The Engineer re-ran race tests per touched package, lint, gosec and the UI checks.
+- Verifier: suite PASS at `9e379c6`: 22 packages race-ok (`internal/runtime` 119 s, no OBS-1 hold), vet, golangci-lint 0, gosec = known G101 baseline, govulncheck clean, e2e-temporal PASS with all 6 replay histories, cp-ui lint/build/`check:logic` 97. All 8 fixtures deployed on a throwaway stack with live build lines, the right detect cards, HTTP 200 through nginx, and the ignores-port warning in the API and the UI. The convert banner walk passed (docker converts and redeploys with the same 200; the JS deploy fails `builder_removed` with the summary). smoke-prod at `5896b6b`: FAIL as committed at the clone-pin grep (VER-G1, script only), SMOKE_OK with exactly the uncommitted one-line change, with every gate property holding.
+
+Carry-forwards confirmed:
+- **CTO SEC-1 (Task 5 ruling): confirmed.** The Verifier saw HMAC-prefixed cache ids. In `docker buildx du --builder gate1builder --verbose` every cache mount id matches `<32 hex>-<name>` (0 non-matching), with 7 distinct prefixes for the 7 Railpack services, and none of the 8 service ids appears anywhere in the output. **"Builder isolation" is still owned by "before first VM deploy"** (backlog "Plan 4 Task 5", Security gate table). It includes the Task 6 SEC-5 widening: cross-user layer reuse of secret-using Dockerfile steps. The open Dockerfile-cache residual (Dockerfile-to-Dockerfile cache mounts shared by common or default ids, custom `# syntax=` frontends and the layer cache on the shared `cp-builder`) is listed below, still open and owned there.
+- **Task 6a / Task 7 SEC-5: confirmed.** Build logs stay off in any non-development deployment. The smoke proved summary mode in the prod overlay. The gate lift with criteria (a)-(e), the stream-cap fix (d) and SEC-2 (one writer per stream) are still owned by the CTO at the FS-6 firewall task, "before first VM deploy".
+- **SEC-Q1: not closed, accepted as open for Part 1** (dev stack, single user), owned "before first VM deploy". It is widened to repo version files (`engines.node`, `.nvmrc`, `.python-version`, `railpack.json`) and now carries the SEC-G5 facts (the operator's `GITHUB_TOKEN` is visible to plugins, asdf plugins are scripts that the noexec `/tmp` does not stop, and the mise state in `/tmp/railpack/mise` is shared between tenants).
+- CTO-1: in-image detect and Railpack build with the baked mise 2026.12.12, `/tmp` `noexec` in `/proc/mounts`, a binary copied to `/tmp` refused, no mise downloaded. Proven on aarch64 only (see the list).
+- Task 7 ruling: the failing build in the prod overlay serves only `[info]`/`[error]` with no BuildKit output and no exit code. Proven.
+- Task 6a STAFF-10: the Alpine git in the image honours `http.curloptResolve`. Proven with the fixed grep.
+
+Plan-end checks:
+- Every Part 1 task has a record in `review/plan4/`, and the gate has all four reports.
+- Rollback for Part 1 (dev only): the pre-convert dump `~/cp-backups/pre-plan4-convert-20261231.dump` plus the pre-Plan-4 binaries. Migration `00005` and the 5 converted rows (`serviceType=app`) mean a code-only revert is not enough: rolling back needs the dump restored. Accepted, as nothing runs in production.
+- Gaps accepted:
+  - The full race suite and e2e ran at `9e379c6`, not at `5896b6b`. The fix round touched the API, store, cmd/migrate and a message string in workflows, and each of those packages was race-tested. No workflow code changed, so replay is unaffected.
+  - The UI change in `5896b6b` (Deploy hidden for JS types) has no browser walk. It is covered by `check:logic` and the build, and its exposure is zero live JS rows.
+
+Options considered:
+(a) NO-GO until the smoke passes as committed. Rejected: the failure is a trace-format assertion; the property it guards was shown to hold by hand and by the patched run, and the patch is the exact one the Verifier ran.
+(b) GO conditional on committing the verified one-line smoke fix together with the gate records, and on CI being green on the pushed tip before anything builds on it. Chosen.
+(c) Close SEC-Q1 / builder isolation now. Rejected: they guard multi-tenant production, which Part 1 does not ship. They remain hard entry criteria for the first VM deploy.
+
+Decision: GO for Plan 4 Part 1 (merge-ready on `go-migration`, pushable).
+Conditions (orchestrator):
+1. Commit the `smoke-prod.sh:373` fix exactly as the Verifier ran it, together with the four gate records, `task-13.md`, `backlog.md`, `release-note-plan4.md`, the `.claude/CLAUDE.md` edits (they match the backlog's three requested edits) and this entry. Use explicit paths, no Claude trailer, and never `public/assets/.DS_Store` or the untracked user files.
+2. Push only with the user's approval. CI must be green on the pushed tip (go, ui, gitleaks). If the go job stalls in `internal/runtime` (OBS-1), that becomes a fix before Part 2 starts.
+3. The first Part 2 task's Verifier walk includes a JS legacy row at `5896b6b`+: no Deploy button, the `builder_removed` sentence shown, and the banner text from PROD-G1.
+
+Why: every Part 1 goal is met and proven on a throwaway stack, on the real dev data (5 services converted, all serving 200) and in the prod image. All blocking findings (STAFF-1) and every cheap low were fixed and tested against the old code. Security reports nothing reachable above low on the dev deployment. The production-only hazards are all owned, and the open registration of a VM deploy is gated by the list below.
+
+**Entry gate for the first VM deploy (open registration = first multi-tenant deploy). Every item must close or get an explicit user/CTO acceptance:**
+1. **FS-6 host egress firewall** for `buildkitd`/`cp-builder`, `railpack prepare` and tenant containers. It denies loopback, RFC 1918, CGNAT, link-local incl. 169.254.169.254, ULA/link-local v6 and the control-plane compose network (registry push path excepted). Owner: Engineer + Security (VM provisioning).
+2. **Build-log gate lift, criteria (a)-(e)**:
+   - (a) the firewall above;
+   - (b) SEC-Q1 closed;
+   - (c) the `smoke-prod.sh` probes: `RUN curl -m 3 http://169.254.169.254/` and `RUN nc -z -w 3 postgres 5432` fail in a build, and the same from a deployed tenant container;
+   - (d) the stream-cap fix (flush at build end, 5,000 lines per attempt);
+   - (e) Security sign-off in this log.
+
+   Also required: SEC-2 (one writer per stream), keeping the `BUILD_LOGS_EGRESS_FIREWALL=confirmed` check, and SEC-G4 (a distinct prefix or raw flag for Railpack hints, so the API filter stays meaningful). Owner: CTO at the firewall task. The lift itself is optional for the VM deploy; summary mode is acceptable in production. Items (a) and (b) are not optional.
+3. **Builder isolation**, one BuildKit builder per owner. It covers the Dockerfile cache-mount residual (common or default ids), custom `# syntax=` frontends, the shared layer cache and **layer reuse of secret-using Dockerfile steps across users** (Task 6 SEC-5). The fallback is a Dockerfile policy. Owner: Engineer + Security; design review by the CTO.
+4. **`railpack prepare` sandbox**: per run or per owner, no `GITHUB_TOKEN` unless needed, and the mise state not shared. Owner: Engineer + Security.
+5. **SEC-Q1**: refuse `:` (backend-qualified specs) in `RAILPACK_PACKAGES`, `railpack.json` packages **and version values from repo files** (`engines.node`, `.nvmrc`, `.python-version`, other idiomatic version files, `railpack.json`), and cover the three SEC-G5 facts. Owner: Engineer + Security. User decision pending (see below).
+6. **Detect/activity concurrency cap** (Task 11 SEC-3/STAFF-8): a semaphore in the Builder or a separate `detect` queue with a small `MaxConcurrentActivityExecutionSize`. Owner: CTO (design) / Engineer. Track it with item 7.
+7. **FS-2 residual**: a disk quota or size-limited filesystem for `build_work`, plus a periodic `buildx prune --keep-storage` (per builder once item 3 lands). Owner: VM provisioning.
+8. **`PROBE_IMAGE` busybox digest pin** (SEC-G2): the default becomes `busybox:1.36@sha256:<digest>`, and the startup pull refuses an unpinned value outside development. Owner: Engineer.
+9. **FS-3** full CSP on the dashboard host, verified in a browser. Owner: Engineer (UI).
+10. **STAFF-6** periodic nginx network reconcile. Owner: Engineer.
+11. **amd64 prod-image smoke** (new; Task 3 VER-3): this gate proved the baked mise on aarch64 only. Run `scripts/smoke-prod.sh` on amd64 (the VM's architecture) before the deploy. Owner: Verifier.
+12. **Railpack images run as root** (new owner; backlog Task 6 OBS-4 asked for a review "in the Plan 4 security pass (Part 1 gate)", and the gate review did not cover it). Security decides between Docker `userns-remap` on the VM (a provisioning item that also limits a container escape) and a non-root `--user`/plan `USER` where the image allows one. Owner: Security, before first VM deploy.
+13. Check the Temporal `auto-setup` 1.29 support date. If the end of support is near, the server move joins this list (2026-12-23 ruling). Owner: CTO at the VM gate.
+
+Not on that list (owners unchanged):
+- builder sandbox escape: rootless BuildKit or a separate build host, roadmap Phase 6;
+- registry image swap: before multi-host;
+- SEC-G3, SEC-G6 (dev-dependency bump plus a critical-level audit in CI), STAFF-5, STAFF-7, PROD-G4: next maintenance batch / next owner as in the backlog;
+- SEC-G7 (gosec rebuilt): before the Part 2 gate.
+
+User decisions:
+1. Approve the push of `go-migration` (7 commits plus the gate commit).
+2. **SEC-Q1 approach.** CTO recommendation: do both. Refusing `:` is cheap, deterministic and closes the entry point now. The per-run prepare sandbox is required anyway by item 4.
+3. **First VM deploy with open registration or closed?** Only a closed or invite-only deploy could defer item 3 (builder isolation), and no such switch exists. Recommendation: keep item 3 required unless you want a registration switch built first.
+4. Dev-stack housekeeping, user actions:
+   - click **Set Target port** (80) on the 5 converted services (PROD-G5);
+   - optionally prune about 3.3 GB of Docker Desktop build cache left by the smoke images;
+   - decide the fate of the remaining legacy `docker` service `cutover-broken-repo` (its repository is gone).
+
+Follow-ups: the orchestrator commits per condition 1, asks the user about the push and decisions 2-4, and the backlog keeps the owners above (add items 11 and 12 under "Plan 4 Part 1 gate"). The "before first VM deploy" list is re-reviewed by the CTO at the roadmap Phase 1.2 gate.

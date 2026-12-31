@@ -68,7 +68,7 @@ Optional `RAILPACK_GITHUB_TOKEN` in `.env.production`: a GitHub token with **no 
 
 ### Build-time variables (what to tell users)
 
-A service's variables reach Dockerfile and Railpack builds as BuildKit secrets, never as build args or image layers (legacy `nodejs`/`nextjs`/`react` builds get none until they are converted). Railpack mounts them for its own steps (see below for which names). **Unlike Railway, variables are not build args: a Dockerfile's `ARG KEY` stays empty** (a Railway Dockerfile that does `ARG NEXT_PUBLIC_API_URL` then `RUN npm run build` builds without an error here and bakes in an empty value). A Dockerfile must ask for each one in the `RUN` step that needs it:
+A service's variables reach Dockerfile and Railpack builds as BuildKit secrets, never as build args or image layers (legacy `nodejs`/`nextjs`/`react` services do not build at all since Plan 4 Task 13 step 5: a deploy answers 409 `builder_removed` until the service is converted, see "Upgrading to Plan 4" below). Railpack mounts them for its own steps (see below for which names). **Unlike Railway, variables are not build args: a Dockerfile's `ARG KEY` stays empty** (a Railway Dockerfile that does `ARG NEXT_PUBLIC_API_URL` then `RUN npm run build` builds without an error here and bakes in an empty value). A Dockerfile must ask for each one in the `RUN` step that needs it:
 
 ```dockerfile
 # syntax=docker/dockerfile:1
@@ -108,6 +108,31 @@ A database that came from the Node era must be baselined first: `dcp run --rm mi
 `git pull && dcp up -d --build`. Compose recreates what changed; migrate runs before the new API and worker start.
 
 Stop every old worker before starting the new one when a release adds a workflow `GetVersion` change (first one: Plan 4 Task 5, `"build-info"`). A new-version run whose activity lands on an old worker gets the old result shape and fails the deployment (Task 5 review STAFF-2). Compose's single `worker` service already stops the old container before it starts the new one; the risk is a second worker polling the same task queue (a `go run ./cmd/worker` next to the compose worker, or a future scaled deployment): stop it first.
+
+### Upgrading to Plan 4 (convert legacy services)
+
+Plan 4 removed the old Node/Next/React builder. After the upgrade every legacy `nodejs`/`nextjs`/`react` service **cannot deploy until it is converted** to auto-detect (a deploy answers 409 `builder_removed`; its running container keeps serving). A legacy `docker` service keeps building its Dockerfile with the old port rules, unconverted. Right after `dcp up -d --build`, with the `worker` service running (the conversion runs a detect on it and never redeploys):
+
+1. **Backup.** `pg_dump` the `control_plane` database (see "Backups").
+2. **Dry run** (the default; it writes only detect runs and their events, converts nothing). The `migrate` service has only `DATABASE_URL`, so pass the key from `.env.production`:
+
+   ```bash
+   export ENV_ENCRYPTION_KEY=...   # the value from .env.production
+   dcp run --rm -e ENV_ENCRYPTION_KEY migrate convert-services
+   ```
+
+   It prints one row per legacy service (id, name, type, detected builder, providers, start command, proposed settings, problems) and each service's "What changes" lines. Services with a problem (repository unreachable, detect failed or timed out, invalid `PORT` variable, invalid settings, no repo URL) are listed and never converted. Each detect is waited for up to 5m15s; after the first `detect_timeout` the command stops ("Is a Go worker running?").
+3. **Approve.** Send each owner the list and its "What changes" lines; get their approval.
+4. **Apply** only the approved services (one transaction each; never redeploys):
+
+   ```bash
+   dcp run --rm -e ENV_ENCRYPTION_KEY migrate convert-services --apply --ids <id1>,<id2>
+   ```
+
+   It exits 3 when a named service was not converted (`--apply --all-clean` converts every service without a problem).
+5. **Redeploy and compare.** Before, `curl -sI http://<serviceId>.<SERVICE_BASE_DOMAIN>/` and note the status and content type; redeploy each converted service from the UI; run the same `curl -sI` and compare. A converted service whose app ignores `PORT` is routed to the port it listens on, with a warning and a **Set Target port** button; owners click it to make that permanent.
+
+Owners can also convert one service themselves from the **Switch to auto-detect** banner. Then `unset ENV_ENCRYPTION_KEY`.
 
 ## After recreating nginx, restart the worker
 

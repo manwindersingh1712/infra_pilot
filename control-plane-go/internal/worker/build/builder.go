@@ -1,3 +1,5 @@
+// Package build clones repositories, detects how to build them (the repo's
+// Dockerfile or Railpack) and builds and pushes images.
 package build
 
 import (
@@ -54,22 +56,23 @@ type Spec struct {
 	Log LogSink
 }
 
-// BuildResult is what a build found. Detect is the zero value for a legacy
-// build (nodejs, nextjs, react), which never runs Detect.
+// BuildResult is what a build found.
 type BuildResult struct {
 	Detect DetectResult
 }
 
-// UsesDetect reports whether a build of serviceType goes through Detect
-// (Dockerfile or Railpack). The legacy JS types keep the generated
-// Dockerfile until Task 13 converts them; docker is app with builder
-// dockerfile.
-func UsesDetect(serviceType string) bool {
-	switch serviceType {
-	case store.TypeNodejs, store.TypeNextjs, store.TypeReact:
-		return false
-	}
-	return true
+// ErrBuilderRemoved means the service is still of a Node-era JS type
+// (nodejs, nextjs, react). Their generated Dockerfiles were removed in Plan 4
+// Task 13 step 5: such a service builds only once it is converted to
+// auto-detect (app). Retrying cannot help, so BuildImage fails it
+// non-retryable builder_removed. A legacy docker service still builds (it
+// goes through Detect with the dockerfile builder).
+var ErrBuilderRemoved = errors.New("builder_removed: the old Node/Next/React builder was removed; switch this service to auto-detect")
+
+// RemovedBuildType reports whether serviceType is one of the JS types whose
+// builder was removed (see ErrBuilderRemoved).
+func RemovedBuildType(serviceType string) bool {
+	return store.IsRemovedBuildType(serviceType)
 }
 
 // Builder builds images in an isolated buildx builder (BuildKit in its own
@@ -365,37 +368,6 @@ func (b Builder) EnsureBuilder(ctx context.Context) error {
 	return err
 }
 
-// writeDockerfile creates a generated Dockerfile inside the clone. Any
-// existing entry (including a dangling symlink) means the repo ships its own,
-// so nothing is written. Only Lstat and O_EXCL are used: neither follows a
-// symlink nor blocks on a FIFO.
-func (b Builder) writeDockerfile(repo, content, serviceType string) error {
-	root, err := os.OpenRoot(repo)
-	if err != nil {
-		return fmt.Errorf("open repo: %w", err)
-	}
-	defer root.Close()
-	if _, err := root.Lstat("Dockerfile"); !errors.Is(err, fs.ErrNotExist) {
-		if err != nil {
-			return fmt.Errorf("check Dockerfile: %w", err)
-		}
-		return nil
-	}
-	b.Log.Info("generating Dockerfile", "serviceType", serviceType)
-	f, err := root.OpenFile("Dockerfile", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644) // #nosec G302 G304 G306 -- BuildKit must read it; generated, not secret; path is a constant inside an os.Root
-	if err != nil {
-		return fmt.Errorf("write Dockerfile: %w", err)
-	}
-	if _, err := f.WriteString(content); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("write Dockerfile: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("write Dockerfile: %w", err)
-	}
-	return nil
-}
-
 // fail wraps err for the caller with credentials scrubbed. A cancelled or
 // expired ctx wins so callers can match context.Canceled.
 func (b Builder) fail(ctx context.Context, op string, err error, repoURL string) error {
@@ -620,11 +592,15 @@ func (b Builder) checkoutRef(ctx context.Context, repo string, s Spec, pin []str
 }
 
 // BuildAndPush clones the repo and builds it in the isolated builder, then
-// pushes the image. Legacy JS types get a generated Dockerfile when the repo
-// has none; every other type goes through Detect, which picks the repo's
+// pushes the image. Every build goes through Detect, which picks the repo's
 // Dockerfile or Railpack (root directory applied) and also runs the size cap
-// and the symlink guard. Nothing writes into the clone after that walk.
+// and the symlink guard. Nothing writes into the clone after that walk. A
+// service of a removed JS type fails with ErrBuilderRemoved before anything
+// runs.
 func (b Builder) BuildAndPush(ctx context.Context, s Spec) (_ BuildResult, retErr error) {
+	if RemovedBuildType(s.ServiceType) {
+		return BuildResult{}, ErrBuilderRemoved
+	}
 	if err := gitsrc.Validate(s.RepoURL, s.Branch, s.CommitSha); err != nil {
 		return BuildResult{}, err
 	}
@@ -686,44 +662,27 @@ func (b Builder) BuildAndPush(ctx context.Context, s Spec) (_ BuildResult, retEr
 	}
 
 	var res BuildResult
-	var dir string // the build's working dir
-	var args []string
-	var buildEnv map[string]string // the secret values; nil runs buildx with Run
-	if UsesDetect(s.ServiceType) {
-		det, err := b.Detect(ctx, b.detectInput(s, repo))
-		if err != nil {
-			return BuildResult{}, err
-		}
-		res.Detect = det
-		for _, h := range det.TaggedHints() { // scrubbed one-liners; raw ones only in full mode
-			sink.Notice(SourceBuild, "[hint] "+h.Text, h.Raw)
-		}
-		if args, buildEnv, err = b.buildArgs(s, det); err != nil {
-			return BuildResult{}, err
-		}
-		if len(buildEnv) > 0 {
-			if _, err := b.envRunner(); err != nil {
-				return BuildResult{}, err
-			}
-		}
-		// Task 5 R2-6 / CTO SEC-1 item 4: the build log shows BuildKit's own
-		// output only, never the secrets-hash build arg.
-		sc = b.detectScrubber(b.detectInput(s, repo), repo, s.WorkDir, b.cacheKeyFor(s.ServiceID), argValue(args, "secrets-hash="))
-	} else {
-		// FS-2: bound the bytes a tenant repo can put on the build volume
-		// (the work dir is removed on return); CTO-7: refuse symlinks out of
-		// it. The Detect branch gets the same walk inside Detect (STAFF-7).
-		if err := checkRepoTree(repo, b.maxRepoBytes()); err != nil {
-			return BuildResult{}, err
-		}
-		if content := GenerateDockerfile(s.ServiceType, repo); content != "" {
-			if err := b.writeDockerfile(repo, content, s.ServiceType); err != nil {
-				return BuildResult{}, err
-			}
-		}
-		dir = repo
-		args = append(b.buildPrefix(), "--load", "-t", s.ImageTag, ".")
+	det, err := b.Detect(ctx, b.detectInput(s, repo))
+	if err != nil {
+		return BuildResult{}, err
 	}
+	res.Detect = det
+	for _, h := range det.TaggedHints() { // scrubbed one-liners; raw ones only in full mode
+		sink.Notice(SourceBuild, "[hint] "+h.Text, h.Raw)
+	}
+	// buildEnv holds the secret values; nil runs buildx with Run.
+	args, buildEnv, err := b.buildArgs(s, det)
+	if err != nil {
+		return BuildResult{}, err
+	}
+	if len(buildEnv) > 0 {
+		if _, err := b.envRunner(); err != nil {
+			return BuildResult{}, err
+		}
+	}
+	// Task 5 R2-6 / CTO SEC-1 item 4: the build log shows BuildKit's own
+	// output only, never the secrets-hash build arg.
+	sc = b.detectScrubber(b.detectInput(s, repo), repo, s.WorkDir, b.cacheKeyFor(s.ServiceID), argValue(args, "secrets-hash="))
 
 	if err := b.EnsureBuilder(ctx); err != nil {
 		return BuildResult{}, b.fail(ctx, "docker buildx create", sc.err(err), s.RepoURL)
@@ -731,7 +690,7 @@ func (b Builder) BuildAndPush(ctx context.Context, s Spec) (_ BuildResult, retEr
 	b.Log.Info("building image", "image", s.ImageTag, "builder", res.Detect.Builder)
 	bctx, bcancel := context.WithTimeout(ctx, b.buildTimeout())
 	defer bcancel()
-	if err := b.stream(bctx, dir, buildEnv, newStepWriter(sink, "[build]", &sc), "docker", args...); err != nil {
+	if err := b.stream(bctx, "", buildEnv, newStepWriter(sink, "[build]", &sc), "docker", args...); err != nil {
 		if ctx.Err() == nil && bctx.Err() != nil {
 			return BuildResult{}, fmt.Errorf("docker buildx build: %w after %s", ErrBuildTimeout, b.buildTimeout())
 		}
@@ -793,6 +752,7 @@ func (b Builder) detectInput(s Spec, repo string) DetectInput {
 	return DetectInput{
 		RepoDir: repo, WorkDir: filepath.Join(s.WorkDir, "detect"), Dashboard: dash,
 		BuildEnv: s.BuildEnv, RepoURL: s.RepoURL, ServiceID: s.ServiceID, DeploymentID: s.DeploymentID,
+		BuilderForced: s.ServiceType == store.TypeDocker,
 	}
 }
 

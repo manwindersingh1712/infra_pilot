@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getService, humanizeApiError, updateSettings } from "../lib/api";
 import { isFileOrigin, originBadge, parseDetectResult, type DetectResult } from "../lib/detect";
-import { isLegacyBuildType, isManagedDb, usesLegacyGenerator } from "../lib/serviceActions";
+import { isLegacyBuildType, isManagedDb } from "../lib/serviceActions";
 import {
   FIELD_LABELS, HELP_BRANCH, HELP_BUILDER, HELP_COMMAND_SECRET, HELP_DOCKERFILE_PATH, HELP_HEALTHCHECK_PATH, HELP_HEALTHCHECK_TIMEOUT,
   HELP_DETECTED_COMMAND, HELP_LEGACY_BUILD_FIELD, HELP_PREDEPLOY, HELP_RESTART, HELP_ROOT_DIRECTORY, HELP_TARGET_PORT, HELP_TARGET_PORT_LEGACY,
@@ -67,9 +67,11 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
 
   const managed = isManagedDb(service.serviceType);
   const legacy = isLegacyBuildType(service.serviceType);
-  // nodejs/nextjs/react still build with the generated Dockerfile: the
-  // build-side settings do nothing until conversion (STAFF-6).
-  const generator = usesLegacyGenerator(service.serviceType);
+  // A legacy docker service always builds with its Dockerfile (the builder
+  // is forced), so its Builder setting does nothing until conversion
+  // (Task 13 PROD-2). nodejs/nextjs/react no longer build until converted
+  // (Task 13 step 5); their build settings feed the conversion's detect.
+  const builderLocked = service.serviceType === "docker";
 
   // A field error scrolls its field into view and focuses it (PROD-2 c).
   useEffect(() => {
@@ -98,7 +100,8 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
     return () => {
       cancelled = true;
     };
-  }, [projectId, service.id, managed]);
+  // serviceType: a conversion (Plan 4 Task 13) changed the stored settings.
+  }, [projectId, service.id, service.serviceType, managed]);
 
   // Origins and notes: a fresh preview wins over the last build.
   const lastBuild = useMemo(() => parseDetectResult(latestBuildInfo), [latestBuildInfo]);
@@ -237,12 +240,12 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
       <h3 style={sectionTitle}>Source</h3>
       {field("repoUrl", { placeholder: "https://github.com/user/repo", help: ["Public https:// URLs only"] })}
       {field("branch", { placeholder: "main", help: [HELP_BRANCH] })}
-      {field("rootDirectory", { placeholder: "(repository root)", mono: true, disabled: generator, help: generator ? [HELP_LEGACY_BUILD_FIELD] : [HELP_ROOT_DIRECTORY] })}
+      {field("rootDirectory", { placeholder: "(repository root)", mono: true, help: [HELP_ROOT_DIRECTORY] })}
 
       <h3 style={sectionTitle}>Build</h3>
-      {field("builder", { choices: [["auto", "Auto"], ["dockerfile", "Dockerfile"], ["railpack", "Railpack"]], disabled: generator, help: generator ? [HELP_LEGACY_BUILD_FIELD] : [HELP_BUILDER] })}
-      {field("buildCommand", { mono: true, placeholder: "(detected)", disabled: generator, help: generator ? [HELP_LEGACY_BUILD_FIELD] : [HELP_DETECTED_COMMAND, HELP_COMMAND_SECRET] })}
-      {field("dockerfilePath", { mono: true, placeholder: "Dockerfile", disabled: generator, help: generator ? [HELP_LEGACY_BUILD_FIELD] : [HELP_DOCKERFILE_PATH] })}
+      {field("builder", { choices: [["auto", "Auto"], ["dockerfile", "Dockerfile"], ["railpack", "Railpack"]], disabled: builderLocked, help: builderLocked ? [HELP_LEGACY_BUILD_FIELD] : [HELP_BUILDER] })}
+      {field("buildCommand", { mono: true, placeholder: "(detected)", help: [HELP_DETECTED_COMMAND, HELP_COMMAND_SECRET] })}
+      {field("dockerfilePath", { mono: true, placeholder: "Dockerfile", help: [HELP_DOCKERFILE_PATH] })}
 
       <h3 style={sectionTitle}>Deploy</h3>
       {field("startCommand", { mono: true, placeholder: "(detected)", help: [HELP_DETECTED_COMMAND, HELP_COMMAND_SECRET] })}

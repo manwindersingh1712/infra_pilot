@@ -66,3 +66,18 @@ func TestServiceTypeHelpersPlan4(t *testing.T) {
 		}
 	}
 }
+
+// Plan 4 P2-2: INFRAPILOT_ names are the platform's system variables. The
+// refusal is case-insensitive (like prepareDenied's upper-cased compare), so
+// infrapilot_service_id is refused too; the prefix alone is refused as well.
+func TestIsSystemVarKey(t *testing.T) {
+	for k, want := range map[string]bool{
+		"INFRAPILOT_SERVICE_ID": true, "INFRAPILOT_X": true, "infrapilot_x": true, "InfraPilot_X": true,
+		"INFRAPILOT_": true, "INFRAPILOT": false, "MY_INFRAPILOT_X": false, "INFRAPILOTX": false,
+		"RAILWAY_PUBLIC_DOMAIN": false, "PORT": false,
+	} {
+		if got := IsSystemVarKey(k); got != want {
+			t.Fatalf("IsSystemVarKey(%q) = %v, want %v", k, got, want)
+		}
+	}
+}

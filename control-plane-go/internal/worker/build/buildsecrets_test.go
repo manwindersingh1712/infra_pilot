@@ -585,3 +585,140 @@ func TestDetectCapsMissingSecretHints(t *testing.T) {
 		t.Fatalf("hints %q", df.Hints)
 	}
 }
+
+// systemSpec is appSpec with the system variables a BuildImage passes (Plan
+// 4 P2-2) and a Node-era user row of a system name.
+func systemSpec(t *testing.T, typ string) Spec {
+	s := appSpec(t, typ)
+	s.BuildEnv = map[string]string{"API_KEY": sentinel, "INFRAPILOT_SERVICE_ID": "spoofed-" + sentinel}
+	s.SystemEnv = map[string]string{
+		"INFRAPILOT_SERVICE_ID": "svc1", "INFRAPILOT_DEPLOYMENT_ID": "dep1-long-deployment-id",
+		"INFRAPILOT_PRIVATE_DOMAIN": "api.internal", "INFRAPILOT_GIT_BRANCH": "main",
+	}
+	s.CommitShaEnv = "INFRAPILOT_GIT_COMMIT_SHA"
+	return s
+}
+
+// Plan 4 P2-2: a Railpack build passes the system variables to prepare (so
+// they become plan secrets) and to buildx, with the commit rev-parse found;
+// a system value overrides a user row of the same name; the secrets-hash
+// covers the owner's variables only (a deployment ID or commit in it would
+// rerun every cached step on every deploy); system values are not scrubbed.
+func TestBuildAndPushRailpackSystemVars(t *testing.T) {
+	r := newDetectRunner(t, "express", "express", nil)
+	var logs bytes.Buffer
+	s := systemSpec(t, store.TypeApp)
+	res, err := secretsBuilder(r.FakeRunner, &logs).BuildAndPush(context.Background(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sha = "abc1234000000000000000000000000000000000"
+	if res.CommitSha != sha {
+		t.Fatalf("CommitSha %q", res.CommitSha)
+	}
+	if s.SystemEnv["INFRAPILOT_GIT_COMMIT_SHA"] != "" {
+		t.Fatal("BuildAndPush modified the caller's SystemEnv")
+	}
+	merged := map[string]string{
+		"API_KEY": sentinel, "INFRAPILOT_SERVICE_ID": "svc1", "INFRAPILOT_DEPLOYMENT_ID": "dep1-long-deployment-id",
+		"INFRAPILOT_PRIVATE_DOMAIN": "api.internal", "INFRAPILOT_GIT_BRANCH": "main", "INFRAPILOT_GIT_COMMIT_SHA": sha,
+	}
+	ids := slices.Sorted(maps.Keys(merged))
+
+	p := callsNamed(r.FakeRunner, isPrepare)
+	if len(p) != 1 {
+		t.Fatalf("prepare calls: %d", len(p))
+	}
+	var envArgs []string
+	for i, a := range p[0].Args {
+		if a == "--env" {
+			envArgs = append(envArgs, p[0].Args[i+1])
+		}
+	}
+	if !slices.Equal(envArgs, ids) {
+		t.Fatalf("prepare --env names %q", envArgs)
+	}
+	wantPrep := maps.Clone(merged)
+	wantPrep["GITHUB_TOKEN"] = "ghp_tok3n"
+	if !maps.Equal(p[0].Env, wantPrep) {
+		t.Fatalf("prepare env %v", p[0].Env)
+	}
+
+	b := callsNamed(r.FakeRunner, isBuildx)
+	if len(b) != 1 {
+		t.Fatalf("buildx calls: %d", len(b))
+	}
+	var wantSecrets []string
+	wantEnv := map[string]string{}
+	for n, k := range ids {
+		wantSecrets = append(wantSecrets, "id="+k+",env=CP_BUILD_SECRET_"+strconv.Itoa(n))
+		wantEnv["CP_BUILD_SECRET_"+strconv.Itoa(n)] = merged[k]
+	}
+	if !slices.Equal(secretArgs(b[0].Args), wantSecrets) || !maps.Equal(b[0].Env, wantEnv) {
+		t.Fatalf("buildx secrets %q env %v", secretArgs(b[0].Args), b[0].Env)
+	}
+	userOnly := SecretsHash(testHashKey, "svc1", []string{"API_KEY"}, merged)
+	if got := argValue(b[0].Args, "secrets-hash="); got != userOnly {
+		t.Fatalf("secrets-hash %q, want the owner's variables only %q", got, userOnly)
+	}
+
+	// The same build for another deployment and commit keeps the hash.
+	r2 := newDetectRunner(t, "express", "express", nil)
+	s2 := systemSpec(t, store.TypeApp)
+	s2.SystemEnv["INFRAPILOT_DEPLOYMENT_ID"] = "dep2-long-deployment-id"
+	if _, err := secretsBuilder(r2.FakeRunner, &logs).BuildAndPush(context.Background(), s2); err != nil {
+		t.Fatal(err)
+	}
+	if got := argValue(callsNamed(r2.FakeRunner, isBuildx)[0].Args, "secrets-hash="); got != userOnly {
+		t.Fatalf("secrets-hash changed with the deployment: %q", got)
+	}
+	if strings.Contains(logs.String(), sentinel) {
+		t.Fatal("logged a value")
+	}
+}
+
+// A Dockerfile build gets every system variable as a secret too; prepare
+// never runs.
+func TestBuildAndPushDockerfileSystemVars(t *testing.T) {
+	r := newDetectRunner(t, "monorepo", "", map[string]string{"Dockerfile": "FROM busybox:1.36\n"})
+	var logs bytes.Buffer
+	s := systemSpec(t, store.TypeApp)
+	if _, err := secretsBuilder(r.FakeRunner, &logs).BuildAndPush(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	b := callsNamed(r.FakeRunner, isBuildx)
+	if len(b) != 1 {
+		t.Fatalf("buildx calls %d", len(b))
+	}
+	got := map[string]string{}
+	for _, a := range secretArgs(b[0].Args) {
+		id, env, _ := strings.Cut(strings.TrimPrefix(a, "id="), ",env=")
+		got[id] = b[0].Env[env]
+	}
+	if got["INFRAPILOT_SERVICE_ID"] != "svc1" || got["INFRAPILOT_GIT_COMMIT_SHA"] != "abc1234000000000000000000000000000000000" ||
+		got["INFRAPILOT_PRIVATE_DOMAIN"] != "api.internal" || got["API_KEY"] != sentinel || len(got) != 6 {
+		t.Fatalf("buildx secrets %v", got)
+	}
+}
+
+// A rev-parse that does not print a commit fails the build (fixed text).
+func TestBuildAndPushCommitShaMustBeACommit(t *testing.T) {
+	r := newDetectRunner(t, "express", "express", nil)
+	h := r.Handle
+	r.Handle = func(c testutil.Call) (string, error) {
+		if c.Name == "git" && gitSub(c.Args) == "rev-parse" {
+			return "not-a-sha\n", nil
+		}
+		return h(c)
+	}
+	var logs bytes.Buffer
+	s := systemSpec(t, store.TypeApp)
+	s.CommitSha, s.ImageTag = "main", "img:main" // the branch tip: checkoutRef runs no rev-parse
+	_, err := secretsBuilder(r.FakeRunner, &logs).BuildAndPush(context.Background(), s)
+	if err == nil || !strings.Contains(err.Error(), "rev-parse") {
+		t.Fatalf("err %v", err)
+	}
+	if len(callsNamed(r.FakeRunner, isBuildx)) != 0 {
+		t.Fatal("built without a commit")
+	}
+}

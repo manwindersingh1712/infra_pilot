@@ -29,6 +29,10 @@ type DetectInput struct {
 	// not prepareDenied ones: names as bare `--env K`, values only in its
 	// process env (Task 6). Their values are scrubbed from every output.
 	BuildEnv map[string]string
+	// SystemEnv are the system variables (Plan 4 P2-2): prepare gets them
+	// like BuildEnv (over a BuildEnv key of the same name), but they are not
+	// scrubbed. A detect preview has none.
+	SystemEnv map[string]string
 	// RepoURL is used only to scrub its credentials from the output.
 	RepoURL string
 	// ServiceID and DeploymentID (optional) are added to every log line of
@@ -195,7 +199,8 @@ func (b Builder) Detect(ctx context.Context, in DetectInput) (DetectResult, erro
 	sc := b.detectScrubber(in, repoDir, workDir)
 	// The one warning per build about an invalid variable name (STAFF-5):
 	// BuildAndPush's buildArgs recomputes the keys without logging.
-	keys := secretKeys(in.BuildEnv, b.Log)
+	env := buildVars(in.BuildEnv, in.SystemEnv)
+	keys := secretKeys(env, b.Log)
 
 	repo, err := os.OpenRoot(repoDir)
 	if err != nil {
@@ -271,7 +276,7 @@ func (b Builder) Detect(ctx context.Context, in DetectInput) (DetectResult, erro
 		res.setHints(sc.taggedHints(authored(notRegularHint(dockerfile) + "; building with Railpack")))
 	}
 	res.Builder = BuilderRailpack
-	if err := b.railpack(ctx, ctxRoot, workDir, sc, keys, in.BuildEnv, &res); err != nil {
+	if err := b.railpack(ctx, ctxRoot, workDir, sc, keys, env, &res); err != nil {
 		// R2-1: the hints collected above (a skipped Dockerfile) stay in
 		// front of Railpack's own, under the same caps.
 		var df *ErrDetectFailed

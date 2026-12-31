@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -39,6 +40,20 @@ func secretKeys(env map[string]string, log *slog.Logger) []string {
 	}
 	slices.Sort(keys)
 	return keys
+}
+
+// buildVars are the variables a build gets: the owner's with the system
+// variables over them (Plan 4 P2-2). Neither map is modified.
+func buildVars(env, sys map[string]string) map[string]string {
+	if len(sys) == 0 {
+		return env
+	}
+	out := maps.Clone(env)
+	if out == nil {
+		out = make(map[string]string, len(sys))
+	}
+	maps.Copy(out, sys)
+	return out
 }
 
 // The variable names Railpack sets from the worker's effective build and

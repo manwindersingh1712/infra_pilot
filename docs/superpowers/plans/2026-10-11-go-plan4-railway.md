@@ -705,6 +705,7 @@ Runbook (needs the user's approval before `--apply`):
 
 - `PrivateDomain(slug) = slug + ".internal"`, added to `RunSpec.Aliases` next to `svc-<id>` for every service, managed DBs included. Validated as DNS labels (`checkName`-style). It takes effect on the next deploy after a rename (documented in the UI).
 - P2-1 ruling 5 (SEC-2): before `RunContainer` attaches `<slug>.internal`, no other container on the project network may hold that alias (drop it from the stale container, keeping its `svc-<id>`, or fail with a clear message; Engineer's choice, Security reviews); never add the bare slug as an alias; the integration test covers rename-without-redeploy and delete-then-recreate. Label validation must accept a slug starting with a digit. Gate (PROD-5): the Name help's `<slug>.internal` is live and the Networking "Private domain: Coming soon." row is gone.
+- P2-2 review STAFF-3: `BuildImage` re-reads the service name and slug from the store while the run and pre-deploy use the job loaded at the deploy's start, so a rename during a build leaves them inconsistent. Pick one source for the slug used by the alias and `INFRAPILOT_PRIVATE_DOMAIN` (the job's, re-read once at the deploy's start) and test a rename mid-deploy.
 - Integration test (real Docker, background): two containers on one project network; `wget http://api.internal:8080` from the other succeeds; a different project's network can't resolve it. Commit. **Review gate.**
 
 ### Task 4 (P2-4): Managed Postgres and MySQL

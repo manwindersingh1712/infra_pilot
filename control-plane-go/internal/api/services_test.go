@@ -656,6 +656,44 @@ func TestManagedPasswordKeysAreReserved(t *testing.T) {
 	}
 }
 
+// Plan 4 P2-2: INFRAPILOT_ names are system variables. Writing one answers
+// 400 reserved_variable on every service type, in any letter case; nothing is
+// stored. A Node-era row with the prefix can still be deleted (the worker
+// overrides it at run time anyway).
+func TestSystemVariablePrefixIsReserved(t *testing.T) {
+	hs := newHarness(t)
+	ctx := context.Background()
+	for _, typ := range []string{store.TypeApp, store.TypeRedis} {
+		f := testutil.Seed(t, hs.st, typ)
+		tok := hs.token(f.UserID)
+		base := "/services/" + f.ServiceID + "/env"
+		for _, key := range []string{"INFRAPILOT_X", "INFRAPILOT_SERVICE_ID", "infrapilot_public_domain", "Infrapilot_"} {
+			rec := hs.do("POST", base, tok, map[string]any{"key": key, "value": "spoof"})
+			expectStatus(t, rec, 400)
+			expectBody(t, rec, `{"error":"reserved_variable"}`)
+		}
+		if raw, _ := hs.st.EnvMap(ctx, f.ServiceID); len(raw) != 0 {
+			t.Fatalf("%s: stored %v", typ, raw)
+		}
+		// Look-alikes are ordinary names.
+		expectStatus(t, hs.do("POST", base, tok, map[string]any{"key": "MY_INFRAPILOT_X", "value": "v"}), 200)
+		expectStatus(t, hs.do("POST", base, tok, map[string]any{"key": "INFRAPILOT", "value": "v"}), 200)
+
+		if _, err := hs.st.UpsertEnvVar(ctx, f.ServiceID, "INFRAPILOT_OLD", "legacy"); err != nil {
+			t.Fatal(err)
+		}
+		expectStatus(t, hs.do("DELETE", base+"/INFRAPILOT_OLD", tok, nil), 200)
+		if raw, _ := hs.st.EnvMap(ctx, f.ServiceID); raw["INFRAPILOT_OLD"] != "" {
+			t.Fatalf("%s: Node-era INFRAPILOT_ row not deleted", typ)
+		}
+	}
+	// Another user's service is still 404 first.
+	f := testutil.Seed(t, hs.st, store.TypeApp)
+	other := testutil.Seed(t, hs.st, store.TypeApp)
+	rec := hs.do("POST", "/services/"+f.ServiceID+"/env", hs.token(other.UserID), map[string]any{"key": "INFRAPILOT_X", "value": "v"})
+	expectStatus(t, rec, 404)
+}
+
 // SEC-2: a reveal leaves an audit line with who/what/which request, and never
 // the keys or values themselves.
 func TestRevealIsLoggedWithoutSecrets(t *testing.T) {

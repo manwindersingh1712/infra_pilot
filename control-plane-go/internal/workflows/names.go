@@ -12,6 +12,15 @@ func ServiceAlias(serviceID string) string        { return "svc-" + serviceID }
 func NetworkName(projectID string) string         { return "cp-proj-" + projectID }
 func VolumeName(serviceID string) string          { return "cp-vol-" + serviceID }
 
+// PrivateDomain is a service's name on its project network (P2-1 ruling:
+// "<slug>.internal"; P2-3 adds it as a network alias), or "" without a slug.
+func PrivateDomain(slug string) string {
+	if slug == "" {
+		return ""
+	}
+	return slug + ".internal"
+}
+
 // DetectWorkflowID is the workflow of one detect run (Plan 4 Task 11).
 func DetectWorkflowID(runID string) string { return "detect-" + runID }
 

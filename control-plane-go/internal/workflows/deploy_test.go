@@ -195,7 +195,8 @@ func TestDeployCarriesBuildOutputToTheDeployPhase(t *testing.T) {
 	env.OnActivity(a.BuildImage, mock.Anything, mock.Anything).Return(func(_ context.Context, in BuildInput) (BuildOutput, error) {
 		tr.rec("build", in)
 		return BuildOutput{Image: "reg/s1:main", Builder: "railpack", Info: info, Providers: []string{"node"},
-			Settings: store.ServiceSettings{HealthcheckPath: strp("/health"), RestartPolicy: "on_failure"}}, nil
+			Settings:  store.ServiceSettings{HealthcheckPath: strp("/health"), RestartPolicy: "on_failure"},
+			CommitSha: "0123456789abcdef0123456789abcdef01234567"}, nil
 	}).Once()
 	var built MarkBuiltInput
 	env.OnActivity(a.MarkBuilt, mock.Anything, mock.Anything).Return(func(_ context.Context, in MarkBuiltInput) error {
@@ -224,6 +225,10 @@ func TestDeployCarriesBuildOutputToTheDeployPhase(t *testing.T) {
 	if ran.Image == nil || *ran.Image != "reg/s1:main" || !slices.Equal(ran.Providers, []string{"node"}) ||
 		ran.Settings.HealthcheckPath == nil || *ran.Settings.HealthcheckPath != "/health" {
 		t.Fatalf("RunContainer job %+v", ran)
+	}
+	// Plan 4 P2-2: the commit the build checked out (INFRAPILOT_GIT_COMMIT_SHA).
+	if ran.GitCommitSha != "0123456789abcdef0123456789abcdef01234567" || ran.CommitSha != "main" {
+		t.Fatalf("RunContainer job commit %q / %q", ran.GitCommitSha, ran.CommitSha)
 	}
 }
 

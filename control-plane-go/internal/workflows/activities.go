@@ -166,6 +166,9 @@ type BuildOutput struct {
 	Info      json.RawMessage `json:",omitempty"` // nil (legacy build) stays nil through history
 	Providers []string
 	Settings  store.ServiceSettings
+	// CommitSha is the commit the build checked out (Plan 4 P2-2,
+	// INFRAPILOT_GIT_COMMIT_SHA); "" from an older worker or a fake.
+	CommitSha string `json:",omitempty"`
 }
 
 // BuildInput carries only the deployment ID: the repo URL may embed a token,
@@ -351,6 +354,10 @@ func (a *Activities) BuildImage(ctx context.Context, in BuildInput) (BuildOutput
 		RepoURL: *job.RepoURL, Branch: job.Branch, CommitSha: job.CommitSha, ImageTag: image,
 		WorkDir: filepath.Join(a.Cfg.BuildWorkdir, job.DeploymentID), ServiceType: job.ServiceType,
 		ServiceID: job.ServiceID, DeploymentID: job.DeploymentID, Settings: job.Settings, BuildEnv: env,
+		// Plan 4 P2-2: the system variables, apart from the owner's (not
+		// scrubbed, not in the secrets-hash); the builder adds the commit it
+		// checked out under VarGitCommitSha.
+		SystemEnv: a.systemVars(ctx, job), CommitShaEnv: VarGitCommitSha,
 		Log: sink,
 	})
 	if err != nil {
@@ -366,7 +373,7 @@ func (a *Activities) BuildImage(ctx context.Context, in BuildInput) (BuildOutput
 	}
 	a.Metrics.ObserveBuild(time.Since(start))
 
-	out := BuildOutput{Image: image, Providers: []string{}, Settings: job.Settings}
+	out := BuildOutput{Image: image, Providers: []string{}, Settings: job.Settings, CommitSha: res.CommitSha}
 	if d := res.Detect; d.Builder != "" {
 		if summary {
 			// Task 11 (ruling 2): outside full build logs buildInfo.hints
@@ -808,7 +815,7 @@ func (a *Activities) runContainer(ctx context.Context, in RunInput) (RunResult, 
 			// Defence in depth: never start a managed DB without auth.
 			return RunResult{}, temporal.NewNonRetryableApplicationError("managed_password_empty", "PasswordMissing", nil)
 		}
-		spec.Env = merge(m.Env, env)
+		spec.Env = managedEnv(m, env, a.systemVars(ctx, job))
 		if a.Cfg.ExposeManagedPorts {
 			if spec.PublishPort, err = a.allocatePort(ctx); err != nil {
 				return RunResult{}, err
@@ -820,7 +827,7 @@ func (a *Activities) runContainer(ctx context.Context, in RunInput) (RunResult, 
 		}
 		spec.Image = *job.Image
 		var appPort int // app/image services only (Plan 4 Task 8); legacy types keep EXPOSE
-		if spec.Env, appPort, err = appEnv(job, env); err != nil {
+		if spec.Env, appPort, err = appEnv(job, env, a.systemVars(ctx, job)); err != nil {
 			return RunResult{}, err
 		}
 		spec.Restart = restartPolicy(job.Settings)
@@ -872,10 +879,11 @@ func containerLabels(job store.Job) map[string]string {
 // shared by RunContainer and PreDeploy so the pre-deploy command sees the
 // app's PORT and NODE_ENV (Task 8 STAFF-6): NODE_ENV=production for a node
 // build or a legacy type; for app/image services PORT from appContainerPort
-// (the owner's own PORT, merged last, wins); the owner's variables last.
+// (the owner's own PORT wins); then the owner's variables; the system
+// variables (sys, Plan 4 P2-2) last, over any variable of the same name.
 // port is 0 for a legacy type (RunContainer reads EXPOSE after the pull).
 // An invalid PORT variable or target port is a non-retryable error.
-func appEnv(job store.Job, env map[string]string) (map[string]string, int, error) {
+func appEnv(job store.Job, env, sys map[string]string) (map[string]string, int, error) {
 	legacy := store.IsLegacyBuildType(job.ServiceType)
 	base := map[string]string{}
 	if legacy || slices.Contains(job.Providers, "node") {
@@ -889,7 +897,14 @@ func appEnv(job store.Job, env map[string]string) (map[string]string, int, error
 		}
 		base["PORT"] = strconv.Itoa(port)
 	}
-	return merge(base, env), port, nil
+	return merge(merge(base, env), sys), port, nil
+}
+
+// managedEnv is a managed database's env: the image's fixed variables, the
+// service's, then the system variables, which override a Node-era row
+// (P2-2).
+func managedEnv(m ManagedImage, env, sys map[string]string) map[string]string {
+	return merge(merge(m.Env, env), sys)
 }
 
 // defaultRestartMaxRetries is restartMaxRetries when unset (the column
@@ -1352,6 +1367,14 @@ func (a *Activities) decryptedEnv(ctx context.Context, serviceID string) (map[st
 	}
 	out := make(map[string]string, len(raw))
 	for k, v := range raw {
+		if store.IsSystemVarKey(k) {
+			// Plan 4 P2-2: the INFRAPILOT_ namespace belongs to the system
+			// variables; only a Node-era row can hold such a name. It never
+			// reaches a build or container (the real ones are set over the
+			// rest). Its value is not decrypted or logged.
+			a.Log.Warn("ignoring a service variable in the reserved INFRAPILOT_ namespace", "serviceId", serviceID, "key", k)
+			continue
+		}
 		plain, err := a.Secrets.Decrypt(v)
 		if err != nil {
 			return nil, fmt.Errorf("env var %s: %w", k, err)

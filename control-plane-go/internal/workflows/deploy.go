@@ -402,6 +402,10 @@ func buildStep(ctx workflow.Context, job store.Job) (store.Job, error) {
 		job.Providers = []string{}
 	}
 	job.Settings = out.Settings
+	// Plan 4 P2-2: the checked-out commit (INFRAPILOT_GIT_COMMIT_SHA). Data
+	// from the activity result only: no new command, so no GetVersion; an
+	// older result has none and the field stays "".
+	job.GitCommitSha = out.CommitSha
 	return job, nil
 }
 

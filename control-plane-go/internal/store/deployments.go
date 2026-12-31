@@ -342,6 +342,17 @@ type Job struct {
 	Settings     ServiceSettings
 	SourceImage  *string  // the service's "image" setting (TypeImage services)
 	Providers    []string // string elements of buildInfo.providers, in order; [] when none
+	// ServiceName and Slug feed the system variables (Plan 4 P2-2:
+	// INFRAPILOT_SERVICE_NAME, INFRAPILOT_PRIVATE_DOMAIN). A job recorded in
+	// a workflow history before P2-2 has neither; the activities then read
+	// them again from the store.
+	ServiceName string
+	Slug        string
+	// GitCommitSha is the commit the build checked out (BuildOutput.CommitSha,
+	// set by the workflow's build step; never read from the database): ""
+	// until a build ran. CommitSha is the requested ref (a branch name, HEAD
+	// or a commit).
+	GitCommitSha string `json:",omitempty"`
 }
 
 // GetJob returns ErrNotFound for a deployment whose service is soft-deleted, so
@@ -349,7 +360,7 @@ type Job struct {
 func (s *Store) GetJob(ctx context.Context, id string) (Job, error) {
 	var j Job
 	dest := append([]any{&j.DeploymentID, &j.Status, &j.CommitSha, &j.Image, &j.VolumePath,
-		&j.ServiceID, &j.ServiceType, &j.RepoURL, &j.Branch, &j.ProjectID, &j.Providers},
+		&j.ServiceID, &j.ServiceType, &j.RepoURL, &j.Branch, &j.ProjectID, &j.Providers, &j.ServiceName, &j.Slug},
 		settingsDest(&j.Settings)...)
 	err := s.db.QueryRow(ctx,
 		`SELECT d."id", d."status"::text, d."commitSha", d."image", d."volumePath",
@@ -359,6 +370,7 @@ func (s *Store) GetJob(ctx context.Context, id string) (Job, error) {
 		                        FROM jsonb_array_elements(d."buildInfo"->'providers') WITH ORDINALITY AS p(e, n)
 		                        WHERE jsonb_typeof(e) = 'string' ORDER BY n)
 		             ELSE '{}'::text[] END,
+		        s."name", s."slug",
 		        `+settingsColsOf("s")+`
 		 FROM "Deployment" d JOIN "Service" s ON s."id" = d."serviceId"
 		 WHERE d."id" = $1 AND s."deletedAt" IS NULL`, id).

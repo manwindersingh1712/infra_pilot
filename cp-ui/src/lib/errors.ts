@@ -76,6 +76,8 @@ const CODE_MESSAGES: Record<string, string> = {
   invalid_env_var:
     "Invalid environment variable. Names use letters, digits, _ . - ; values are a single line of at most 32 KiB (use base64 for multi-line values such as PEM keys).",
   reserved_env_var: "That variable name is reserved by the platform. Choose another name.",
+  reserved_variable:
+    "Names starting with INFRAPILOT_ are reserved for the system variables Infra Pilot sets on every service. Choose another name.",
   request_too_large: "That request was too large.",
   too_many_requests: "Too many requests. Wait a moment and try again.",
   too_many_streams: "Your log streams may be at the limit (5 per account). Close other log panels, or wait a few minutes: this panel keeps retrying.",

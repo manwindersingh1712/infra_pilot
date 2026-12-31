@@ -48,6 +48,14 @@ type Spec struct {
 	// buildx gets them as BuildKit secrets and prepare as process env (Task
 	// 6); a value never reaches an argv, a log line or the build info.
 	BuildEnv map[string]string
+	// SystemEnv are the system variables (Plan 4 P2-2, INFRAPILOT_*): they go
+	// to prepare and buildx like BuildEnv and override a BuildEnv key of the
+	// same name, but they are not secrets (never scrubbed) and stay out of
+	// the secrets-hash, so a new deployment or commit does not rerun every
+	// cached step. CommitShaEnv, when set, names the variable BuildAndPush
+	// sets to the commit it checked out (also BuildResult.CommitSha).
+	SystemEnv    map[string]string
+	CommitShaEnv string
 
 	// Log receives the tenant-visible build log (Task 7): the output of
 	// clone, prepare, buildx and push, scrubbed, with the prefixes [clone],
@@ -59,6 +67,9 @@ type Spec struct {
 // BuildResult is what a build found.
 type BuildResult struct {
 	Detect DetectResult
+	// CommitSha is the checked-out commit (lower-case hex), when the spec
+	// asked for it (Spec.CommitShaEnv); else "".
+	CommitSha string
 }
 
 // ErrBuilderRemoved means the service is still of a Node-era JS type
@@ -591,6 +602,22 @@ func (b Builder) checkoutRef(ctx context.Context, repo string, s Spec, pin []str
 	return nil
 }
 
+// commitRe is `git rev-parse HEAD`'s output: a SHA-1 or SHA-256 object name.
+var commitRe = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+
+// headCommit is the checked-out commit (Plan 4 P2-2, INFRAPILOT_GIT_COMMIT_SHA).
+func (b Builder) headCommit(ctx context.Context, repo, repoURL string) (string, error) {
+	out, err := b.git(ctx, repo, "git rev-parse", repoURL, "rev-parse", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	sha := strings.ToLower(strings.TrimSpace(out))
+	if !commitRe.MatchString(sha) {
+		return "", errors.New("git rev-parse: HEAD is not a commit")
+	}
+	return sha, nil
+}
+
 // BuildAndPush clones the repo and builds it in the isolated builder, then
 // pushes the image. Every build goes through Detect, which picks the repo's
 // Dockerfile or Railpack (root directory applied) and also runs the size cap
@@ -662,6 +689,18 @@ func (b Builder) BuildAndPush(ctx context.Context, s Spec) (_ BuildResult, retEr
 	}
 
 	var res BuildResult
+	if s.CommitShaEnv != "" {
+		sha, err := b.headCommit(ctx, repo, s.RepoURL)
+		if err != nil {
+			return BuildResult{}, err
+		}
+		res.CommitSha = sha
+		s.SystemEnv = maps.Clone(s.SystemEnv) // the caller's map stays as it was
+		if s.SystemEnv == nil {
+			s.SystemEnv = map[string]string{}
+		}
+		s.SystemEnv[s.CommitShaEnv] = sha
+	}
 	det, err := b.Detect(ctx, b.detectInput(s, repo))
 	if err != nil {
 		return BuildResult{}, err
@@ -751,7 +790,7 @@ func (b Builder) detectInput(s Spec, repo string) DetectInput {
 	}
 	return DetectInput{
 		RepoDir: repo, WorkDir: filepath.Join(s.WorkDir, "detect"), Dashboard: dash,
-		BuildEnv: s.BuildEnv, RepoURL: s.RepoURL, ServiceID: s.ServiceID, DeploymentID: s.DeploymentID,
+		BuildEnv: s.BuildEnv, SystemEnv: s.SystemEnv, RepoURL: s.RepoURL, ServiceID: s.ServiceID, DeploymentID: s.DeploymentID,
 		BuilderForced: s.ServiceType == store.TypeDocker,
 	}
 }
@@ -828,7 +867,10 @@ func (b Builder) buildArgs(s Spec, d DetectResult) (args []string, procEnv map[s
 		var secretArgs []string
 		secretArgs, procEnv = buildSecrets(ids, supplied)
 		args = append(args, secretArgs...)
-		args = append(args, "--build-arg", "secrets-hash="+SecretsHash(b.SecretsHashKey, s.ServiceID, ids, supplied))
+		// The system variables stay out of the hash (P2-2): their values
+		// change with every deployment and commit.
+		hashIDs := slices.DeleteFunc(slices.Clone(ids), func(k string) bool { _, sys := s.SystemEnv[k]; return sys })
+		args = append(args, "--build-arg", "secrets-hash="+SecretsHash(b.SecretsHashKey, s.ServiceID, hashIDs, supplied))
 	}
 	return append(args, "--load", "-t", s.ImageTag, d.ContextDir), procEnv, nil
 }
@@ -842,13 +884,14 @@ func (b Builder) buildArgs(s Spec, d DetectResult) (args []string, procEnv map[s
 // refused a plan id nobody can supply; one here is a non-retryable detect
 // failure all the same, naming the id only.
 func (b Builder) secretValues(s Spec, d DetectResult) (ids []string, supplied map[string]string, err error) {
-	keys := secretKeys(s.BuildEnv, nil) // Detect already warned (STAFF-5)
+	env := buildVars(s.BuildEnv, s.SystemEnv)
+	keys := secretKeys(env, nil) // Detect already warned (STAFF-5)
 	if d.Builder != BuilderRailpack {
-		return keys, s.BuildEnv, nil
+		return keys, env, nil
 	}
 	supplied = make(map[string]string, len(d.PlanSecrets))
 	for _, id := range d.PlanSecrets {
-		v, ok := planSecretValue(id, d.Effective.Settings, keys, s.BuildEnv)
+		v, ok := planSecretValue(id, d.Effective.Settings, keys, env)
 		if !ok {
 			// SEC-R2-2: the id comes from the repo; scrub it like Detect does.
 			sc := newScrubber(slices.Collect(maps.Values(s.BuildEnv)), nil)

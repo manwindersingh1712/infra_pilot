@@ -673,6 +673,9 @@ func realBuildRunner(t *testing.T, extra map[string]string) *testutil.FakeRunner
 				_ = os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o750)
 				_ = os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600)
 			}
+		case c.Name == "git" && slices.Contains(c.Args, "rev-parse"):
+			// Plan 4 P2-2: the commit BuildAndPush reads for INFRAPILOT_GIT_COMMIT_SHA.
+			return "0123456789abcdef0123456789abcdef01234567\n", nil
 		case c.Name == "railpack":
 			copyFile(filepath.Join(buildTestdata, "railpack-plan-express.json"), argAfter(c.Args, "--plan-out"))
 			copyFile(filepath.Join(buildTestdata, "railpack-info-express.json"), argAfter(c.Args, "--info-out"))
@@ -726,7 +729,7 @@ func TestBuildImageWithRealBuilderCarriesRepoFileSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	if out.Settings.HealthcheckPath == nil || *out.Settings.HealthcheckPath != "/health" || out.Builder != "railpack" ||
-		!slices.Equal(out.Providers, []string{"node"}) {
+		!slices.Equal(out.Providers, []string{"node"}) || out.CommitSha != "0123456789abcdef0123456789abcdef01234567" {
 		t.Fatalf("out %+v", out)
 	}
 	if strings.Contains(string(out.Info), sentinel) || strings.Contains(string(out.Info), work) {
@@ -753,6 +756,11 @@ func TestBuildImageWithRealBuilderCarriesRepoFileSettings(t *testing.T) {
 		case c.Name == "railpack":
 			if !slices.Contains(c.Args, "API_KEY") || c.Env["API_KEY"] != sentinel {
 				t.Fatalf("prepare %q", c.Args)
+			}
+			// Plan 4 P2-2: the system variables too, the resolved commit included.
+			if c.Env["INFRAPILOT_SERVICE_ID"] != j.ServiceID ||
+				c.Env["INFRAPILOT_GIT_COMMIT_SHA"] != "0123456789abcdef0123456789abcdef01234567" {
+				t.Fatalf("prepare env keys %d", len(c.Env))
 			}
 		}
 		if slices.ContainsFunc(c.Args, func(a string) bool { return strings.Contains(a, sentinel) }) {

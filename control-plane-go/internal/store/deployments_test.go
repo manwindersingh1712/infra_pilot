@@ -103,6 +103,11 @@ func TestGetJobJoinsServiceAndProject(t *testing.T) {
 		j.RepoURL == nil || j.Image != nil || j.Status != store.StatusQueued {
 		t.Fatalf("got %+v", j)
 	}
+	// Plan 4 P2-2: the system variables need the service's name and slug;
+	// GitCommitSha is set by the build step only.
+	if j.ServiceName != "svc" || j.Slug != "svc" || j.GitCommitSha != "" {
+		t.Fatalf("name %q slug %q gitCommitSha %q", j.ServiceName, j.Slug, j.GitCommitSha)
+	}
 	if _, err := st.GetJob(ctx, "missing"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("err = %v", err)
 	}

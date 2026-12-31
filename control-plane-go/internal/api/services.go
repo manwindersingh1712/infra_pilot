@@ -495,6 +495,13 @@ func (s *Server) setServiceEnv(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "reserved_env_var")
 		return
 	}
+	// Plan 4 P2-2: INFRAPILOT_* are the system variables the worker sets
+	// (any letter case is refused; see store.IsSystemVarKey). The delete
+	// route stays lenient so a Node-era row can be removed.
+	if store.IsSystemVarKey(body.Key) {
+		writeError(w, http.StatusBadRequest, "reserved_variable")
+		return
+	}
 	enc, err := s.Secrets.Encrypt(*body.Value)
 	if err != nil {
 		s.internalError(w, r, err)

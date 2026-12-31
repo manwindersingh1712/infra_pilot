@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -198,6 +199,20 @@ const (
 	RedisPasswordEnv = "REDIS_PASSWORD"
 	MongoPasswordEnv = "MONGO_INITDB_ROOT_PASSWORD" // #nosec G101 -- an env var name, not a credential
 )
+
+// SystemVarPrefix starts the names of the system variables the worker sets
+// on every build and container (Plan 4 P2-2, INFRAPILOT_SERVICE_ID, …).
+const SystemVarPrefix = "INFRAPILOT_"
+
+// IsSystemVarKey reports whether key is in the system variables' namespace:
+// it starts with SystemVarPrefix in any letter case. The env API refuses
+// such a key (400 reserved_variable) for every service type. The compare is
+// case-insensitive (like the build's prepareDenied) so a look-alike
+// infrapilot_service_id never sits next to the real one. The worker ignores
+// a Node-era row in this namespace (any case) and sets the real ones.
+func IsSystemVarKey(key string) bool {
+	return len(key) >= len(SystemVarPrefix) && strings.EqualFold(key[:len(SystemVarPrefix)], SystemVarPrefix)
+}
 
 // ReservedEnvKey reports whether key holds the generated password of a managed
 // service of the given type. Non-managed services may use the same names.

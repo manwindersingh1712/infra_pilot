@@ -172,7 +172,7 @@ func (a *Activities) preDeploy(ctx context.Context, in PreDeployInput) error {
 	}
 	// Fails with invalid_port_variable / invalid_target_port before the
 	// command runs, like RunContainer would.
-	if spec.Env, _, err = appEnv(job, env); err != nil {
+	if spec.Env, _, err = appEnv(job, env, a.systemVars(ctx, job)); err != nil {
 		return err
 	}
 	if err := spec.Validate(); err != nil {

@@ -22,3 +22,15 @@ a49bfda002e35cd9199bc0032c409b16b75c6430:control-plane-go/internal/auth/auth_tes
 # control-plane-go/cmd/api/run_test.go:46, commit 3c83907: a throwaway 32-byte test encryption key literal
 # for the run() lifecycle test (no real key). The next commit builds it at run time instead.
 3c83907211a206bb918dce0ad41cc5522164880b:control-plane-go/cmd/api/run_test.go:generic-api-key:46
+
+# Plan 4 test vectors (triaged 2026-12-31). None is a real key or token.
+# secrets_test.go:129-130, commit 07e267b: HKDF known-answer vectors derived from the fixed test
+# master key 0x01..0x20 (TestDeriveKeyKnownAnswer).
+07e267b2911e59a0db9877edd30493393c0757ed:control-plane-go/internal/secrets/secrets_test.go:generic-api-key:129
+07e267b2911e59a0db9877edd30493393c0757ed:control-plane-go/internal/secrets/secrets_test.go:generic-api-key:130
+# builder_detect_test.go:363, commit 07e267b: CacheKey known-answer HMAC of a test secret (TestCacheKey).
+07e267b2911e59a0db9877edd30493393c0757ed:control-plane-go/internal/worker/build/builder_detect_test.go:generic-api-key:363
+# scrub_test.go:123, commit 46d7bad: fake URL tokens "tok-123456789"/"qtok-98765432" the scrubber test masks.
+46d7badd8e9af0f90fd315f24e3dc0d654a94750:control-plane-go/internal/worker/build/scrub_test.go:generic-api-key:123
+# part1-gate-security.md:12, commit aaebbf8: the review quotes that same fake scrub_test URL.
+aaebbf86ba4a59d2419af42452a0fc78dfda6756:docs/superpowers/review/plan4/part1-gate-security.md:generic-api-key:12

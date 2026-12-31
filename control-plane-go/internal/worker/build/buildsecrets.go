@@ -20,7 +20,7 @@ import (
 // secret values: CP_BUILD_SECRET_<n>. The user's key is only a BuildKit
 // secret id, never a variable of the docker process (CTO-2 ruling), so a
 // user variable DOCKER_HOST cannot redirect the docker client.
-const buildSecretEnvPrefix = "CP_BUILD_SECRET_"
+const buildSecretEnvPrefix = "CP_BUILD_SECRET_" // #nosec G101 -- an env var name prefix, not a credential
 
 // secretKeys are the keys of env valid per runtime.ValidEnvKey, sorted. With
 // a logger, an invalid key is skipped with a warning naming it (never its

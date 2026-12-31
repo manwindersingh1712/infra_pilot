@@ -810,3 +810,9 @@ User decisions:
    - decide the fate of the remaining legacy `docker` service `cutover-broken-repo` (its repository is gone).
 
 Follow-ups: the orchestrator commits per condition 1, asks the user about the push and decisions 2-4, and the backlog keeps the owners above (add items 11 and 12 under "Plan 4 Part 1 gate"). The "before first VM deploy" list is re-reviewed by the CTO at the roadmap Phase 1.2 gate.
+
+## 2026-12-31 SEC-Q1 closure (user decision)
+- Do both:
+  - refuse `:` in package specs and in version values, whether they come from `RAILPACK_*` variables or from repo files (`engines.node`, `.nvmrc`, `.python-version`, `railpack.json`);
+  - build the per-run `railpack prepare` sandbox (VM list item 4).
+- Both are owned "before first VM deploy". The cheap `:` refusal can land earlier, as a small task before or during Part 2.

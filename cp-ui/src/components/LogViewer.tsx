@@ -1,24 +1,38 @@
-import { useRef, useEffect } from "react";
+import { useRef, useEffect, useState } from "react";
 import { useLogs, type LogEntry, type LogStatus } from "../hooks/useLogs";
 import { emptyStateText, entryKey } from "../lib/logStream";
+import { defaultView, failureSummary, filterView, lineKind, noSummaryText, type LineKind, type LogView } from "../lib/deployLogs";
 
 interface LogViewerProps {
   deploymentId: string;
+  // The deployment's status: picks the Build or Deploy view by default and,
+  // for a failed deployment, shows the failure summary on top.
+  deploymentStatus?: string;
 }
 
 const sourceColors: Record<LogEntry["source"], string> = {
   stdout: "#e5e7eb",
   stderr: "#fca5a5",
   system: "#93c5fd",
-  build: "#c4b5fd"
+  build: "#c4b5fd",
+  predeploy: "#5eead4",
 };
 
 const sourceLabels: Record<LogEntry["source"], string> = {
   stdout: "OUT",
   stderr: "ERR",
   system: "SYS",
-  build: "BLD"
+  build: "BLD",
+  predeploy: "PRE",
 };
+
+// Infra Pilot's own lines: errors red, hints amber (Task 7 carry 7).
+const kindColors: Partial<Record<LineKind, string>> = {
+  error: "#f87171",
+  hint: "#fbbf24",
+};
+
+const AMBER = { text: "#fbbf24", bg: "rgba(245,158,11,0.08)", border: "rgba(245,158,11,0.25)" };
 
 const badges: Record<LogStatus, { label: string; color: string; rgb: string }> = {
   live: { label: "Live", color: "#22c55e", rgb: "34,197,94" },
@@ -55,8 +69,21 @@ function formatTimestamp(timestamp: string): string {
   });
 }
 
-export function LogViewer({ deploymentId }: LogViewerProps) {
-  const { logs, meta, status, everConnected, canRetry, cleared, error, clearLogs, retry } = useLogs({ deploymentId });
+export function LogViewer({ deploymentId, deploymentStatus }: LogViewerProps) {
+  const { logs, status, everConnected, canRetry, cleared, error, clearLogs, retry } = useLogs({ deploymentId });
+  // null = follow the deployment (Build while building, Deploy after); a
+  // click on the toggle pins the choice.
+  const [pinnedView, setPinnedView] = useState<LogView | null>(null);
+  const view = pinnedView ?? defaultView(deploymentStatus, logs);
+  const shown = filterView(view, logs);
+  const failed = deploymentStatus === "failed";
+  // Keep the last summary found, so Clear does not turn it into "the log does
+  // not show why" (STAFF-4). Adjusting state while rendering is React's
+  // pattern for state derived from props.
+  const found = failed ? failureSummary(logs) : null;
+  const [keptSummary, setKeptSummary] = useState<string | null>(null);
+  if (found !== null && found !== keptSummary) setKeptSummary(found);
+  const summary = found ?? (failed ? keptSummary : null);
   const badge = badges[status];
   const badgeLabel = status === "reconnecting" && !everConnected ? "Connecting…" : badge.label;
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -67,7 +94,7 @@ export function LogViewer({ deploymentId }: LogViewerProps) {
     if (scrollRef.current && shouldAutoScroll.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [logs]);
+  }, [logs, view]);
 
   const handleScroll = () => {
     if (scrollRef.current) {
@@ -113,14 +140,28 @@ export function LogViewer({ deploymentId }: LogViewerProps) {
           >
             {badgeLabel}
           </span>
-          {meta && (
-            <span style={{ fontSize: 12, color: "#6b7280" }}>
-              Source: {meta.source}
-              {meta.totalCount !== undefined && ` (${meta.totalCount} total)`}
-            </span>
-          )}
         </div>
         <div style={{ display: "flex", gap: 8 }}>
+          <div role="group" aria-label="Log view" style={{ display: "flex", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 4, overflow: "hidden" }}>
+            {(["build", "deploy"] as const).map((v) => (
+              <button
+                key={v}
+                data-testid={`log-view-${v}`}
+                aria-pressed={view === v}
+                onClick={() => setPinnedView(v)}
+                style={{
+                  fontSize: 12,
+                  padding: "6px 12px",
+                  border: "none",
+                  background: view === v ? "rgba(139,92,246,0.25)" : "rgba(255,255,255,0.03)",
+                  color: view === v ? "#ddd6fe" : "#9ca3af",
+                  cursor: "pointer",
+                }}
+              >
+                {v === "build" ? "Build" : "Deploy"}
+              </button>
+            ))}
+          </div>
           {(status === "reconnecting" || status === "disconnected") && canRetry && (
             <button onClick={retry} style={headerButton} onMouseEnter={hoverOn} onMouseLeave={hoverOff}>
               Retry
@@ -148,6 +189,25 @@ export function LogViewer({ deploymentId }: LogViewerProps) {
         </div>
       )}
 
+      {/* Failed deployment: the reason first (CTO-4, Task 10 D2) */}
+      {failed && (
+        <div
+          role="status"
+          data-testid="failure-summary"
+          style={{
+            padding: "12px 16px",
+            background: "rgba(239,68,68,0.08)",
+            color: "#fca5a5",
+            fontSize: 13,
+            lineHeight: 1.5,
+            borderBottom: "1px solid rgba(239,68,68,0.2)",
+          }}
+        >
+          <div style={{ fontWeight: 600, color: "#f87171", marginBottom: 2 }}>Deployment failed</div>
+          {summary ?? (everConnected || status === "disconnected" ? noSummaryText(deploymentId) : "Loading the failure reason…")}
+        </div>
+      )}
+
       {/* Log content */}
       <div
         ref={scrollRef}
@@ -161,7 +221,7 @@ export function LogViewer({ deploymentId }: LogViewerProps) {
           lineHeight: 1.5,
         }}
       >
-        {logs.length === 0 ? (
+        {shown.length === 0 ? (
           <div
             style={{
               padding: 40,
@@ -169,16 +229,26 @@ export function LogViewer({ deploymentId }: LogViewerProps) {
               textAlign: "center",
             }}
           >
-            {emptyStateText(status, cleared)}
+            {logs.length > 0
+              ? view === "build"
+                ? "No build lines for this deployment. Switch to Deploy."
+                : "No deploy lines yet. Switch to Build to see the build."
+              : emptyStateText(status, cleared)}
           </div>
         ) : (
-          logs.map((log) => (
+          shown.map((log) => {
+            const kind = lineKind(log);
+            const color = kindColors[kind] ?? sourceColors[log.source];
+            return (
             <div
               key={entryKey(log)}
+              data-kind={kind}
               style={{
                 display: "flex",
                 padding: "2px 16px",
                 borderBottom: "1px solid rgba(255,255,255,0.05)",
+                ...(kind === "attempt" ? { borderTop: `1px dashed ${AMBER.border}`, marginTop: 6, paddingTop: 6 } : {}),
+                ...(kind === "hint" ? { background: AMBER.bg } : {}),
               }}
             >
               <span
@@ -202,15 +272,17 @@ export function LogViewer({ deploymentId }: LogViewerProps) {
               </span>
               <span
                 style={{
-                  color: sourceColors[log.source],
+                  color,
                   whiteSpace: "pre-wrap",
                   wordBreak: "break-all",
+                  fontWeight: kind === "attempt" ? 600 : undefined,
                 }}
               >
                 {log.message}
               </span>
             </div>
-          ))
+            );
+          })
         )}
       </div>
     </div>

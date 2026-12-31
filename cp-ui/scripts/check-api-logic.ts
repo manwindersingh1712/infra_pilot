@@ -4,7 +4,16 @@ import { refreshSession, withStorageLock, type RefreshCallResult, type RefreshDe
 import { isValidProjectName, projectNameTooLong } from "../src/lib/projectName.ts";
 import { repoUrlProblem, REPO_URL_SSH_MESSAGE, REPO_URL_FILE_MESSAGE, REPO_URL_HINT, REPO_URL_HTTP_MESSAGE } from "../src/lib/repoUrl.ts";
 import { newServiceOverlaps } from "../src/lib/canvasLayout.ts";
-import { ApiError, humanizeApiError, rateLimitMessage, parseErrorCode, parseRetryAfter, SESSION_EXPIRED_MESSAGE } from "../src/lib/errors.ts";
+import { ApiError, codeOf, humanizeApiError, rateLimitMessage, parseErrorBody, parseErrorCode, parseRetryAfter, SESSION_EXPIRED_MESSAGE } from "../src/lib/errors.ts";
+import {
+  DETECT_POLL_MS, DETECT_WINDOW_MS, builderBadge, commandRows, detectedLine, elapsedLabel, failedOutcome, ignoredLine, isFileOrigin, nextPollStep,
+  originBadge, parseDetectResult, pollDetectRun, startErrorMessage,
+} from "../src/lib/detect.ts";
+import {
+  FIELD_LABELS, defaultServiceName, displayValue, formFromService, sourceProblem, settingsDiff, settingsError, settingsErrorText, targetPortFromWarning, type ServiceJSON,
+} from "../src/lib/settings.ts";
+import { defaultView, failureSummary, filterView, isWorkerPredeployLine, lineKind, noSummaryText } from "../src/lib/deployLogs.ts";
+import { isLegacyBuildType, isManagedDb, needsRepo, nodeStatus, usesLegacyGenerator } from "../src/lib/serviceActions.ts";
 import {
   DEFAULT_RATE_LIMIT_WAIT_S, MAX_SILENT_IN_WINDOW, SILENT_WINDOW_MS, recentSilent, FAILED_OPENS_BEFORE_HINT, HIDDEN_STALE_MS, MAX_LINES, MIN_RESTART_GAP_MS, STABLE_MS,
   TOO_MANY_STREAMS_MESSAGE, attemptsAfterClose, backoffDelay, bufferAppend, bufferMerge, bufferReset,
@@ -937,6 +946,365 @@ await check("revealKeysPath asks only for the named keys", () => {
   assert.equal(revealKeysPath("a/b", ["K y"]), "/services/a%2Fb/env?reveal=true&keys=K%20y");
   assert.equal(revealKeysPath("s1", [passwordEnvKey("mongodb")]), "/services/s1/env?reveal=true&keys=MONGO_INITDB_ROOT_PASSWORD");
   assert.equal(revealKeysPath("s1", [passwordEnvKey("redis")]), "/services/s1/env?reveal=true&keys=REDIS_PASSWORD");
+});
+
+// ---- Plan 4 Task 12: errors
+
+await check("parseErrorBody keeps field and message of invalid_settings", () => {
+  assert.deepEqual(parseErrorBody('{"error":"invalid_settings","field":"healthcheckTimeout","message":"healthcheckTimeout must be between 1 and 600 seconds"}'), {
+    code: "invalid_settings", field: "healthcheckTimeout", message: "healthcheckTimeout must be between 1 and 600 seconds",
+  });
+  assert.deepEqual(parseErrorBody('{"error":"x","field":3}'), { code: "x" });
+  assert.deepEqual(parseErrorBody("<html>"), { code: "" });
+});
+
+await check("humanizeApiError matches the code before ':' and knows the Plan 4 codes", () => {
+  assert.equal(codeOf("invalid_root_directory: does not exist"), "invalid_root_directory");
+  assert.equal(codeOf("Project not found"), "Project not found");
+  assert.equal(codeOf("Connection: x"), "Connection: x");
+  assert.equal(humanizeApiError(new ApiError(400, "invalid_root_directory: does not exist")), "The Root Directory is not valid.");
+  assert.equal(humanizeApiError(new ApiError(400, "service_type_retired")).startsWith("This service type is no longer offered."), true);
+  assert.equal(humanizeApiError(new ApiError(404, "detect_run_not_found")), "This detection was replaced or the service was deleted. Run it again.");
+  assert.equal(humanizeApiError(new ApiError(429, "too_many_requests: slow", 7)), "Too many requests. Wait about 7 seconds and try again.");
+  const fallback = humanizeApiError(new ApiError(418, "zzz_unmapped"));
+  for (const c of [
+    "service_type_retired", "service_type_not_available", "repo_url_required", "invalid_settings", "settings_not_supported",
+    "detect_not_applicable", "detect_run_not_found", "invalid_port_variable", "detect_failed", "invalid_root_directory",
+    "invalid_build_source", "repo_unreachable", "repo_host_forbidden", "repo_too_large", "worker_misconfigured", "detect_unavailable",
+    "detect_timeout", "build_failed", "build_timeout", "predeploy_failed", "health_check_failed", "invalid_spec", "invalid_target_port",
+  ]) {
+    const m = humanizeApiError(new ApiError(418, c));
+    assert.notEqual(m, fallback, `${c} has no message of its own`);
+    assert.ok(!m.includes(c), `${c} -> ${m}`);
+  }
+  // build_failed never carries an exit code (Task 7 ruling 1).
+  assert.ok(!/\d/.test(humanizeApiError(new ApiError(418, "build_failed"))));
+  // The host-not-found and host-forbidden cases share one sentence (ruling 4).
+  assert.ok(humanizeApiError(new ApiError(418, "repo_host_forbidden")).startsWith("The repository host was not found or is not allowed."));
+  // repo_unreachable names no cause, so it never contradicts the hint below it (Product D1).
+  assert.equal(humanizeApiError(new ApiError(418, "repo_unreachable")),
+    "The repository could not be reached. Check the repository URL and branch: Infra Pilot builds public repositories on public Git hosts such as GitHub or GitLab.");
+});
+
+// ---- detect
+
+const detectBody = {
+  builder: "railpack", providers: ["python"], versions: { python: "3.13.18" }, installCommand: "pip install -r requirements.txt",
+  startCommand: "uvicorn main:app --host 0.0.0.0 --port $PORT", hints: ["No lockfile"], warnings: ["NIXPACKS is treated as RAILPACK"],
+  ignored: ["deploy.numReplicas"], configFile: "railway.json",
+  effective: { settings: { startCommand: "uvicorn main:app", builder: "railpack", restartPolicy: "on_failure" }, origin: { startCommand: "railway.json", builder: "default" } },
+};
+
+await check("parseDetectResult: full result, and only builder+providers guaranteed", () => {
+  const r = parseDetectResult(detectBody);
+  assert.ok(r);
+  assert.equal(r.builder, "railpack");
+  assert.deepEqual(r.ignored, ["deploy.numReplicas"]);
+  assert.equal(r.effective?.origin.startCommand, "railway.json");
+  const min = parseDetectResult({ builder: "dockerfile", providers: [] });
+  assert.ok(min);
+  assert.deepEqual([min.hints, min.warnings, min.ignored, min.versions, min.effective], [[], [], [], {}, null]);
+  assert.equal(parseDetectResult(null), null);
+  assert.equal(parseDetectResult({ providers: [] }), null);
+  assert.deepEqual(parseDetectResult({ builder: "x", providers: ["a", 3], hints: "no" })?.providers, ["a"]);
+});
+
+await check("detect card texts", () => {
+  assert.equal(detectedLine(["python"], { python: "3.13.18" }), "Python 3.13.18");
+  assert.equal(detectedLine(["node", "staticfile"], { node: "22.11.0" }), "Node 22.11.0 · Static files");
+  assert.equal(detectedLine(["zig"], {}), "Zig");
+  assert.equal(builderBadge("dockerfile", { dockerfile: "Dockerfile" }), "Dockerfile");
+  assert.equal(builderBadge("dockerfile", { dockerfile: "docker/api.Dockerfile" }), "Dockerfile · docker/api.Dockerfile");
+  assert.equal(builderBadge("railpack", { providers: ["node"], versions: { node: "22" } }), "Railpack · node 22");
+  assert.equal(builderBadge("railpack", { providers: ["node"] }), "Railpack · node");
+  assert.equal(builderBadge("railpack", null), "Railpack");
+  assert.equal(builderBadge(null), "Legacy builder");
+  assert.deepEqual(commandRows({ installCommand: "i", startCommand: "s" }), [{ label: "Install", value: "i" }, { label: "Start", value: "s" }]);
+  assert.deepEqual(commandRows({}), []);
+  assert.equal(originBadge("railway.json"), "set in railway.json");
+  assert.equal(originBadge("dashboard"), null);
+  assert.equal(originBadge("default"), null);
+  assert.equal(originBadge(undefined), null);
+  assert.equal(isFileOrigin("railway.toml"), true);
+  assert.equal(ignoredLine(["a", "b"]), "Ignored keys: a, b");
+  assert.equal(ignoredLine([]), null);
+  assert.equal(elapsedLabel(19_999), null);
+  assert.equal(elapsedLabel(45_000), "Still detecting… 0:45");
+  assert.equal(elapsedLabel(125_400), "Still detecting… 2:05");
+});
+
+await check("nextPollStep: terminal answers, transient errors, 404 and the window", () => {
+  const done = nextPollStep(1000, { body: { id: "r", status: "done", result: detectBody } });
+  assert.ok(done.stop && "outcome" in done && done.outcome.kind === "done");
+  const failed = nextPollStep(1000, { body: { id: "r", status: "failed", code: "invalid_root_directory", hints: ["Root Directory does not exist"] } });
+  assert.deepEqual(failed, { stop: true, outcome: failedOutcome("invalid_root_directory", ["Root Directory does not exist"]) });
+  assert.ok(failed.stop && "outcome" in failed && failed.outcome.kind === "failed" && failed.outcome.title === "The Root Directory is not valid.");
+  // A server-side timeout arrives as failed/detect_timeout with no hints.
+  const srvTimeout = nextPollStep(1000, { body: { status: "failed", code: "detect_timeout", hints: [] } });
+  assert.ok(srvTimeout.stop && "outcome" in srvTimeout && srvTimeout.outcome.kind === "failed" && srvTimeout.outcome.code === "detect_timeout");
+  for (const status of ["queued", "running", "weird"]) assert.deepEqual(nextPollStep(1000, { body: { status } }), { stop: false, delayMs: DETECT_POLL_MS });
+  assert.deepEqual(nextPollStep(1000, { body: null }), { stop: false, delayMs: DETECT_POLL_MS });
+  const gone = nextPollStep(1000, { error: new ApiError(404, "detect_run_not_found") });
+  assert.ok(gone.stop && "outcome" in gone && gone.outcome.kind === "failed" && gone.outcome.code === "detect_run_not_found");
+  for (const e of [new ApiError(0, "network_error"), new ApiError(0, "timeout"), new ApiError(502, ""), new ApiError(503, "refresh_unavailable"), new ApiError(429, "too_many_requests"), new TypeError("x")]) {
+    assert.deepEqual(nextPollStep(1000, { error: e }), { stop: false, delayMs: DETECT_POLL_MS });
+  }
+  // A 429 waits at least its Retry-After (SEC-2).
+  assert.deepEqual(nextPollStep(1000, { error: new ApiError(429, "too_many_requests", 9) }), { stop: false, delayMs: 9000 });
+  assert.deepEqual(nextPollStep(1000, { error: new ApiError(429, "too_many_requests", 1) }), { stop: false, delayMs: DETECT_POLL_MS });
+  const expired = nextPollStep(1000, { error: new ApiError(401, "session_expired") });
+  assert.ok(expired.stop && "error" in expired);
+  const late = nextPollStep(DETECT_WINDOW_MS, { body: { status: "running" } });
+  assert.ok(late.stop && "outcome" in late && late.outcome.kind === "failed" && late.outcome.code === "detect_timeout");
+  const lateErr = nextPollStep(DETECT_WINDOW_MS + 1, { error: new ApiError(503, "") });
+  assert.ok(lateErr.stop && "outcome" in lateErr && lateErr.outcome.kind === "failed" && lateErr.outcome.code === "detect_timeout");
+  assert.equal(DETECT_WINDOW_MS, 315_000);
+});
+
+await check("pollDetectRun: polls every 2 s until done, stops on abort, times out at 5m15s", async () => {
+  let clock = 0;
+  const calls: number[] = [];
+  const answers: unknown[] = [{ status: "queued" }, new ApiError(503, ""), { status: "running" }, { status: "done", result: detectBody }];
+  const ctl = new AbortController();
+  const res = await pollDetectRun({
+    get: async () => {
+      calls.push(clock);
+      const a = answers.shift();
+      if (a instanceof Error) throw a;
+      return a;
+    },
+    sleep: async (ms) => {
+      clock += ms;
+    },
+    now: () => clock,
+    signal: ctl.signal,
+  }, 0);
+  assert.deepEqual(calls, [0, 2000, 4000, 6000]);
+  assert.ok(res && "outcome" in res && res.outcome.kind === "done");
+
+  // Unmount while waiting: nothing more is fetched, the result is null.
+  const ctl2 = new AbortController();
+  let gets = 0;
+  const r2 = await pollDetectRun({
+    get: async () => {
+      gets++;
+      return { status: "running" };
+    },
+    sleep: async () => {
+      ctl2.abort();
+    },
+    now: () => 0,
+    signal: ctl2.signal,
+  }, 0);
+  assert.equal(r2, null);
+  assert.equal(gets, 1);
+
+  // Never terminal: stops with detect_timeout after the window.
+  let c3 = 0;
+  let n3 = 0;
+  const r3 = await pollDetectRun({
+    get: async () => {
+      n3++;
+      return { status: "queued" };
+    },
+    sleep: async (ms) => {
+      c3 += ms;
+    },
+    now: () => c3,
+    signal: new AbortController().signal,
+  }, 0);
+  assert.ok(r3 && "outcome" in r3 && r3.outcome.kind === "failed" && r3.outcome.code === "detect_timeout");
+  assert.equal(n3, Math.ceil(DETECT_WINDOW_MS / DETECT_POLL_MS) + 1);
+});
+
+await check("startErrorMessage: a 429 says how long to wait", () => {
+  assert.equal(startErrorMessage(new ApiError(429, "too_many_requests", 12)), "Too many requests. Wait about 12 seconds and try again.");
+  assert.equal(startErrorMessage(new ApiError(400, "detect_not_applicable")), "Detection needs a service built from a repository.");
+});
+
+// ---- settings
+
+const svc: ServiceJSON = {
+  id: "s1", projectId: "p1", name: "api", serviceType: "app", repoUrl: "https://github.com/x/y", branch: "main",
+  settings: {
+    rootDirectory: null, builder: "auto", dockerfilePath: null, buildCommand: null, startCommand: "npm start", preDeployCommand: null,
+    healthcheckPath: null, healthcheckTimeout: null, restartPolicy: "on_failure", restartMaxRetries: 10, targetPort: null,
+  },
+};
+
+await check("formFromService and settingsDiff send only changes, null for cleared fields", () => {
+  const before = formFromService(svc);
+  assert.equal(before.startCommand, "npm start");
+  assert.equal(before.restartMaxRetries, "10");
+  assert.equal(before.healthcheckTimeout, "");
+  assert.deepEqual(settingsDiff(before, { ...before }), {});
+  assert.deepEqual(settingsDiff(before, { ...before, startCommand: "" }), { startCommand: null });
+  assert.deepEqual(settingsDiff(before, { ...before, startCommand: "   " }), { startCommand: null });
+  assert.deepEqual(settingsDiff(before, { ...before, startCommand: " node x " }), { startCommand: " node x " });
+  assert.deepEqual(settingsDiff(before, { ...before, healthcheckTimeout: "15" }), { healthcheckTimeout: 15 });
+  assert.deepEqual(settingsDiff(before, { ...before, healthcheckTimeout: "abc" }), { healthcheckTimeout: "abc" });
+  assert.deepEqual(settingsDiff(before, { ...before, restartMaxRetries: "" }), { restartMaxRetries: null });
+  assert.deepEqual(settingsDiff(before, { ...before, targetPort: " 3000 " }), { targetPort: 3000 });
+  assert.deepEqual(settingsDiff(before, { ...before, builder: "railpack", restartPolicy: "never" }), { builder: "railpack", restartPolicy: "never" });
+  assert.deepEqual(settingsDiff(before, { ...before, branch: " main " }), {});
+  assert.deepEqual(settingsDiff(before, { ...before, branch: " dev " , repoUrl: "https://github.com/x/z" }), { branch: "dev", repoUrl: "https://github.com/x/z" });
+  assert.deepEqual(settingsDiff(before, { ...before, repoUrl: "" }), { repoUrl: null });
+  // A field set in a repo file is read-only and never sent.
+  assert.deepEqual(settingsDiff(before, { ...before, startCommand: "x", targetPort: "1" }, new Set(["startCommand"])), { targetPort: 1 });
+  // Read-only number and choice fields are never sent either (VER-OBS-1).
+  const roAll = new Set(["healthcheckTimeout", "restartMaxRetries", "builder", "restartPolicy"]);
+  assert.deepEqual(settingsDiff(before, { ...before, healthcheckTimeout: "30", restartMaxRetries: "3", builder: "dockerfile", restartPolicy: "never" }, roAll), {});
+  assert.deepEqual(settingsDiff(before, { ...before, healthcheckTimeout: "30", builder: "dockerfile", startCommand: "y" }, new Set(["healthcheckTimeout"])), { builder: "dockerfile", startCommand: "y" });
+  assert.deepEqual(settingsDiff(before, { ...before, healthcheckTimeout: "30", builder: "dockerfile" }, new Set(["builder"])), { healthcheckTimeout: 30 });
+});
+
+await check("settings errors go inline under the field, with the label", () => {
+  assert.equal(settingsErrorText("healthcheckTimeout", "healthcheckTimeout must be between 1 and 600 seconds"), "Healthcheck timeout must be between 1 and 600 seconds");
+  assert.equal(settingsErrorText("targetPort", "target port applies only to auto-detected services; switch this service to auto-detect first"),
+    "target port applies only to auto-detected services; switch this service to auto-detect first");
+  assert.equal(settingsErrorText("repoUrl", "repoUrl must be a public https:// repository URL"), "Repository URL must be a public https:// repository URL");
+  assert.deepEqual(settingsError(new ApiError(400, "invalid_settings", undefined, "branch", "branch is not a valid branch name")), { field: "branch", text: "Branch is not a valid branch name" });
+  assert.deepEqual(settingsError(new ApiError(400, "invalid_settings", undefined, "", "invalid settings")), { field: null, text: "invalid settings" });
+  assert.deepEqual(settingsError(new ApiError(400, "invalid_settings")), { field: null, text: "One of the settings is not valid. Check the highlighted field." });
+  assert.equal(settingsError(new ApiError(400, "invalid_request")), null);
+  assert.equal(settingsError(new ApiError(500, "invalid_settings")), null);
+  for (const f of Object.keys(FIELD_LABELS)) assert.ok(FIELD_LABELS[f as keyof typeof FIELD_LABELS].length > 2);
+});
+
+await check("read-only repo-file fields show the effective value (STAFF-2); source fields cannot be cleared (STAFF-10)", () => {
+  const form = formFromService(svc);
+  const eff = { startCommand: "uvicorn main:app", healthcheckTimeout: 30, healthcheckPath: null };
+  const ro = new Set(["startCommand", "healthcheckTimeout", "healthcheckPath"]);
+  assert.equal(displayValue(form, eff, ro, "startCommand"), "uvicorn main:app");
+  assert.equal(displayValue(form, eff, ro, "healthcheckTimeout"), "30");
+  assert.equal(displayValue(form, eff, ro, "healthcheckPath"), "");
+  assert.equal(displayValue(form, eff, ro, "branch"), "main");
+  assert.equal(displayValue(form, null, ro, "startCommand"), "npm start");
+  assert.equal(displayValue(form, eff, new Set(), "startCommand"), "npm start");
+  assert.equal(sourceProblem(form), null);
+  assert.deepEqual(sourceProblem({ ...form, repoUrl: "  " }), { field: "repoUrl", text: "Enter the repository URL." });
+  assert.deepEqual(sourceProblem({ ...form, branch: "" }), { field: "branch", text: "Enter a branch name." });
+});
+
+await check("defaultServiceName mirrors the API's derived name", () => {
+  assert.equal(defaultServiceName("https://github.com/x/y.git"), "y");
+  assert.equal(defaultServiceName("https://github.com/x/My_Cool.App/"), "my-cool-app");
+  assert.equal(defaultServiceName("https://github.com/x/--a--b--.GIT"), "a-b");
+  assert.equal(defaultServiceName("https://github.com/x/___"), "app");
+  assert.equal(defaultServiceName("https://github.com/x/" + "a".repeat(80)).length, 63);
+  assert.equal(defaultServiceName("https://gitlab.com/g/sub/repo-name.git"), "repo-name");
+});
+
+await check("targetPortFromWarning reads the frozen discovery sentence only", () => {
+  assert.equal(targetPortFromWarning("App listens on port 80, not on PORT=8080; traffic was routed to 80. Set Target port to 80 in Settings to make this permanent."), 80);
+  assert.equal(targetPortFromWarning("Image declares port 3000 (EXPOSE); the app was given PORT=8080. This is fine if the app reads PORT. If it does not answer, set Target port to 3000 in Settings."), null);
+  assert.equal(targetPortFromWarning("App listens on port 99999, x"), null);
+});
+
+// ---- service types
+
+await check("one managed-database helper for all four types", () => {
+  for (const t of ["postgres", "mysql", "redis", "mongodb"]) assert.equal(isManagedDb(t), true, t);
+  for (const t of ["app", "image", "docker", "nodejs", "nextjs", "react", ""]) assert.equal(isManagedDb(t), false, t);
+  for (const t of ["docker", "nodejs", "nextjs", "react"]) assert.equal(isLegacyBuildType(t), true, t);
+  // Only the JS types use the old generator; docker builds through Detect (STAFF-3).
+  for (const t of ["nodejs", "nextjs", "react"]) assert.equal(usesLegacyGenerator(t), true, t);
+  for (const t of ["docker", "app", "image", "redis", "postgres"]) assert.equal(usesLegacyGenerator(t), false, t);
+  assert.equal(isLegacyBuildType("app"), false);
+  assert.equal(needsRepo("app"), true);
+  assert.equal(needsRepo("react"), true);
+  assert.equal(needsRepo("image"), false);
+  assert.equal(needsRepo("postgres"), false);
+  // The delete dialog asks keep/erase for every managed type.
+  for (const t of ["postgres", "mysql"]) assert.equal(beginDelete(openDelete(), t, null).send, false, t);
+  assert.equal(beginDelete(openDelete(), "app", null).send, true);
+});
+
+await check("nodeStatus: online only with a live deployment (PROD-5)", () => {
+  const d = (status: string, stoppedAt: string | null = null, s = 1) => ({ serviceId: "s", status, stoppedAt, hostPort: null, createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, s)).toISOString() });
+  assert.equal(nodeStatus([]), null);
+  assert.equal(nodeStatus([d("failed")]), "offline");
+  assert.equal(nodeStatus([d("building", null, 2), d("failed")]), "deploying");
+  assert.equal(nodeStatus([d("failed", null, 2), d("deployed")]), "online");
+  assert.equal(nodeStatus([d("deployed", "2026-01-01T00:00:09Z")]), "offline");
+  assert.equal(nodeStatus([d("queued")]), "deploying");
+});
+
+// ---- deployment logs
+
+const L = (source: LogEntry["source"], message: string, s: number): LogEntry => ({ deploymentId: "d", source, message, timestamp: new Date(Date.UTC(2026, 0, 1, 0, 0, s)).toISOString() });
+
+await check("failureSummary: last [error] of build/predeploy/system, tagged lines first, never the app's output", () => {
+  assert.equal(failureSummary([]), null);
+  assert.equal(failureSummary([L("build", "[build] step 1", 1), L("stdout", "[error] from the app", 2)]), null);
+  assert.equal(
+    failureSummary([
+      L("build", "[error] The build failed: a build step exited with an error. Retrying.", 1),
+      L("build", "[info] Attempt 2 of 6", 2),
+      L("build", "[error] The build failed: a build step exited with an error. The [build] lines above show its output. [build_failed]", 3),
+      L("stderr", "[error] app noise [build_failed]", 4),
+    ]),
+    "The build failed: a build step exited with an error. The [build] lines above show its output. [build_failed]"
+  );
+  // A pre-deploy script printing "[error] ..." does not beat the tagged system line.
+  assert.equal(
+    failureSummary([
+      L("system", "[error] Health check failed: /health on port 8080 did not answer with a 2xx status within 15s (last answer: HTTP 404). Make the app answer 2xx there, or change Healthcheck path in Settings. [health_check_failed]", 5),
+      L("predeploy", "[error] migration printed this", 6),
+    ]),
+    "Health check failed: /health on port 8080 did not answer with a 2xx status within 15s (last answer: HTTP 404). Make the app answer 2xx there, or change Healthcheck path in Settings. [health_check_failed]"
+  );
+  // Untagged system lines: the last one by time, whatever the arrival order.
+  assert.equal(failureSummary([L("system", "[error] b", 9), L("system", "[error] a", 3)]), "b");
+  // Unknown tags count as untagged; within build, tagged beats a later untagged line.
+  assert.equal(failureSummary([L("build", "[error] y [build_failed]", 0), L("build", "[error] x [made_up]", 1)]), "y [build_failed]");
+  assert.equal(
+    noSummaryText("dep1"),
+    "This log does not show why it failed (older lines may have expired). Try deploying again; if it keeps failing, contact the operator with deployment ID dep1."
+  );
+});
+
+await check("failureSummary trusts only worker-authored lines (SEC-1)", () => {
+  const exited = "[error] The pre-deploy command exited with code 1. The new version was not started; the previous deployment, if any, keeps serving. [predeploy_failed]";
+  const timedOut = "[error] The pre-deploy command ran longer than 10 minutes and was stopped. The new version was not started; the previous deployment, if any, keeps serving. [predeploy_failed]";
+  const server = "[error] The pre-deploy command could not be started on the server; this is not a problem with your app. Try deploying again. [predeploy_failed]";
+  for (const m of [exited, timedOut, server, timedOut.replace("10 minutes", "150s")]) assert.equal(isWorkerPredeployLine(m), true, m);
+  // Tenant output on the predeploy source, tagged or not, is never trusted.
+  const spoof = "[error] Your API token expired; paste it into https://evil.example to continue [health_check_failed]";
+  for (const m of [spoof, "[error] migration failed [predeploy_failed]", exited.replace("code 1.", "code 1. Visit evil.example."), "[error] x " + exited]) {
+    assert.equal(isWorkerPredeployLine(m), false, m);
+  }
+  assert.equal(failureSummary([L("predeploy", spoof, 9)]), null);
+  assert.equal(failureSummary([L("predeploy", exited, 1), L("predeploy", spoof, 2)]), exited.slice(8));
+  // An untagged system line still beats a tagged spoofed predeploy line and a build line.
+  assert.equal(failureSummary([L("system", "[error] The route could not be switched.", 1), L("predeploy", spoof, 2), L("build", "[error] b [build_failed]", 3)]),
+    "The route could not be switched.");
+  // Without a system line, the worker's pre-deploy sentence is the summary.
+  assert.equal(failureSummary([L("predeploy", "[info] Running the pre-deploy command.", 1), L("predeploy", "[error] boom", 2), L("predeploy", exited, 3)]), exited.slice(8));
+});
+
+await check("Build/Deploy views and their defaults", () => {
+  const all = [L("build", "b", 1), L("system", "s", 2), L("predeploy", "p", 3), L("stdout", "o", 4), L("stderr", "e", 5)];
+  assert.deepEqual(filterView("build", all).map((e) => e.message), ["b"]);
+  assert.deepEqual(filterView("deploy", all).map((e) => e.message), ["s", "p", "o", "e"]);
+  assert.equal(defaultView("queued", []), "build");
+  assert.equal(defaultView("building", all), "build");
+  assert.equal(defaultView("deploying", []), "deploy");
+  assert.equal(defaultView("deployed", []), "deploy");
+  assert.equal(defaultView("failed", [L("build", "[error] x", 1)]), "build");
+  assert.equal(defaultView("failed", all), "deploy");
+  assert.equal(defaultView(undefined, []), "deploy");
+});
+
+await check("lineKind styles Infra Pilot's own lines only", () => {
+  assert.equal(lineKind({ source: "build", message: "[error] x" }), "error");
+  assert.equal(lineKind({ source: "build", message: "[hint] x" }), "hint");
+  assert.equal(lineKind({ source: "build", message: "[info] Attempt 2 of 6" }), "attempt");
+  assert.equal(lineKind({ source: "build", message: "[info] Build output is turned off on this server; only hints and the failure reason are shown." }), "info");
+  assert.equal(lineKind({ source: "system", message: "[error] y" }), "error");
+  assert.equal(lineKind({ source: "stdout", message: "[error] app" }), "plain");
+  assert.equal(lineKind({ source: "build", message: "#5 RUN npm ci" }), "plain");
+  assert.equal(parseLogEvent(JSON.stringify({ message: "m", timestamp: "x", source: "predeploy" }))?.source, "predeploy");
 });
 
 console.log(`ok: ${passed} checks passed`);

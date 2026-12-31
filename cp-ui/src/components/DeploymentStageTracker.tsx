@@ -1,4 +1,6 @@
-import { deploymentBadge } from "../lib/serviceActions";
+import { deploymentBadge, isLegacyBuildType, isManagedDb } from "../lib/serviceActions";
+import { builderBadge, parseDetectResult } from "../lib/detect";
+import { targetPortFromWarning } from "../lib/settings";
 
 interface Deployment {
   id: string;
@@ -7,6 +9,15 @@ interface Deployment {
   createdAt: string;
   stoppedAt?: string | null;
   runtimeUrl?: string | null;
+  builder?: string | null;
+  buildInfo?: unknown;
+  warnings?: string[] | null;
+}
+
+export interface PortAction {
+  port: number;
+  state: "saving" | "saved" | "error";
+  text?: string;
 }
 
 interface DeploymentStageTrackerProps {
@@ -15,7 +26,11 @@ interface DeploymentStageTrackerProps {
   onToggle: () => void;
   onViewLogs: (deploymentId: string) => void;
   serviceType?: string;
+  onSetTargetPort?: (port: number) => void;
+  portAction?: PortAction | null;
 }
+
+const AMBER = { text: "#fbbf24", bg: "rgba(245,158,11,0.08)", border: "rgba(245,158,11,0.25)" };
 
 type StageStatus = "pending" | "running" | "completed";
 
@@ -97,12 +112,18 @@ function EmptyCircle() {
   );
 }
 
-function isManagedDbService(serviceType: string): boolean {
-  return serviceType === "redis" || serviceType === "mongodb";
-}
-
-export function DeploymentStageTracker({ deployment, isExpanded, onToggle, onViewLogs, serviceType }: DeploymentStageTrackerProps) {
-  const isDbService = serviceType ? isManagedDbService(serviceType) : false;
+export function DeploymentStageTracker({ deployment, isExpanded, onToggle, onViewLogs, serviceType, onSetTargetPort, portAction }: DeploymentStageTrackerProps) {
+  const isDbService = serviceType ? isManagedDb(serviceType) : false;
+  const info = parseDetectResult(deployment.buildInfo);
+  // builder is null for a legacy build (and until an app's build ran); a
+  // database has no build at all.
+  const builderText = deployment.builder
+    ? builderBadge(deployment.builder, info)
+    : serviceType && isLegacyBuildType(serviceType)
+      ? builderBadge(null)
+      : null;
+  const warnings = deployment.warnings ?? [];
+  const hints = info?.hints ?? [];
   const isPending = deployment.status === "queued" || deployment.status === "building" || deployment.status === "deploying";
   const badge = deploymentBadge(deployment.status, deployment.stoppedAt);
   const isSuccessful = badge.tone === "success";
@@ -234,6 +255,51 @@ export function DeploymentStageTracker({ deployment, isExpanded, onToggle, onVie
           </span>
         </div>
       </div>
+
+      {/* Builder, warnings (amber, as stored, in order) and build hints */}
+      {(builderText || warnings.length > 0 || hints.length > 0) && (
+        <div style={{ padding: "0 16px 14px", display: "flex", flexDirection: "column", gap: "8px" }}>
+          {builderText && (
+            <div>
+              <span
+                data-testid="deployment-builder"
+                style={{ fontSize: "12px", padding: "3px 8px", borderRadius: "4px", background: "rgba(139,92,246,0.12)", color: "#c4b5fd", border: "1px solid rgba(139,92,246,0.25)" }}
+              >
+                {builderText}
+              </span>
+            </div>
+          )}
+          {[...warnings.map((w) => ({ text: w, warning: true })), ...hints.map((h) => ({ text: h, warning: false }))].map((item, i) => {
+            const port = item.warning ? targetPortFromWarning(item.text) : null;
+            const mine = port !== null && portAction?.port === port ? portAction : null;
+            return (
+              <div
+                key={i}
+                data-testid={item.warning ? "deployment-warning" : "deployment-hint"}
+                style={{ fontSize: "13px", lineHeight: 1.5, color: AMBER.text, background: AMBER.bg, border: `1px solid ${AMBER.border}`, borderRadius: "6px", padding: "8px 12px" }}
+              >
+                <div>{item.text}</div>
+                {port !== null && onSetTargetPort && (
+                  <div style={{ marginTop: "6px", display: "flex", alignItems: "center", gap: "10px" }}>
+                    <button
+                      data-testid="set-target-port"
+                      disabled={mine?.state === "saving" || mine?.state === "saved"}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSetTargetPort(port);
+                      }}
+                      style={{ padding: "4px 10px", borderRadius: "6px", border: `1px solid ${AMBER.border}`, background: "rgba(245,158,11,0.15)", color: AMBER.text, fontSize: "12px", cursor: "pointer" }}
+                    >
+                      {mine?.state === "saving" ? "Saving…" : `Set Target port to ${port}`}
+                    </button>
+                    {mine?.text && <span role={mine.state === "error" ? "alert" : "status"} style={{ fontSize: "12px", color: mine.state === "error" ? "#f87171" : "#4ade80" }}>{mine.text}</span>}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Expanded Stage List */}
       {isExpanded && (

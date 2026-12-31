@@ -4,18 +4,40 @@
 // ApiError carries the HTTP status and the machine code the API sends as
 // {"error": "<code>"}. status 0 means the request never got a response.
 // retryAfter is the Retry-After header in whole seconds, when the server sent one.
+// field and detail are the optional "field" and "message" of a 400
+// invalid_settings answer (PATCH /services/:id/settings).
 export class ApiError extends Error {
   status: number;
   code: string;
   retryAfter?: number;
+  field?: string;
+  detail?: string;
 
-  constructor(status: number, code: string, retryAfter?: number) {
+  constructor(status: number, code: string, retryAfter?: number, field?: string, detail?: string) {
     super(code ? `${status}: ${code}` : String(status));
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.retryAfter = retryAfter;
+    this.field = field;
+    this.detail = detail;
   }
+}
+
+// parseErrorBody reads {error, field?, message?}. Missing or non-string
+// members are "" (error) or undefined (field, message).
+export function parseErrorBody(body: string): { code: string; field?: string; message?: string } {
+  const out: { code: string; field?: string; message?: string } = { code: parseErrorCode(body) };
+  try {
+    const v: unknown = JSON.parse(body);
+    if (v && typeof v === "object") {
+      if ("field" in v && typeof v.field === "string") out.field = v.field;
+      if ("message" in v && typeof v.message === "string") out.message = v.message;
+    }
+  } catch {
+    // not JSON
+  }
+  return out;
 }
 
 // parseRetryAfter reads a Retry-After header given as delta-seconds. HTTP
@@ -71,6 +93,37 @@ const CODE_MESSAGES: Record<string, string> = {
   unavailable: "The service is temporarily unavailable. Try again in a moment.",
   internal_error: "Something went wrong on our side. Try again in a moment.",
   not_found: NOT_FOUND_MESSAGE,
+  // Plan 4: creating services, settings and detection (Task 11 Product texts).
+  service_type_retired:
+    "This service type is no longer offered. Create the service from its GitHub repo: Infra Pilot detects a Dockerfile or the language automatically.",
+  service_type_not_available: "This service type is coming soon.",
+  repo_url_required: "Enter the repository URL.",
+  invalid_settings: "One of the settings is not valid. Check the highlighted field.",
+  settings_not_supported: "Databases have no build or deploy settings.",
+  detect_not_applicable: "Detection needs a service built from a repository.",
+  detect_run_not_found: "This detection was replaced or the service was deleted. Run it again.",
+  invalid_port_variable: "The PORT variable must be a whole number from 1 to 65535. Fix it under Variables, or delete it to use the default (8080).",
+  // Detect and build failure codes (also the [code] tags of [error] log lines).
+  detect_failed: "Infra Pilot could not work out how to build this app.",
+  invalid_root_directory: "The Root Directory is not valid.",
+  invalid_build_source: "The repository or branch is not valid.",
+  repo_unreachable:
+    "The repository could not be reached. Check the repository URL and branch: Infra Pilot builds public repositories on public Git hosts such as GitHub or GitLab.",
+  repo_host_forbidden:
+    "The repository host was not found or is not allowed. Check the repository URL; use a public Git host such as GitHub or GitLab.",
+  repo_too_large: "The repository is too large to build. Remove large files or set a Root Directory.",
+  worker_misconfigured: "The build server is misconfigured; this is not a problem with your app. Contact the operator.",
+  detect_unavailable: "The build server could not run detection right now. Try again in a minute.",
+  detect_timeout: "Detection took too long and was stopped. Try again; if it keeps happening, the build server may be down.",
+  build_failed: "The build failed: a build step exited with an error.",
+  build_timeout: "The build ran longer than the build time limit and was stopped.",
+  push_failed: "Pushing the image to the registry failed; this is not a problem with your app.",
+  clone_failed: "Cloning the repository failed (network or host error).",
+  predeploy_failed: "The pre-deploy command failed; the new version was not started. See the pre-deploy lines in the log.",
+  health_check_failed: "The app did not pass its health check; see the deploy log.",
+  invalid_spec:
+    "A variable has a name or value the container cannot take (names: letters, digits, _ . -; values: one line of valid text). Fix it in Variables.",
+  invalid_target_port: "Target port must be a whole number from 1 to 65535. Fix it in Settings.",
   "repoUrl required for docker/nodejs/nextjs/react services": "Enter the repository URL for this service type.",
   "Project not found": "That project no longer exists.",
   "Service not found": "That service no longer exists.",
@@ -99,11 +152,31 @@ export function rateLimitMessage(retryAfter?: number): string {
 // humanizeApiError turns any thrown value into text a user can act on.
 // `overrides` lets a call site give a code a more specific message (for
 // example invalid_request in the create-project dialog).
+// codeOf is the machine code of a server code string: "invalid_root_directory:
+// does not exist" → "invalid_root_directory" (Task 5 PROD-2: match the prefix
+// before ":"). A sentence ("Project not found") is returned as is.
+export function codeOf(code: string): string {
+  const m = /^([a-z][a-z0-9_]*):/.exec(code);
+  return m ? m[1] : code;
+}
+
+// codeMessage is the text for a code (or a "code: detail" string), or null
+// when the code is unknown.
+export function codeMessage(code: string): string | null {
+  for (const c of [code, codeOf(code)]) {
+    if (c && Object.hasOwn(CODE_MESSAGES, c)) return CODE_MESSAGES[c];
+  }
+  return null;
+}
+
 export function humanizeApiError(err: unknown, overrides: Record<string, string> = {}): string {
   if (err instanceof ApiError) {
+    const base = codeOf(err.code);
     if (err.code && Object.hasOwn(overrides, err.code)) return overrides[err.code];
-    if (err.code === "too_many_requests") return rateLimitMessage(err.retryAfter);
-    if (err.code && Object.hasOwn(CODE_MESSAGES, err.code)) return CODE_MESSAGES[err.code];
+    if (base && Object.hasOwn(overrides, base)) return overrides[base];
+    if (base === "too_many_requests") return rateLimitMessage(err.retryAfter);
+    const known = codeMessage(err.code);
+    if (known !== null) return known;
     if (Object.hasOwn(STATUS_MESSAGES, err.status)) return STATUS_MESSAGES[err.status];
     // A sentence the server wrote for people ("Connection already exists").
     if (err.code.includes(" ")) return err.code;

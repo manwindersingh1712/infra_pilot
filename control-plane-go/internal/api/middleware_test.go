@@ -28,6 +28,27 @@ func TestCORSAllowsListedOriginOnly(t *testing.T) {
 		t.Fatalf("preflight code=%d headers=%v", rec.Code, hd)
 	}
 
+	// PATCH /services/:id/settings is preflighted from the UI origin (Plan 4
+	// Task 12 fix round 1, PROD-1 / STAFF-1).
+	patch := httptest.NewRequest(http.MethodOptions, "/services/x/settings", nil)
+	patch.Header.Set("Origin", "http://localhost:5173")
+	patch.Header.Set("Access-Control-Request-Method", "PATCH")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, patch)
+	if rec.Code != http.StatusNoContent || !strings.Contains(rec.Header().Get("Access-Control-Allow-Methods"), "PATCH") {
+		t.Fatalf("PATCH preflight code=%d headers=%v", rec.Code, rec.Header())
+	}
+
+	// A disallowed origin's preflight gets no Allow-Methods (SEC-3).
+	evilPre := httptest.NewRequest(http.MethodOptions, "/services/x/settings", nil)
+	evilPre.Header.Set("Origin", "https://evil.test")
+	evilPre.Header.Set("Access-Control-Request-Method", "PATCH")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, evilPre)
+	if rec.Header().Get("Access-Control-Allow-Methods") != "" || rec.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("unlisted origin preflight got CORS headers: %v", rec.Header())
+	}
+
 	evil := httptest.NewRequest(http.MethodGet, "/projects", nil)
 	evil.Header.Set("Origin", "https://evil.test")
 	rec = httptest.NewRecorder()

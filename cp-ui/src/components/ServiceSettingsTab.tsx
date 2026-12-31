@@ -1,0 +1,308 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { getService, humanizeApiError, updateSettings } from "../lib/api";
+import { isFileOrigin, originBadge, parseDetectResult, type DetectResult } from "../lib/detect";
+import { isLegacyBuildType, isManagedDb, usesLegacyGenerator } from "../lib/serviceActions";
+import {
+  FIELD_LABELS, HELP_BRANCH, HELP_BUILDER, HELP_COMMAND_SECRET, HELP_DOCKERFILE_PATH, HELP_HEALTHCHECK_PATH, HELP_HEALTHCHECK_TIMEOUT,
+  HELP_DETECTED_COMMAND, HELP_LEGACY_BUILD_FIELD, HELP_PREDEPLOY, HELP_RESTART, HELP_ROOT_DIRECTORY, HELP_TARGET_PORT, HELP_TARGET_PORT_LEGACY,
+  PREVIEW_SAVED_NOTE, PREVIEW_UNSAVED_NOTE, RESTART_MANAGED, displayValue, formFromService, settingsDiff, settingsError, sourceProblem,
+  type FieldName, type ServiceJSON, type SettingsForm,
+} from "../lib/settings";
+import { AmberList, DetectCard } from "./DetectCard";
+import { HelpText } from "./HelpText";
+
+// The Settings tab (Plan 4 Task 12): Source, Build, Deploy, Networking. A
+// field set in a repo config file is read-only with "set in <file>"; Save
+// sends only the changed fields (PATCH), and a 400 invalid_settings shows
+// its message under the field.
+
+interface ServiceSettingsTabProps {
+  projectId: string;
+  service: { id: string; name: string; serviceType: string };
+  // The newest deployment's buildInfo (origins, ignored keys, warnings of the
+  // last build) and the live public URL, if any.
+  latestBuildInfo?: unknown;
+  publicUrl?: string | null;
+  // A detect result the user just saw (New flow), used until a save
+  // (VER-OBS-2).
+  initialPreview?: DetectResult | null;
+}
+
+const inputStyle: React.CSSProperties = {
+  width: "100%",
+  padding: "9px 12px",
+  borderRadius: 6,
+  border: "1px solid rgba(255,255,255,0.1)",
+  fontSize: 13,
+  boxSizing: "border-box",
+  background: "rgba(255,255,255,0.05)",
+  color: "#fff",
+  outline: "none",
+};
+
+const sectionTitle: React.CSSProperties = {
+  margin: "20px 0 10px",
+  fontSize: 12,
+  fontWeight: 600,
+  color: "#9ca3af",
+  textTransform: "uppercase",
+  letterSpacing: "0.5px",
+};
+
+const help: React.CSSProperties = { marginTop: 5, fontSize: 12, color: "#9ca3af", lineHeight: 1.5 };
+
+export function ServiceSettingsTab({ projectId, service, latestBuildInfo, publicUrl, initialPreview }: ServiceSettingsTabProps) {
+  const [loaded, setLoaded] = useState<ServiceJSON | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [form, setForm] = useState<SettingsForm | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [banner, setBanner] = useState<{ tone: "error" | "ok"; text: string } | null>(null);
+  const [fieldError, setFieldError] = useState<{ field: FieldName; text: string } | null>(null);
+  const [preview, setPreview] = useState<DetectResult | null>(initialPreview ?? null);
+  // Bumped after a save: the preview of the old settings is dropped and the
+  // card goes back to idle (PROD-2 a).
+  const [previewKey, setPreviewKey] = useState(0);
+  const current = useRef(service.id);
+  current.current = service.id;
+
+  const managed = isManagedDb(service.serviceType);
+  const legacy = isLegacyBuildType(service.serviceType);
+  // nodejs/nextjs/react still build with the generated Dockerfile: the
+  // build-side settings do nothing until conversion (STAFF-6).
+  const generator = usesLegacyGenerator(service.serviceType);
+
+  // A field error scrolls its field into view and focuses it (PROD-2 c).
+  useEffect(() => {
+    if (!fieldError) return;
+    const el = document.getElementById(`setting-${fieldError.field}`);
+    el?.scrollIntoView({ block: "center", behavior: "smooth" });
+    el?.focus({ preventScroll: true });
+  }, [fieldError]);
+
+  useEffect(() => {
+    if (managed) return;
+    let cancelled = false;
+    getService(projectId, service.id)
+      .then((s) => {
+        if (cancelled) return;
+        if (!s) {
+          setLoadError("That service no longer exists.");
+          return;
+        }
+        setLoaded(s);
+        setForm(formFromService(s));
+      })
+      .catch((err) => {
+        if (!cancelled) setLoadError(humanizeApiError(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, service.id, managed]);
+
+  // Origins and notes: a fresh preview wins over the last build.
+  const lastBuild = useMemo(() => parseDetectResult(latestBuildInfo), [latestBuildInfo]);
+  const info = preview ?? lastBuild;
+  const origin = info?.effective?.origin ?? {};
+  const effective = info?.effective?.settings ?? null;
+  const readOnly = new Set(Object.keys(origin).filter((k) => isFileOrigin(origin[k])));
+
+  if (managed) {
+    return (
+      <div style={{ padding: 20, fontSize: 13, color: "#e5e7eb" }} data-testid="settings-managed">
+        <h3 style={sectionTitle}>Deploy</h3>
+        <div style={{ display: "flex", gap: 12 }}>
+          <span style={{ color: "#9ca3af", minWidth: 120 }}>Restart policy</span>
+          <span>{RESTART_MANAGED}</span>
+        </div>
+        <p style={help}>Databases have no build or deploy settings.</p>
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return <div role="alert" style={{ padding: 20, color: "#f87171", fontSize: 14 }}>{loadError}</div>;
+  }
+  if (!loaded || !form) {
+    return <div style={{ padding: 40, textAlign: "center", color: "#9ca3af" }}>Loading settings…</div>;
+  }
+
+  const before = formFromService(loaded);
+  const patch = settingsDiff(before, form, readOnly);
+  const dirty = Object.keys(patch).length > 0;
+
+  function set(k: FieldName, v: string) {
+    setForm((f) => (f ? { ...f, [k]: v } : f));
+    setBanner(null);
+    if (fieldError?.field === k) setFieldError(null);
+  }
+
+  async function save() {
+    if (!dirty || !form) return;
+    const missing = sourceProblem(form);
+    if (missing) {
+      setFieldError(missing);
+      return;
+    }
+    const forService = service.id;
+    setSaving(true);
+    setBanner(null);
+    setFieldError(null);
+    try {
+      const updated = await updateSettings(service.id, patch);
+      if (current.current !== forService) return;
+      setLoaded(updated);
+      setForm(formFromService(updated));
+      setPreview(null);
+      setPreviewKey((n) => n + 1);
+      setBanner({ tone: "ok", text: "Saved. Changes apply to the next deployment." });
+    } catch (err) {
+      if (current.current !== forService) return;
+      const fe = settingsError(err);
+      if (fe?.field) setFieldError({ field: fe.field, text: fe.text });
+      else setBanner({ tone: "error", text: fe?.text ?? humanizeApiError(err) });
+    } finally {
+      if (current.current === forService) setSaving(false);
+    }
+  }
+
+  // field renders one labelled control with its origin badge, help and error.
+  function field(k: FieldName, opts: { help?: string[]; placeholder?: string; mono?: boolean; disabled?: boolean; multiline?: boolean; choices?: [string, string][] } = {}) {
+    const badge = originBadge(origin[k]);
+    const disabled = opts.disabled || readOnly.has(k) || saving;
+    const err = fieldError?.field === k ? fieldError.text : null;
+    const value = form ? displayValue(form, effective, readOnly, k) : "";
+    const common = {
+      id: `setting-${k}`,
+      "data-testid": `setting-${k}`,
+      disabled,
+      "aria-invalid": err !== null,
+      "aria-describedby": `setting-${k}-help`,
+      style: { ...inputStyle, fontFamily: opts.mono ? "ui-monospace, monospace" : "inherit", opacity: disabled ? 0.6 : 1, borderColor: err ? "rgba(239,68,68,0.6)" : "rgba(255,255,255,0.1)" },
+    };
+    return (
+      <div style={{ marginBottom: 16 }}>
+        <label htmlFor={`setting-${k}`} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, fontWeight: 500, color: "#e5e7eb", marginBottom: 6 }}>
+          {FIELD_LABELS[k]}
+          {badge && (
+            <span data-testid={`origin-${k}`} style={{ fontSize: 11, padding: "1px 6px", borderRadius: 4, background: "rgba(59,130,246,0.15)", color: "#93c5fd", border: "1px solid rgba(59,130,246,0.3)" }}>
+              {badge}
+            </span>
+          )}
+        </label>
+        {opts.choices ? (
+          <select {...common} value={value} onChange={(e) => set(k, e.target.value)}>
+            {opts.choices.map(([v, label]) => (
+              <option key={v} value={v}>{label}</option>
+            ))}
+          </select>
+        ) : opts.multiline ? (
+          <textarea {...common} rows={2} value={value} placeholder={opts.placeholder} onChange={(e) => set(k, e.target.value)} />
+        ) : (
+          <input {...common} type="text" value={value} placeholder={opts.placeholder} onChange={(e) => set(k, e.target.value)} />
+        )}
+        {err && (
+          <div role="alert" data-testid={`setting-${k}-error`} style={{ marginTop: 5, fontSize: 12, color: "#f87171" }}>
+            {err}
+          </div>
+        )}
+        <div id={`setting-${k}-help`} style={help}>
+          {(opts.help ?? []).map((h, i) => (
+            <div key={i}>
+              <HelpText text={h} />
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ padding: 20 }} data-testid="settings-tab">
+      <h3 style={{ ...sectionTitle, marginTop: 0 }}>Detection</h3>
+      <DetectCard
+        key={`${service.id}-${previewKey}`}
+        serviceId={service.id}
+        onResult={setPreview}
+        note={PREVIEW_SAVED_NOTE}
+        disabledReason={dirty ? PREVIEW_UNSAVED_NOTE : null}
+      />
+      {info && (info.ignored.length > 0 || info.warnings.length > 0) && (
+        <div style={{ marginTop: 10, fontSize: 12 }} data-testid="settings-notes">
+          <AmberList items={info.warnings} />
+          {info.ignored.length > 0 && <div style={{ ...help, marginTop: 6 }}>Ignored keys: {info.ignored.join(", ")}</div>}
+        </div>
+      )}
+
+      <h3 style={sectionTitle}>Source</h3>
+      {field("repoUrl", { placeholder: "https://github.com/user/repo", help: ["Public https:// URLs only"] })}
+      {field("branch", { placeholder: "main", help: [HELP_BRANCH] })}
+      {field("rootDirectory", { placeholder: "(repository root)", mono: true, disabled: generator, help: generator ? [HELP_LEGACY_BUILD_FIELD] : [HELP_ROOT_DIRECTORY] })}
+
+      <h3 style={sectionTitle}>Build</h3>
+      {field("builder", { choices: [["auto", "Auto"], ["dockerfile", "Dockerfile"], ["railpack", "Railpack"]], disabled: generator, help: generator ? [HELP_LEGACY_BUILD_FIELD] : [HELP_BUILDER] })}
+      {field("buildCommand", { mono: true, placeholder: "(detected)", disabled: generator, help: generator ? [HELP_LEGACY_BUILD_FIELD] : [HELP_DETECTED_COMMAND, HELP_COMMAND_SECRET] })}
+      {field("dockerfilePath", { mono: true, placeholder: "Dockerfile", disabled: generator, help: generator ? [HELP_LEGACY_BUILD_FIELD] : [HELP_DOCKERFILE_PATH] })}
+
+      <h3 style={sectionTitle}>Deploy</h3>
+      {field("startCommand", { mono: true, placeholder: "(detected)", help: [HELP_DETECTED_COMMAND, HELP_COMMAND_SECRET] })}
+      {field("preDeployCommand", { mono: true, multiline: true, placeholder: "npm run migrate", help: [HELP_PREDEPLOY, HELP_COMMAND_SECRET] })}
+      {field("healthcheckPath", { mono: true, placeholder: "/health", help: [HELP_HEALTHCHECK_PATH] })}
+      {field("healthcheckTimeout", { placeholder: "60", help: [HELP_HEALTHCHECK_TIMEOUT] })}
+      {field("restartPolicy", { choices: [["on_failure", "On failure"], ["always", "Always"], ["never", "Never"]], help: [HELP_RESTART] })}
+      {form.restartPolicy === "on_failure" && field("restartMaxRetries", { placeholder: "10" })}
+      {field("targetPort", { placeholder: "(PORT, 8080)", disabled: legacy, help: legacy ? [HELP_TARGET_PORT_LEGACY] : [HELP_TARGET_PORT] })}
+
+      <h3 style={sectionTitle}>Networking</h3>
+      <div style={{ fontSize: 13, color: "#e5e7eb", display: "grid", gridTemplateColumns: "auto 1fr", gap: "6px 12px", marginBottom: 16 }}>
+        <span style={{ color: "#9ca3af" }}>Public URL</span>
+        {publicUrl ? (
+          <a href={publicUrl} target="_blank" rel="noopener noreferrer" style={{ color: "#a78bfa" }}>{publicUrl}</a>
+        ) : (
+          <span style={{ color: "#6b7280" }}>Deploy the service to get one.</span>
+        )}
+        <span style={{ color: "#9ca3af" }}>Private domain</span>
+        <span style={{ color: "#6b7280" }}>Coming soon.</span>
+      </div>
+
+      <div style={{ position: "sticky", bottom: 0, padding: "12px 0", background: "#0a0a0a", display: "flex", gap: 8, alignItems: "center", justifyContent: "flex-end", borderTop: "1px solid rgba(255,255,255,0.08)" }}>
+        {/* The save result sits next to Save, where the user is looking (PROD-2 c). */}
+        {banner && (
+          <div
+            role={banner.tone === "error" ? "alert" : "status"}
+            data-testid="settings-banner"
+            style={{ flex: 1, fontSize: 13, lineHeight: 1.4, color: banner.tone === "error" ? "#f87171" : "#4ade80" }}
+          >
+            {banner.text}
+          </div>
+        )}
+        {!banner && fieldError && (
+          <div role="alert" style={{ flex: 1, fontSize: 13, color: "#f87171" }}>
+            {FIELD_LABELS[fieldError.field]}: see the message under the field.
+          </div>
+        )}
+        <button
+          type="button"
+          disabled={!dirty || saving}
+          onClick={() => {
+            setForm(before);
+            setFieldError(null);
+            setBanner(null);
+          }}
+          style={{ padding: "9px 16px", borderRadius: 6, border: "1px solid rgba(255,255,255,0.1)", background: "rgba(255,255,255,0.05)", color: "#e5e7eb", fontSize: 13, cursor: dirty ? "pointer" : "not-allowed", opacity: dirty ? 1 : 0.5 }}
+        >
+          Discard
+        </button>
+        <button
+          type="button"
+          data-testid="settings-save"
+          disabled={!dirty || saving}
+          onClick={() => void save()}
+          style={{ padding: "9px 18px", borderRadius: 6, border: "none", background: "linear-gradient(135deg, #8b5cf6, #7c3aed)", color: "#fff", fontSize: 13, fontWeight: 500, cursor: dirty && !saving ? "pointer" : "not-allowed", opacity: dirty && !saving ? 1 : 0.5 }}
+        >
+          {saving ? "Saving…" : "Save"}
+        </button>
+      </div>
+    </div>
+  );
+}

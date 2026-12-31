@@ -1,5 +1,7 @@
 import type { JSX } from "react";
 import { Handle, Position } from "@xyflow/react";
+import { TypeIcon } from "./TypeIcon";
+import { hasTypeIcon, type NodeStatus } from "../lib/serviceActions";
 
 const serviceIcons: Record<string, string | JSX.Element> = {
   docker: (
@@ -53,6 +55,9 @@ interface ServiceNodeData {
   name: string;
   serviceType: string;
   deploymentCount: number;
+  // From the service's deployments (PROD-5); without it the old rule
+  // (any deployment = Online) applies.
+  status?: NodeStatus | null;
   runtimeUrl?: string;
   volumeName?: string;
 }
@@ -64,8 +69,10 @@ interface ServiceNodeProps {
 }
 
 export function ServiceNode({ data, selected }: ServiceNodeProps) {
-  const icon = serviceIcons[data.serviceType] || serviceIcons.nodejs;
-  const hasDeployments = data.deploymentCount > 0;
+  const icon = hasTypeIcon(data.serviceType) ? <TypeIcon type={data.serviceType} /> : serviceIcons[data.serviceType] || serviceIcons.nodejs;
+  const status: NodeStatus = data.status ?? (data.deploymentCount > 0 ? "online" : "offline");
+  const hasDeployments = status === "online";
+  const statusLabel = status === "online" ? "Online" : status === "deploying" ? "Deploying" : "Offline";
 
   return (
     <div
@@ -137,7 +144,7 @@ export function ServiceNode({ data, selected }: ServiceNodeProps) {
               boxShadow: hasDeployments ? "0 0 6px rgba(34, 197, 94, 0.5)" : "none",
             }}
           />
-          {hasDeployments ? "Online" : "Offline"}
+          {statusLabel}
         </div>
       </div>
 

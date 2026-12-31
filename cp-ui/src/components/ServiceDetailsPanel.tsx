@@ -2,11 +2,22 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LogViewer } from "./LogViewer";
 import { DeleteServiceDialog } from "./DeleteServiceDialog";
 import { DeploymentStageTracker } from "./DeploymentStageTracker";
-import { apiFetch, humanizeApiError } from "../lib/api";
+import { ServiceSettingsTab } from "./ServiceSettingsTab";
+import type { DetectResult } from "../lib/detect";
+import { TypeIcon } from "./TypeIcon";
+import { apiFetch, humanizeApiError, updateSettings } from "../lib/api";
 import {
-  buildConnectionRows, connectionPanelState, copyButtonLabel, deploymentBadge, deploymentsOf, isManagedDb, passwordEnvKey, revealKeysPath, shouldClosePanel,
+  buildConnectionRows, connectionPanelState, copyButtonLabel, deploymentBadge, deploymentsOf, hasTypeIcon, isManagedDb, passwordEnvKey,
+  pickConnectionDeployment, revealKeysPath, shouldClosePanel, usesLegacyGenerator,
   type CopyResult, type PasswordState,
 } from "../lib/serviceActions";
+import {
+  RAILPACK_BOOLEAN_NOTE, RAILPACK_BOOLEAN_VARS, RAILPACK_OTHER_VARS, RAILPACK_VERSION_NOTE, RAILPACK_VERSION_VARS,
+  VARIABLES_HELP_BAKED, VARIABLES_HELP_DOCKERFILE, VARIABLES_HELP_DOCKERFILE_LEAD, VARIABLES_HELP_INTRO, VARIABLES_HELP_LEGACY_BUILD,
+  VARIABLES_HELP_LEGACY_DOCKER_PORT, VARIABLES_HELP_LEGACY_PORT, VARIABLES_HELP_MASK, VARIABLES_HELP_PORT, VARIABLES_HELP_RAILPACK,
+  VARIABLES_HELP_RAILPACK_LEAD, VARIABLES_HELP_RAILPACK_RESERVED, settingsError,
+} from "../lib/settings";
+import { HelpText } from "./HelpText";
 
 interface Deployment {
   id: string;
@@ -19,6 +30,11 @@ interface Deployment {
   containerPort: number | null;
   createdAt: string;
   stoppedAt: string | null;
+  // Plan 4: null for legacy builds; buildInfo guarantees only builder and
+  // providers; warnings [] when none.
+  builder?: string | null;
+  buildInfo?: unknown;
+  warnings?: string[] | null;
 }
 
 interface Service {
@@ -26,6 +42,8 @@ interface Service {
   name: string;
   serviceType: string;
 }
+
+export type PanelTab = "deployments" | "logs" | "env" | "settings" | "connection";
 
 interface EnvVar {
   id: string;
@@ -43,9 +61,60 @@ interface ServiceDetailsPanelProps {
   onDeleteFailed?: (name: string, message: string) => void;
   // Names of the services joined to this one on the canvas.
   connectedNames?: string[];
+  projectId: string;
+  // The tab to open on (the New flow's "Open Settings"); Deployments otherwise.
+  initialTab?: PanelTab;
+  // A detect result for this service from the New flow (VER-OBS-2).
+  presetDetect?: DetectResult | null;
+  // The newest deployment changed (created, or its status moved): the page
+  // refreshes the canvas node status (PROD-5).
+  onDeploymentsChanged?: () => void;
 }
 
-function EnvVarSection({ serviceId }: { serviceId: string }) {
+function VariablesHelp({ serviceType }: { serviceType: string }) {
+  const p = { margin: "6px 0" } as const;
+  const code = (names: string[]) => <HelpText text={names.map((n) => "`" + n + "`").join(", ")} />;
+  // nodejs/nextjs/react: the old generator, no build-time variables. docker:
+  // builds through Detect with its Dockerfile (variables as build secrets),
+  // only its port rules are the old ones (STAFF-3).
+  const generator = usesLegacyGenerator(serviceType);
+  const legacyDocker = serviceType === "docker";
+  return (
+    <details data-testid="variables-help" style={{ fontSize: "12px", color: "#9ca3af", lineHeight: 1.6, marginBottom: "16px" }}>
+      <summary style={{ cursor: "pointer", color: "#c4b5fd" }}>How builds and the service use variables</summary>
+      {generator ? (
+        <>
+          <p style={p}><HelpText text={VARIABLES_HELP_LEGACY_BUILD} /></p>
+          <p style={p}><HelpText text={VARIABLES_HELP_LEGACY_PORT} /></p>
+          <p style={p}><HelpText text={VARIABLES_HELP_MASK} /></p>
+        </>
+      ) : (
+        <>
+          <p style={p}><HelpText text={VARIABLES_HELP_INTRO} /></p>
+          {!legacyDocker && (
+            <div style={p}>
+              <strong style={{ color: "#e5e7eb" }}>{VARIABLES_HELP_RAILPACK_LEAD}</strong> {VARIABLES_HELP_RAILPACK}
+              <ul style={{ margin: "4px 0", paddingLeft: "18px" }}>
+                <li>{code(RAILPACK_VERSION_VARS)} {RAILPACK_VERSION_NOTE}</li>
+                <li>{code(RAILPACK_BOOLEAN_VARS)} {RAILPACK_BOOLEAN_NOTE}</li>
+                <li>{code(RAILPACK_OTHER_VARS)}</li>
+              </ul>
+              <HelpText text={VARIABLES_HELP_RAILPACK_RESERVED} />
+            </div>
+          )}
+          <p style={p}>
+            <strong style={{ color: "#e5e7eb" }}>{VARIABLES_HELP_DOCKERFILE_LEAD}</strong> <HelpText text={VARIABLES_HELP_DOCKERFILE} />
+          </p>
+          <p style={p}><HelpText text={VARIABLES_HELP_BAKED} /></p>
+          <p style={p}><HelpText text={VARIABLES_HELP_MASK} /></p>
+          <p style={p}><HelpText text={legacyDocker ? VARIABLES_HELP_LEGACY_DOCKER_PORT : VARIABLES_HELP_PORT} /></p>
+        </>
+      )}
+    </details>
+  );
+}
+
+function EnvVarSection({ serviceId, serviceType }: { serviceId: string; serviceType: string }) {
   const [envVars, setEnvVars] = useState<EnvVar[]>([]);
   const [loading, setLoading] = useState(false);
   const [newKey, setNewKey] = useState("");
@@ -164,6 +233,7 @@ function EnvVarSection({ serviceId }: { serviceId: string }) {
         <div>Values: a single line, up to 32 KiB. Use base64 for multi-line values such as PEM keys.</div>
         <div>Changes apply to the next deployment: redeploy to apply them.</div>
       </div>
+      <VariablesHelp serviceType={serviceType} />
 
       <form onSubmit={addEnvVar} style={{ marginBottom: "20px" }}>
         <div style={{ display: "flex", gap: "8px", marginBottom: "12px" }}>
@@ -504,8 +574,10 @@ function ConnectionSection({
   );
 }
 
-export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDeleteFailed, connectedNames = [] }: ServiceDetailsPanelProps) {
-  const [activeTab, setActiveTab] = useState<"deployments" | "logs" | "env" | "connection">("deployments");
+export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDeleteFailed, connectedNames = [], projectId, initialTab, presetDetect, onDeploymentsChanged }: ServiceDetailsPanelProps) {
+  const [activeTab, setActiveTab] = useState<PanelTab>(initialTab ?? "deployments");
+  // The "Set Target port to <p>" button on a discovery warning (Task 9 PROD-4).
+  const [portAction, setPortAction] = useState<{ port: number; state: "saving" | "saved" | "error"; text?: string } | null>(null);
   const [deployments, setDeployments] = useState<Deployment[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -522,16 +594,18 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
     if (service?.id) {
       setLatestDeploymentId(null);
       setDeployments([]);
-      setActiveTab("deployments");
+      setActiveTab(initialTab ?? "deployments");
       setDeleteOpen(false);
+      setPortAction(null);
     }
-  }, [service?.id]);
+  }, [service?.id, initialTab]);
 
-  // Reopening starts on the Deployments tab, so no Connection tab (and no
-  // reveal request) is mounted from the old tab state.
+  // Reopening starts on the Deployments tab (or the requested one), so no
+  // Connection tab (and no reveal request) is mounted from the old tab state.
   useEffect(() => {
     if (!isOpen) setActiveTab("deployments");
-  }, [isOpen]);
+    else if (initialTab) setActiveTab(initialTab);
+  }, [isOpen, initialTab]);
 
   // Load deployments whenever service changes or panel opens
   useEffect(() => {
@@ -563,6 +637,17 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
     }
   }, [deployments]);
 
+  // Tell the page when this service's newest deployment appears or changes
+  // status, so the canvas node status follows (PROD-5).
+  const newestKey = deployments[0] ? `${deployments[0].id}:${deployments[0].status}` : "";
+  const onChangedRef = useRef(onDeploymentsChanged);
+  useEffect(() => {
+    onChangedRef.current = onDeploymentsChanged;
+  });
+  useEffect(() => {
+    if (newestKey) onChangedRef.current?.();
+  }, [newestKey]);
+
   async function loadDeployments(showLoading = true) {
     if (!service) return;
     const requestedFor = service.id;
@@ -593,7 +678,38 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
     }
   }
 
+  // setTargetPort: the explicit PATCH {targetPort} behind the discovery
+  // warning's button; the next deploy then skips the port search.
+  async function setTargetPort(port: number) {
+    if (!service) return;
+    const forService = service.id;
+    setPortAction({ port, state: "saving" });
+    try {
+      await updateSettings(forService, { targetPort: port });
+      if (shownServiceId.current === forService) setPortAction({ port, state: "saved", text: `Target port set to ${port}. It applies to the next deployment.` });
+    } catch (err) {
+      if (shownServiceId.current !== forService) return;
+      const fe = settingsError(err);
+      setPortAction({ port, state: "error", text: fe?.text ?? humanizeApiError(err) });
+    }
+  }
+
   if (!isOpen || !service) return null;
+
+  const managedDb = isManagedDb(service.serviceType);
+  const liveDeployment = pickConnectionDeployment(deploymentsOf(service.id, deployments));
+  const tabs: { id: PanelTab; label: string }[] = managedDb
+    ? [
+        { id: "deployments", label: "Deployments" },
+        { id: "connection", label: "Connect" },
+        { id: "settings", label: "Settings" },
+      ]
+    : [
+        { id: "deployments", label: "Deployments" },
+        { id: "env", label: "Variables" },
+        { id: "settings", label: "Settings" },
+        { id: "logs", label: "Logs" },
+      ];
 
   const serviceIcons: Record<string, string | ReactNode> = {
     docker: (
@@ -692,7 +808,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-            <span style={{ fontSize: "24px", display: "flex", alignItems: "center" }}>{serviceIcons[service.serviceType] || "📦"}</span>
+            <span style={{ fontSize: "24px", display: "flex", alignItems: "center" }}>{hasTypeIcon(service.serviceType) ? <TypeIcon type={service.serviceType} size={24} /> : serviceIcons[service.serviceType] || "📦"}</span>
             <div>
               <h2 style={{ margin: 0, fontSize: "18px", fontWeight: 600, color: "#fff" }}>{service.name}</h2>
               <p
@@ -751,120 +867,39 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
         </div>
 
         {/* Tabs */}
-        <div style={{ display: "flex", borderBottom: "1px solid rgba(255,255,255,0.1)" }}>
-          <button
-            onClick={() => setActiveTab("deployments")}
-            style={{
-              flex: 1,
-              padding: "14px",
-              background: activeTab === "deployments" ? "rgba(139,92,246,0.1)" : "transparent",
-              border: "none",
-              borderBottom: activeTab === "deployments" ? "2px solid #8b5cf6" : "none",
-              cursor: "pointer",
-              fontSize: "14px",
-              fontWeight: 500,
-              color: activeTab === "deployments" ? "#8b5cf6" : "#9ca3af",
-              transition: "background 0.2s, color 0.2s",
-            }}
-            onMouseEnter={(e) => {
-              if (activeTab !== "deployments") {
-                e.currentTarget.style.background = "rgba(255,255,255,0.03)";
-              }
-            }}
-            onMouseLeave={(e) => {
-              if (activeTab !== "deployments") {
-                e.currentTarget.style.background = "transparent";
-              }
-            }}
-          >
-            Deployments
-          </button>
-          {!isManagedDb(service.serviceType) && (
-            <button
-              onClick={() => setActiveTab("env")}
-              style={{
-                flex: 1,
-                padding: "14px",
-                background: activeTab === "env" ? "rgba(139,92,246,0.1)" : "transparent",
-                border: "none",
-                borderBottom: activeTab === "env" ? "2px solid #8b5cf6" : "none",
-                cursor: "pointer",
-                fontSize: "14px",
-                fontWeight: 500,
-                color: activeTab === "env" ? "#8b5cf6" : "#9ca3af",
-                transition: "background 0.2s, color 0.2s",
-              }}
-              onMouseEnter={(e) => {
-                if (activeTab !== "env") {
-                  e.currentTarget.style.background = "rgba(255,255,255,0.03)";
-                }
-              }}
-              onMouseLeave={(e) => {
-                if (activeTab !== "env") {
-                  e.currentTarget.style.background = "transparent";
-                }
-              }}
-            >
-              Env Vars
-            </button>
-          )}
-          {isManagedDb(service.serviceType) ? (
-            <button
-              onClick={() => setActiveTab("connection")}
-              style={{
-                flex: 1,
-                padding: "14px",
-                background: activeTab === "connection" ? "rgba(139,92,246,0.1)" : "transparent",
-                border: "none",
-                borderBottom: activeTab === "connection" ? "2px solid #8b5cf6" : "none",
-                cursor: "pointer",
-                fontSize: "14px",
-                fontWeight: 500,
-                color: activeTab === "connection" ? "#8b5cf6" : "#9ca3af",
-                transition: "background 0.2s, color 0.2s",
-              }}
-              onMouseEnter={(e) => {
-                if (activeTab !== "connection") {
-                  e.currentTarget.style.background = "rgba(255,255,255,0.03)";
-                }
-              }}
-              onMouseLeave={(e) => {
-                if (activeTab !== "connection") {
-                  e.currentTarget.style.background = "transparent";
-                }
-              }}
-            >
-              Connection
-            </button>
-          ) : (
-            <button
-              onClick={() => setActiveTab("logs")}
-              style={{
-                flex: 1,
-                padding: "14px",
-                background: activeTab === "logs" ? "rgba(139,92,246,0.1)" : "transparent",
-                border: "none",
-                borderBottom: activeTab === "logs" ? "2px solid #8b5cf6" : "none",
-                cursor: "pointer",
-                fontSize: "14px",
-                fontWeight: 500,
-                color: activeTab === "logs" ? "#8b5cf6" : "#9ca3af",
-                transition: "background 0.2s, color 0.2s",
-              }}
-              onMouseEnter={(e) => {
-                if (activeTab !== "logs") {
-                  e.currentTarget.style.background = "rgba(255,255,255,0.03)";
-                }
-              }}
-              onMouseLeave={(e) => {
-                if (activeTab !== "logs") {
-                  e.currentTarget.style.background = "transparent";
-                }
-              }}
-            >
-              Logs
-            </button>
-          )}
+        <div role="tablist" style={{ display: "flex", borderBottom: "1px solid rgba(255,255,255,0.1)" }}>
+          {tabs.map((t) => {
+            const active = activeTab === t.id;
+            return (
+              <button
+                key={t.id}
+                role="tab"
+                aria-selected={active}
+                data-testid={`tab-${t.id}`}
+                onClick={() => setActiveTab(t.id)}
+                style={{
+                  flex: 1,
+                  padding: "14px",
+                  background: active ? "rgba(139,92,246,0.1)" : "transparent",
+                  border: "none",
+                  borderBottom: active ? "2px solid #8b5cf6" : "none",
+                  cursor: "pointer",
+                  fontSize: "14px",
+                  fontWeight: 500,
+                  color: active ? "#8b5cf6" : "#9ca3af",
+                  transition: "background 0.2s, color 0.2s",
+                }}
+                onMouseEnter={(e) => {
+                  if (!active) e.currentTarget.style.background = "rgba(255,255,255,0.03)";
+                }}
+                onMouseLeave={(e) => {
+                  if (!active) e.currentTarget.style.background = "transparent";
+                }}
+              >
+                {t.label}
+              </button>
+            );
+          })}
         </div>
 
         {/* Content */}
@@ -955,6 +990,8 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
                       }
                     }}
                     serviceType={service.serviceType}
+                    onSetTargetPort={(p) => void setTargetPort(p)}
+                    portAction={portAction}
                   />
 
                   {/* Previous Deployment - shown only if current is not deployed */}
@@ -981,6 +1018,9 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
                         }
                       }}
                       serviceType={service.serviceType}
+                      // STAFF-7: the button only on the newest or the live card.
+                      onSetTargetPort={deployments[1].id === liveDeployment?.id ? (p) => void setTargetPort(p) : undefined}
+                      portAction={portAction}
                     />
                   )}
 
@@ -1065,7 +1105,16 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
               )}
             </div>
           ) : activeTab === "env" ? (
-            <EnvVarSection key={service.id} serviceId={service.id} />
+            <EnvVarSection key={service.id} serviceId={service.id} serviceType={service.serviceType} />
+          ) : activeTab === "settings" ? (
+            <ServiceSettingsTab
+              key={service.id}
+              projectId={projectId}
+              service={service}
+              latestBuildInfo={deploymentsOf(service.id, deployments).find((d) => d.buildInfo)?.buildInfo}
+              publicUrl={liveDeployment?.runtimeUrl ?? null}
+              initialPreview={presetDetect ?? null}
+            />
           ) : activeTab === "connection" ? (
             <ConnectionSection
               key={service.id}
@@ -1077,7 +1126,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
             <div style={{ padding: "20px", height: "100%", boxSizing: "border-box" }}>
               {latestDeploymentId ? (
                 <div style={{ height: "100%" }}>
-                  <LogViewer key={latestDeploymentId} deploymentId={latestDeploymentId} />
+                  <LogViewer key={latestDeploymentId} deploymentId={latestDeploymentId} deploymentStatus={deployments.find((d) => d.id === latestDeploymentId)?.status} />
                 </div>
               ) : (
                 <div

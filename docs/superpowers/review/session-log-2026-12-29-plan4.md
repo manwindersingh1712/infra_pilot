@@ -62,3 +62,9 @@
   - Local commits not yet pushed: Tasks 9-11.
   - Free disk was about 16 GiB. `go clean -cache` may be needed (ask the user) before the Part 1 gate.
   - **Exact next step: Plan 4 Task 12** (UI). Normal gate plus Product. Collect the Task 12 carry-forwards from the plan first: Tasks 6, 7, 8, 9, 10 and 11 all added help texts, `lib/errors.ts` texts, the poll helper and the detect card fields.
+- 2026-12-31: Task 12 DONE (one local commit; record `review/plan4/task-12.md`).
+  - The permission checker blocked the Engineer's own commit; the user approved the orchestrator's squash commit.
+  - Local commits not yet pushed: Tasks 9-12.
+  - **Exact next step: Plan 4 Task 13** (convert existing services and remove the old generators, then the Part 1 gate).
+  - Ask the user before the conversion, and before applying migration 00005 to the dev DB (backup first).
+  - The gate needs disk: about 16 GiB free, so ask for `go clean -cache` first.

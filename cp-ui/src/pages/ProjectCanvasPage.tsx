@@ -14,11 +14,12 @@ import {
 import "@xyflow/react/dist/style.css";
 import { ServiceNode } from "../components/ServiceNode";
 import { newServiceOverlaps } from "../lib/canvasLayout";
-import { CreateServiceModal } from "../components/CreateServiceModal";
-import { ServiceDetailsPanel } from "../components/ServiceDetailsPanel";
+import { NewServiceMenu } from "../components/NewServiceMenu";
+import { ServiceDetailsPanel, type PanelTab } from "../components/ServiceDetailsPanel";
 import { ApiError, apiFetch, humanizeApiError, logout } from "../lib/api";
 import { Toast } from "../components/Toast";
-import { DELETING_NOTICE, connectedServiceNames, deleteFailedNotice } from "../lib/serviceActions";
+import { DELETING_NOTICE, connectedServiceNames, deleteFailedNotice, nodeStatus, type DeploymentLike } from "../lib/serviceActions";
+import type { DetectResult } from "../lib/detect";
 
 const nodeTypes = {
   service: ServiceNode
@@ -57,6 +58,14 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [selectedService, setSelectedService] = useState<Service | null>(null);
   const [isPanelOpen, setIsPanelOpen] = useState(false);
+  // The tab the panel opens on (the New flow's "Open Settings").
+  const [panelTab, setPanelTab] = useState<PanelTab | undefined>(undefined);
+  // The New flow's detect result, handed to that service's Settings tab
+  // (VER-OBS-2), so repo-file locks show without a second preview.
+  const [presetDetect, setPresetDetect] = useState<{ serviceId: string; result: DetectResult } | null>(null);
+  // The caller's newest deployments (GET /deployments, 50), for the node
+  // status (PROD-5).
+  const [recentDeployments, setRecentDeployments] = useState<DeploymentLike[]>([]);
   const [showUserDropdown, setShowUserDropdown] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const dismissToast = useCallback(() => setToast(null), []);
@@ -98,6 +107,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
       setServices(canvas.services);
       loaded = canvas.services;
       setConnections(canvas.connections);
+      void loadRecentDeployments();
 
       // Auto-open create modal if no services exist
       if (!background && canvas.services.length === 0) {
@@ -131,6 +141,27 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
     await loadCanvasData(true);
   }
 
+  async function loadRecentDeployments() {
+    try {
+      const deps = await apiFetch<DeploymentLike[]>("/deployments");
+      setRecentDeployments(deps);
+    } catch {
+      // the node falls back to the deployment count
+    }
+  }
+
+  // openServiceSettings opens the panel of a (possibly just created) service
+  // on its Settings tab.
+  async function openServiceSettings(serviceId: string, result?: DetectResult) {
+    setPresetDetect(result ? { serviceId, result } : null);
+    let found = services.find((s) => s.id === serviceId);
+    if (!found) found = (await loadCanvasData(true))?.find((s) => s.id === serviceId);
+    if (!found) return;
+    setPanelTab("settings");
+    setSelectedService(found);
+    setIsPanelOpen(true);
+  }
+
   function handleLogout() {
     void logout().finally(() => {
       window.location.href = "/";
@@ -146,10 +177,11 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
       data: {
         name: service.name,
         serviceType: service.serviceType,
-        deploymentCount: service.deploymentCount
+        deploymentCount: service.deploymentCount,
+        status: nodeStatus(recentDeployments.filter((d) => d.serviceId === service.id)),
       }
     }));
-  }, [services]);
+  }, [services, recentDeployments]);
 
   // Convert connections to React Flow edges
   const initialEdges: Edge[] = useMemo(() => {
@@ -205,6 +237,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   const onNodeClick = useCallback((_event: React.MouseEvent, node: Node) => {
     const service = services.find(s => s.id === node.id);
     if (service) {
+      setPanelTab(undefined);
       setSelectedService(service);
       setIsPanelOpen(true);
     }
@@ -655,21 +688,27 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
         </ReactFlow>
       </div>
 
-      {/* Create Service Modal */}
-      <CreateServiceModal
+      {/* New service menu */}
+      <NewServiceMenu
         projectId={projectId}
         isOpen={isCreateModalOpen}
         onClose={() => setIsCreateModalOpen(false)}
         onCreated={(id) => void handleServiceCreated(id)}
+        onOpenSettings={(id, result) => void openServiceSettings(id, result)}
       />
 
       {/* Service Details Panel */}
       <ServiceDetailsPanel
         service={selectedService}
         isOpen={isPanelOpen}
+        projectId={projectId}
+        initialTab={panelTab}
+        presetDetect={presetDetect && presetDetect.serviceId === selectedService?.id ? presetDetect.result : null}
+        onDeploymentsChanged={() => void loadRecentDeployments()}
         onClose={() => {
           setIsPanelOpen(false);
           setSelectedService(null);
+          setPanelTab(undefined);
         }}
         connectedNames={selectedService ? connectedServiceNames(selectedService.id, services, connections) : []}
         onDeleted={(gone) => {

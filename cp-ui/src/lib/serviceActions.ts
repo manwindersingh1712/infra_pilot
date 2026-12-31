@@ -44,6 +44,19 @@ export function deploymentBadge(status: string, stoppedAt?: string | null): { la
   return { label: status, tone: "neutral" };
 }
 
+export type NodeStatus = "online" | "deploying" | "offline";
+
+// nodeStatus is the canvas node's status from the service's deployments
+// (PROD-5): online with a live deployment, deploying while one is on its
+// way, offline otherwise (a failed first deploy is offline, not online).
+// null when no deployment row of the service is known (the caller falls back).
+export function nodeStatus(deployments: DeploymentLike[]): NodeStatus | null {
+  if (deployments.length === 0) return null;
+  if (pickConnectionDeployment(deployments)) return "online";
+  if (deployments.some((d) => IN_PROGRESS.has(d.status) && !d.stoppedAt)) return "deploying";
+  return "offline";
+}
+
 export type ConnectionPanelState<T> =
   | { kind: "live"; deployment: T }
   | { kind: "deploying" }
@@ -182,8 +195,37 @@ export function copyButtonLabel(result: CopyResult, field: string): string {
 
 // ---- delete
 
+// The service types (store/models.go). isManagedDb is the one helper for
+// every managed database (Task 1 PROD-2): it drives the panel tabs, the
+// delete keep/erase choice and the stage tracker.
+export const MANAGED_DB_TYPES = ["postgres", "mysql", "redis", "mongodb"] as const;
+export const LEGACY_BUILD_TYPES = ["docker", "nodejs", "nextjs", "react"] as const;
+
 export function isManagedDb(serviceType: string): boolean {
-  return serviceType === "redis" || serviceType === "mongodb";
+  return (MANAGED_DB_TYPES as readonly string[]).includes(serviceType);
+}
+
+// isLegacyBuildType: the Node-era types, built by the old generators until
+// Task 13 converts them.
+export function isLegacyBuildType(serviceType: string): boolean {
+  return (LEGACY_BUILD_TYPES as readonly string[]).includes(serviceType);
+}
+
+// hasTypeIcon: the types components/TypeIcon.tsx draws.
+export function hasTypeIcon(serviceType: string): boolean {
+  return serviceType === "app" || serviceType === "image" || serviceType === "postgres" || serviceType === "mysql";
+}
+
+// usesLegacyGenerator: built by the old generated Dockerfile, without Detect
+// and without build-time variables (mirrors build.UsesDetect: only nodejs,
+// nextjs and react; a legacy docker service builds through Detect).
+export function usesLegacyGenerator(serviceType: string): boolean {
+  return serviceType === "nodejs" || serviceType === "nextjs" || serviceType === "react";
+}
+
+// needsRepo: built from a git repository (app or a legacy type).
+export function needsRepo(serviceType: string): boolean {
+  return serviceType === "app" || isLegacyBuildType(serviceType);
 }
 
 export type DeleteChoice = "purge" | "keep";

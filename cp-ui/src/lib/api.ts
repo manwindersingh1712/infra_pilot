@@ -1,4 +1,6 @@
-import { ApiError, parseErrorCode, parseRetryAfter, SESSION_EXPIRED_MESSAGE } from "./errors";
+import { ApiError, parseErrorBody, parseRetryAfter, SESSION_EXPIRED_MESSAGE } from "./errors";
+import type { DetectRunJSON } from "./detect";
+import type { ServiceJSON, SettingsPatch } from "./settings";
 import { refreshSession, withStorageLock, type RefreshDeps, type RefreshOutcome } from "./refresh";
 
 export { ApiError, humanizeApiError, SESSION_EXPIRED_MESSAGE } from "./errors";
@@ -153,9 +155,54 @@ export async function apiFetch<T>(path: string, opts: RequestInit = {}): Promise
     res = await send(path, opts);
     if (res.status === 401) expireSession();
   }
-  if (!res.ok) throw new ApiError(res.status, parseErrorCode(await res.text()), parseRetryAfter(res.headers.get("Retry-After")));
+  if (!res.ok) {
+    const body = parseErrorBody(await res.text());
+    throw new ApiError(res.status, body.code, parseRetryAfter(res.headers.get("Retry-After")), body.field, body.message);
+  }
   const text = await res.text();
   return (text ? JSON.parse(text) : undefined) as T;
+}
+
+// ---- typed wrappers (Plan 4 Task 12)
+
+// CreateServiceBody is one of the three create bodies of POST /services:
+// a repo (app), a managed database, or an image (Part 2). name is optional:
+// the server derives it from the repo or the type.
+export type CreateServiceBody =
+  | { projectId: string; repoUrl: string; branch?: string; name?: string }
+  | { projectId: string; database: "postgres" | "mysql" | "redis" | "mongodb"; name?: string }
+  | { projectId: string; image: string; name?: string };
+
+export function createService(body: CreateServiceBody): Promise<ServiceJSON> {
+  return apiFetch<ServiceJSON>("/services", { method: "POST", body: JSON.stringify(body) });
+}
+
+// updateSettings sends a partial settings body (null clears a field). A 400
+// invalid_settings carries the field and message on the ApiError.
+export function updateSettings(serviceId: string, patch: SettingsPatch): Promise<ServiceJSON> {
+  return apiFetch<ServiceJSON>(`/services/${encodeURIComponent(serviceId)}/settings`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+export function startDetect(serviceId: string): Promise<{ id: string; status: string }> {
+  return apiFetch<{ id: string; status: string }>(`/services/${encodeURIComponent(serviceId)}/detect`, { method: "POST" });
+}
+
+export function getDetect(serviceId: string, runId: string, signal?: AbortSignal): Promise<DetectRunJSON> {
+  return apiFetch<DetectRunJSON>(`/services/${encodeURIComponent(serviceId)}/detect/${encodeURIComponent(runId)}`, { signal });
+}
+
+export function deployService(serviceId: string): Promise<unknown> {
+  return apiFetch(`/services/${encodeURIComponent(serviceId)}/deploy`, { method: "POST", body: JSON.stringify({ commitSha: "HEAD" }) });
+}
+
+// getService reads one service (with settings) through the project's list:
+// there is no single-service GET.
+export async function getService(projectId: string, serviceId: string): Promise<ServiceJSON | null> {
+  const all = await apiFetch<ServiceJSON[]>(`/services?projectId=${encodeURIComponent(projectId)}`);
+  return all.find((s) => s.id === serviceId) ?? null;
 }
 
 // logout revokes the refresh token on the server and clears local tokens.

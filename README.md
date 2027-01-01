@@ -2,6 +2,8 @@
 
 A small deployment platform (PaaS) written in Go: give it a Git repository, a Docker image or a database choice, and it builds, deploys, routes and monitors the service.
 
+![A project on the dashboard: services and their connections on the canvas, and the open service's deployment in progress](docs/screenshots/dashboard.png)
+
 **Stack:** Go backend, Temporal workflows, PostgreSQL, Redis, ClickHouse, Docker BuildKit and nginx, with a React + TypeScript dashboard.
 
 > The project started as a Node.js backend (Express, Prisma, RabbitMQ). That code has been replaced by the Go backend in `control-plane-go/` and is kept only as a frozen reference in `control-plane/` (see `control-plane/FROZEN.md`). Nothing below uses it.

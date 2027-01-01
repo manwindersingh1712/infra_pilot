@@ -596,3 +596,11 @@ PROD-1 and the Fit View half of PROD-2 are fixed before the push (gate condition
 
 ## Plan 5 Task 5 (2027-01-01; `review/plan5/task-5-review.md`)
 - **R5 (low, owner Engineer):** a linked repository renamed between the build's lookup and its clone fails non-retryable with "Enter its current URL in Settings", although trying again would work. Classify a refused redirect of a linked clone as retryable.
+
+## Plan 5 Task 6 (2027-01-01; `review/plan5/task-6-review.md`)
+- **T6-7 (low, owner Engineer):** `commitUrl` names the repository the deployment was queued for; when `repoUrl` changes before the build starts, the link is dead. Store the repository the build used together with `builtCommitSha`.
+- **I-1 (info, owner Engineer):** GitHub's installation events can arrive out of order, or before the connect callback commits. Access fails closed, but the link can look connected or stay suspended. Read `GET /app/installations/{id}` after these events and after a connect.
+- **I-3 (info, owner Product):** one push to a repository with more than 20 linked services always leaves the same ones `rate_limited`.
+
+## UI redesign (2027-01-01; `review/ui/consistency.md`)
+- **Zoom (low, accessibility, the user decides):** a 1440 px window at 200 % zoom gets the "Desktop required" screen. Lower the limit, or show the screen only on touch devices.

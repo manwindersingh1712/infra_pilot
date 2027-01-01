@@ -1024,3 +1024,27 @@ Review: `plan5/task-4-review.md`. All findings are accepted.
 - **T4-5:** each deployment stores the repository it was queued for, as `owner/name` only (a stored URL can hold credentials), in one nullable column added to migration 00008, which has never been applied outside tests. `commitUrl` is built from it; it is null when the column is null.
 - **T4-6, T4-7:** fixed in the same round (title taken from the first line with visible text, zero-width and tag characters dropped; `truncated` on the lists, `archived` and `empty` on a repository).
 - **T4-8:** the corrected CLAUDE.md text goes in with Task 8.
+
+## 2027-01-01 Plan 5 Task 6 rulings (orchestrator)
+
+- **Slow deliveries:** keep the 20 s limit. Finishing the push matters more than GitHub's delivery list showing a timeout, and a redelivery answers `duplicate_delivery`.
+- **`lastPush` for the same commit again:** a `duplicate_commit` whose sha equals the stored `lastPush.sha` leaves the stored value alone, so the card keeps "queued" or "deployed". A force push back to an older commit has another sha and is still recorded. The delivery outcome stays `duplicate_commit`.
+- **`installation_repositories` `added`:** it also invalidates the installation's cache (T4-1), so a newly allowed repository appears at once.
+
+## 2027-01-01 Plan 5 Task 6 review rulings (orchestrator)
+
+Review: `plan5/task-6-review.md`. Part B (Task 4 fixes) is approved.
+
+- **T6-1, replaces the limiter part of CTO-9:** a valid signature is never refused because of other senders. Before the limiter, and without a charge, requests without a well-formed `X-Hub-Signature-256` are 401 and requests whose hook target headers are not `integration` and our App id are 404 (a filter, not authentication). The per-address bucket counts bad signatures only, never goes below zero, and when it is empty a bad signature answers 429 while a good one is handled. The 5 MiB cap, the 20 push deployments per installation in 10 minutes and `PushSeen` stay.
+- **T6-2:** a fixed number of body slots for the process (16), a `Content-Length` above the cap refused before reading, a 10 s read deadline, a short wait for a slot, then 503.
+- **T6-3:** one arrival time per delivery from the database clock, kept across retries, for `createdAt`, superseding and `lastPush.at`.
+- **T6-4:** disconnect and canvas saves lock in id order or use `InTxRetry`.
+- **T6-5:** `PushTargets` ignores suspended installations.
+- **T6-6:** a partial index on `Service."githubInstallationId"` in migration 00008 (still unapplied outside tests).
+- **I-2:** one WARN for a signed body that cannot be read, and a rate-limited WARN for bad signatures (no body, header or signature text).
+- **Backlog:** T6-7, I-1 (installation events out of order), I-3, I-4.
+
+## 2027-01-01 UI consistency rulings (orchestrator)
+
+- **Toasts sit bottom left**, not bottom right as the spec says: on the right they covered the panel's Save and Delete service buttons.
+- **"Desktop required" at 200 % zoom** (a 1440 px window is 720 px wide, under the 768 px limit): backlog, a product decision for the user.

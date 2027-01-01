@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, useDeferredValue, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useLogs, type LogEntry, type LogStatus } from "../hooks/useLogs";
 import { emptyStateText, entryKey } from "../lib/logStream";
 import { defaultView, failureSummary, filterView, lineKind, noSummaryText, type LineKind, type LogView } from "../lib/deployLogs";
@@ -89,16 +89,22 @@ export function LogViewer({ deploymentId, deploymentStatus, wrap, onWrapChange }
   const shouldAutoScroll = useRef(true);
   const [away, setAway] = useState(false);
 
-  // Auto-scroll to bottom
-  useEffect(() => {
+  // Where the last auto-scroll left the log: its late scroll event, seen once
+  // more lines are in, must not read as the user scrolling away.
+  const autoTop = useRef(-1);
+
+  // Auto-scroll to bottom, before the new lines are painted
+  useLayoutEffect(() => {
     if (scrollRef.current && shouldAutoScroll.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+      autoTop.current = scrollRef.current.scrollTop;
     }
   }, [shown, view, wrap]);
 
   const handleScroll = () => {
     if (scrollRef.current) {
       const { scrollTop, scrollHeight, clientHeight } = scrollRef.current;
+      if (shouldAutoScroll.current && scrollTop === autoTop.current) return;
       shouldAutoScroll.current = scrollHeight - scrollTop - clientHeight < FOLLOW_PX;
       setAway(!shouldAutoScroll.current);
     }
@@ -192,7 +198,8 @@ export function LogViewer({ deploymentId, deploymentStatus, wrap, onWrapChange }
   );
 }
 
-function LogLine({ log, wrap }: { log: LogEntry; wrap: boolean }) {
+// Memoised: an entry keeps its identity, so a new line renders only itself.
+const LogLine = memo(function LogLine({ log, wrap }: { log: LogEntry; wrap: boolean }) {
   const kind = lineKind(log);
   const word = SOURCE_WORD[log.source];
   return (
@@ -212,4 +219,4 @@ function LogLine({ log, wrap }: { log: LogEntry; wrap: boolean }) {
       </span>
     </div>
   );
-}
+});

@@ -91,7 +91,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService,
   const [settingsDirty, setSettingsDirty] = useState(false);
   const [discard, setDiscard] = useState<{ go: () => void } | null>(null);
   function leave(go: () => void) {
-    if (settingsDirty && activeTab === "settings") setDiscard({ go });
+    if (settingsDirty && (activeTab === "settings" || activeTab === "env")) setDiscard({ go });
     else go();
   }
   useImperativeHandle(leaveRef, () => leave);
@@ -305,7 +305,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService,
       <ConfirmDialog
         open={open && discard !== null}
         title="Discard changes?"
-        message="The changes you made in Settings are not saved."
+        message={`The changes you made in ${activeTab === "env" ? "Variables" : "Settings"} are not saved.`}
         confirmLabel="Discard changes"
         onCancel={() => setDiscard(null)}
         onConfirm={() => {
@@ -418,7 +418,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService,
               portAction={portAction}
             />
           ) : activeTab === "env" ? (
-            <VariablesTab key={service.id} serviceId={service.id} serviceType={service.serviceType} projectId={projectId} />
+            <VariablesTab key={service.id} serviceId={service.id} serviceType={service.serviceType} projectId={projectId} onDirtyChange={setSettingsDirty} />
           ) : activeTab === "settings" ? (
             <ServiceSettingsTab
               key={service.id}

@@ -98,7 +98,10 @@ export function parseEndEvent(data: unknown): EndReason {
 
 // The most lines the panel keeps. The stream never gives up and renews itself
 // every hour, so without a cap a chatty service grows the list forever.
-export const MAX_LINES = 5_000;
+export const MAX_LINES = 10_000;
+
+// How long live lines are collected before they are shown together.
+export const LIVE_BATCH_MS = 200;
 
 export function entryKey(e: LogEntry): string {
   return `${e.timestamp}\u0000${e.message}`;

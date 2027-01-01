@@ -5,6 +5,7 @@ import {
   bufferAppend, bufferMerge, bufferReset, classifyTicketError, initialMode, latestMs, newBuffer, nextFailedOpens,
   parseEndEvent, parseHistoryEvent, parseLogEvent, parseTicketResponse, planAfterEnd, recentSilent, restartDelay, showCapHint,
   visibleAction, type LogEntry, type LogMeta,
+  LIVE_BATCH_MS,
 } from "../lib/logStream";
 
 export type { LogEntry } from "../lib/logStream";
@@ -62,6 +63,7 @@ export function useLogs({ deploymentId }: UseLogsOptions) {
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let hiddenTimer: ReturnType<typeof setTimeout> | undefined;
     let restartTimer: ReturnType<typeof setTimeout> | undefined;
+    let flushTimer: ReturnType<typeof setTimeout> | undefined; // set while live lines wait to be shown
     let hiddenAt = 0;
     let ticketAbort: AbortController | null = null;
 
@@ -233,7 +235,12 @@ export function useLogs({ deploymentId }: UseLogsOptions) {
         const entry = parseLogEvent((ev as MessageEvent<string>).data);
         if (!entry) return;
         newest.current = latestMs([entry], newest.current);
-        if (bufferAppend(buffer.current, entry)) setLogs(buffer.current.entries);
+        if (!bufferAppend(buffer.current, entry) || flushTimer !== undefined) return;
+        // Live lines are shown in batches: a render per line kept the page busy.
+        flushTimer = setTimeout(() => {
+          flushTimer = undefined;
+          setLogs(buffer.current.entries);
+        }, LIVE_BATCH_MS);
       });
 
       es.addEventListener("end", (ev) => {
@@ -336,6 +343,7 @@ export function useLogs({ deploymentId }: UseLogsOptions) {
       clearTimeout(retryTimer);
       clearTimeout(hiddenTimer);
       clearTimeout(restartTimer);
+      clearTimeout(flushTimer);
       window.removeEventListener("online", onOnline);
       document.removeEventListener("visibilitychange", onVisibility);
       stopStream();

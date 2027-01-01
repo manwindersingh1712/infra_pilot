@@ -1,3 +1,4 @@
+import { createOnce } from "../lib/variableDrafts";
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { apiFetch, humanizeApiError } from "../lib/api";
 import { keyProblem, refExpr, sharedDeletedNotice, SHARED_NAMESPACE } from "../lib/references";
@@ -36,6 +37,11 @@ export function SharedVariablesDialog({ projectId, open, onClose }: { projectId:
   const [notice, setNotice] = useState<string | null>(null);
   const [newKey, setNewKey] = useState("");
   const [newValue, setNewValue] = useState("");
+  // One request per submit, also when Enter is pressed twice.
+  const [once] = useState(createOnce);
+  const [addBusy, setAddBusy] = useState(false);
+  const latest = useRef({ newKey, newValue });
+  latest.current = { newKey, newValue };
   const [revealed, setRevealed] = useState<Record<string, string> | null>(null);
   const [visible, setVisible] = useState<Set<string>>(new Set());
   // The key whose delete waits for the in-app confirmation (RR-2).
@@ -82,36 +88,49 @@ export function SharedVariablesDialog({ projectId, open, onClose }: { projectId:
     }
   }
 
-  async function add(e: FormEvent) {
+  function add(e: FormEvent) {
     e.preventDefault();
     const key = newKey.trim();
     if (!key || keyProblem(key)) return;
-    setError(null);
-    setNotice(null);
-    try {
-      await apiFetch(`/projects/${projectId}/variables`, { method: "POST", body: JSON.stringify({ key, value: newValue }) });
-      setNewKey("");
-      setNewValue("");
-      setAdds((n) => n + 1);
-      setNotice(`Saved ${key}. Services that reference ${refExpr(SHARED_NAMESPACE, key)} get it on their next deploy.`);
+    const mine = session.current;
+    void once("add", async () => {
+      setError(null);
+      setNotice(null);
+      setAddBusy(true);
+      try {
+        await apiFetch(`/projects/${projectId}/variables`, { method: "POST", body: JSON.stringify({ key, value: newValue }) });
+        if (session.current !== mine) return; // closed meanwhile
+        // Text typed while the request ran is the next draft: it stays.
+        if (latest.current.newKey === newKey && latest.current.newValue === newValue) {
+          setNewKey("");
+          setNewValue("");
+          setAdds((n) => n + 1);
+        }
+        setNotice(`Saved ${key}. Services that reference ${refExpr(SHARED_NAMESPACE, key)} get it on their next deploy.`);
+      } catch (err) {
+        if (session.current === mine) setError(humanizeApiError(err));
+        return;
+      } finally {
+        setAddBusy(false);
+      }
       await load();
-    } catch (err) {
-      setError(humanizeApiError(err));
-    }
+    });
   }
 
-  async function remove(key: string) {
+  function remove(key: string) {
     setPendingDelete(null);
-    setError(null);
-    setNotice(null);
-    try {
-      await apiFetch(`/projects/${projectId}/variables/${encodeURIComponent(key)}`, { method: "DELETE" });
-      await load();
-      setNotice(sharedDeletedNotice(key));
-      setDeletedCount((n) => n + 1);
-    } catch (err) {
-      setError(humanizeApiError(err));
-    }
+    void once(`delete:${key}`, async () => {
+      setError(null);
+      setNotice(null);
+      try {
+        await apiFetch(`/projects/${projectId}/variables/${encodeURIComponent(key)}`, { method: "DELETE" });
+        await load();
+        setNotice(sharedDeletedNotice(key));
+        setDeletedCount((n) => n + 1);
+      } catch (err) {
+        setError(humanizeApiError(err));
+      }
+    });
   }
 
   // Show fetches that one value only (?reveal=true&keys=KEY, SEC-2); Hide
@@ -218,7 +237,7 @@ export function SharedVariablesDialog({ projectId, open, onClose }: { projectId:
                 className="cp-input"
                 style={{ ...inputStyle, ...mono, flex: 1.6, minWidth: 0 }}
               />
-              <Button type="submit" variant="primary" disabled={!newKey.trim() || !!keyIssue}>Add</Button>
+              <Button type="submit" variant="primary" disabled={!newKey.trim() || !!keyIssue} loading={addBusy}>Add</Button>
               <Button variant="ghost" onClick={closeAdd}>Cancel</Button>
             </div>
             {keyIssue && <div role="status" style={{ fontSize: fontSize.sm, color: color.warningText, marginTop: 6 }}>{keyIssue}</div>}
@@ -270,7 +289,7 @@ export function SharedVariablesDialog({ projectId, open, onClose }: { projectId:
         title="Delete shared variable"
         message={`Delete the shared variable ${pendingDelete ?? ""}? Services that reference it will fail to deploy until the reference is removed.`}
         confirmLabel="Delete"
-        onConfirm={() => pendingDelete !== null && void remove(pendingDelete)}
+        onConfirm={() => pendingDelete !== null && remove(pendingDelete)}
         onCancel={() => setPendingDelete(null)}
       />
     </Dialog>

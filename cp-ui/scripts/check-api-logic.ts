@@ -8,6 +8,7 @@ import "./checks/canvas.ts";
 import "./checks/config.ts";
 import "./checks/deployments.ts";
 import "./checks/github.ts";
+import "./checks/variablesLogs.ts";
 import { readFileSync } from "node:fs";
 import { refreshSession, withStorageLock, type RefreshCallResult, type RefreshDeps } from "../src/lib/refresh.ts";
 import { isValidProjectName, projectNameTooLong } from "../src/lib/projectName.ts";
@@ -475,8 +476,8 @@ await check("buffer cap: oldest lines drop, order kept, key set stays in step", 
   bufferReset(dup, [entry(T(1), "a"), entry(T(1), "a"), entry(T(2), "b")]);
   assert.deepEqual(msgs(dup), ["a", "b"], "a history event with a repeated line keeps one");
   assert.ok(keysMatch(dup));
-  assert.equal(newBuffer().max, 5000);
-  assert.equal(MAX_LINES, 5000);
+  assert.equal(newBuffer().max, 10_000);
+  assert.equal(MAX_LINES, 10_000);
   // a long run never exceeds the cap
   const big = newBuffer(50);
   for (let i = 0; i < 400; i++) bufferAppend(big, entry(T(i), `n${i}`));

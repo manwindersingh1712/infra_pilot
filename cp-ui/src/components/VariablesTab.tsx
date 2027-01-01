@@ -1,3 +1,4 @@
+import { createOnce, envRecord, notSavedText, rebaseStored, variablesDirty, withoutKey } from "../lib/variableDrafts";
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { apiFetch, humanizeApiError } from "../lib/api";
 import {
@@ -117,7 +118,9 @@ function RefValue({ value }: { value: string }) {
 // VariablesTab is a service's Variables tab (Plan 4 P2-6 on the design
 // tokens): the variables (masked until shown) with a menu per row, an add row
 // with ${{ autocomplete and reference hints, and a raw .env editor.
-export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId: string; serviceType: string; projectId: string }) {
+// onDirtyChange reports text that is not saved yet (a new variable, an edited
+// row, the raw editor), so the panel can ask before it goes.
+export function VariablesTab({ serviceId, serviceType, projectId, onDirtyChange }: { serviceId: string; serviceType: string; projectId: string; onDirtyChange?: (dirty: boolean) => void }) {
   const [envVars, setEnvVars] = useState<EnvVar[]>([]);
   const [loading, setLoading] = useState(false);
   // False until the first answer: no empty state before it.
@@ -134,18 +137,35 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
   const [notice, setNotice] = useState<string | null>(null);
   const [visible, setVisible] = useState<Set<string>>(new Set());
   // Plain values: Show fetches only that key (?reveal=true&keys=KEY, SEC-2);
-  // the raw editor fetches all of them (revealedAll). The list endpoint
+  // the raw editor fetches all of them, into rawBase. The list endpoint
   // returns masked values (pure references excepted).
   const [revealed, setRevealed] = useState<Record<string, string> | null>(null);
-  const [revealedAll, setRevealedAll] = useState(false);
   const [refData, setRefData] = useState<RefData>({ services: [], shared: [] });
   const [raw, setRaw] = useState<string | null>(null); // the raw editor's text; null = closed
+  // What the editor compares against: the values that are stored. rawStart is
+  // the text it opened with; null once a save failed halfway.
+  const [rawBase, setRawBase] = useState<Record<string, string>>({});
+  const [rawStart, setRawStart] = useState<string | null>(null);
   // The raw editor's save waits for the in-app confirmation of its deletes
   // (P2-6 re-review RR-2).
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [saving, setSaving] = useState(false);
+  // One request per submit: a second Enter does nothing while the first runs.
+  const [once] = useState(createOnce);
+  const [addBusy, setAddBusy] = useState(false);
+  const [editBusy, setEditBusy] = useState<string | null>(null);
   // PROD-7: the row being edited in place (POST of the same key overwrites).
-  const [editing, setEditing] = useState<{ key: string; value: string } | null>(null);
+  const [editing, setEditing] = useState<{ key: string; value: string; stored: string } | null>(null);
+  const latest = useRef({ newKey, newValue, editing });
+  latest.current = { newKey, newValue, editing };
+  const dirty = variablesDirty({ adding, newKey, newValue, editing, raw, rawStart });
+  const reportDirty = useRef(onDirtyChange);
+  reportDirty.current = onDirtyChange;
+  useEffect(() => {
+    reportDirty.current?.(dirty);
+  }, [dirty]);
+  // The tab is gone, and its drafts with it.
+  useEffect(() => () => reportDirty.current?.(false), []);
   // PROD-2: the row whose menu button takes the focus back once its inline
   // form is gone (Save, Cancel, Escape), unless the user moved on meanwhile.
   const refocusKey = useRef<string | null>(null);
@@ -216,7 +236,6 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
   async function loadEnvVars() {
     setLoading(true);
     setRevealed(null);
-    setRevealedAll(false);
     setVisible(new Set());
     try {
       const data = await apiFetch<EnvVar[]>(`/services/${serviceId}/env`);
@@ -231,20 +250,10 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
     }
   }
 
-  // revealAll is for the raw editor only.
-  async function revealAll(): Promise<Record<string, string> | null> {
-    if (revealed && revealedAll) return revealed;
-    try {
-      const data = await apiFetch<EnvVar[]>(`/services/${serviceId}/env?reveal=true`);
-      if (currentService.current !== serviceId) return null;
-      const m = Object.fromEntries(data.map((v) => [v.key, v.value]));
-      setRevealed(m);
-      setRevealedAll(true);
-      return m;
-    } catch (err) {
-      setError(humanizeApiError(err));
-      return null;
-    }
+  // fetchStored reads every plain value, for the raw editor only.
+  async function fetchStored(): Promise<EnvVar[] | null> {
+    const data = await apiFetch<EnvVar[]>(`/services/${serviceId}/env?reveal=true`);
+    return currentService.current === serviceId ? data : null;
   }
 
   // revealKey fetches one plain value (SEC-2) and returns it (undefined on
@@ -271,56 +280,74 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
     setNotice(null);
     const value = v.reference ? v.value : await revealKey(v.key);
     if (value === undefined || currentService.current !== serviceId) return;
-    setEditing({ key: v.key, value });
+    setEditing({ key: v.key, value, stored: value });
   }
 
-  async function saveEdit(e: FormEvent) {
+  function saveEdit(e: FormEvent) {
     e.preventDefault();
-    if (!editing) return;
-    setError(null);
-    setNotice(null);
-    try {
-      await apiFetch(`/services/${serviceId}/env`, { method: "POST", body: JSON.stringify(editing) });
-      const key = editing.key;
-      closeEdit(key);
-      setRevealed((prev) => (prev ? { ...prev, [key]: editing.value } : prev));
-      setNotice(`Saved ${key}. Redeploy to apply it.`);
+    const sent = editing;
+    if (!sent) return;
+    void once(`edit:${sent.key}`, async () => {
+      setError(null);
+      setNotice(null);
+      setEditBusy(sent.key);
+      try {
+        await apiFetch(`/services/${serviceId}/env`, { method: "POST", body: JSON.stringify({ key: sent.key, value: sent.value }) });
+        // Text typed while the request ran stays, as an unsaved edit.
+        if (latest.current.editing === sent) closeEdit(sent.key);
+        else setEditing((cur) => (cur?.key === sent.key ? { ...cur, stored: sent.value } : cur));
+        setNotice(`Saved ${sent.key}. Redeploy to apply it.`);
+      } catch (err) {
+        setError(humanizeApiError(err));
+        return;
+      } finally {
+        setEditBusy(null);
+      }
       await loadEnvVars();
-    } catch (err) {
-      setError(humanizeApiError(err));
-    }
+    });
   }
 
-  async function addEnvVar(e: FormEvent) {
+  function addEnvVar(e: FormEvent) {
     e.preventDefault();
     const key = newKey.trim();
     if (!key) return;
-    setError(null);
-    setNotice(null);
-    try {
-      await apiFetch(`/services/${serviceId}/env`, { method: "POST", body: JSON.stringify({ key, value: newValue }) });
-      setNewKey("");
-      setNewValue("");
-      setAdds((n) => n + 1);
-      setNotice(`Saved ${key}. Redeploy to apply it.`);
+    void once("add", async () => {
+      setError(null);
+      setNotice(null);
+      setAddBusy(true);
+      try {
+        await apiFetch(`/services/${serviceId}/env`, { method: "POST", body: JSON.stringify({ key, value: newValue }) });
+        // Text typed while the request ran is the next draft: it stays.
+        if (latest.current.newKey === newKey && latest.current.newValue === newValue) {
+          setNewKey("");
+          setNewValue("");
+          setAdds((n) => n + 1);
+        }
+        setNotice(`Saved ${key}. Redeploy to apply it.`);
+      } catch (err) {
+        setError(humanizeApiError(err));
+        return;
+      } finally {
+        setAddBusy(false);
+      }
       await loadEnvVars();
-    } catch (err) {
-      setError(humanizeApiError(err));
-    }
+    });
   }
 
-  async function deleteEnvVar(key: string) {
+  function deleteEnvVar(key: string) {
     setPendingDelete(null);
-    setError(null);
-    setNotice(null);
-    try {
-      await apiFetch(`/services/${serviceId}/env/${encodeURIComponent(key)}`, { method: "DELETE" });
-      setNotice(`Deleted ${key}. Redeploy to apply it.`);
-      await loadEnvVars();
-      setGone((n) => n + 1);
-    } catch (err) {
-      setError(humanizeApiError(err));
-    }
+    void once(`delete:${key}`, async () => {
+      setError(null);
+      setNotice(null);
+      try {
+        await apiFetch(`/services/${serviceId}/env/${encodeURIComponent(key)}`, { method: "DELETE" });
+        setNotice(`Deleted ${key}. Redeploy to apply it.`);
+        await loadEnvVars();
+        setGone((n) => n + 1);
+      } catch (err) {
+        setError(humanizeApiError(err));
+      }
+    });
   }
 
   async function toggle(key: string) {
@@ -330,10 +357,8 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
     if (hiding) next.delete(key);
     else next.add(key);
     setVisible(next);
-    // A hidden value leaves memory (unless the raw editor needs it); the
-    // next Show fetches it again.
-    if (hiding && raw === null) {
-      setRevealedAll(false);
+    // A hidden value leaves memory; the next Show fetches it again.
+    if (hiding) {
       setRevealed((prev) => {
         if (!prev) return prev;
         const rest = { ...prev };
@@ -355,28 +380,34 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
   async function openRaw() {
     setError(null);
     setNotice(null);
-    const values = await revealAll();
-    if (!values) return;
+    let stored: EnvVar[] | null;
+    try {
+      stored = await fetchStored();
+    } catch (err) {
+      setError(humanizeApiError(err));
+      return;
+    }
+    if (!stored) return;
     setAdding(false);
     setEditing(null);
     setNewKey("");
     setNewValue("");
-    setRaw(serializeDotenv(envVars.filter((v) => !isGeneratedPassword(serviceType, v.key)).map((v) => ({ key: v.key, value: values[v.key] ?? "" }))));
+    const text = serializeDotenv(stored.filter((v) => !isGeneratedPassword(serviceType, v.key)).map((v) => ({ key: v.key, value: v.value })));
+    setRawBase(envRecord(stored));
+    setRawStart(text);
+    setRaw(text);
   }
 
-  // Closing the raw editor keeps only the values still shown.
+  // Closing the raw editor drops its plain values.
   function closeRaw() {
     setRaw(null);
-    setRevealedAll(false);
-    setRevealed((prev) => {
-      if (!prev || visible.size === 0) return null;
-      return Object.fromEntries(Object.entries(prev).filter(([k]) => visible.has(k)));
-    });
+    setRawBase({});
+    setRawStart(null);
   }
 
+  const generated = (k: string) => isGeneratedPassword(serviceType, k);
   const parsed = raw === null ? null : parseDotenv(raw);
-  const before = revealed ?? {};
-  const diff = parsed ? diffVars(before, parsed.vars, (k) => isGeneratedPassword(serviceType, k)) : null;
+  const diff = parsed ? diffVars(rawBase, parsed.vars, generated) : null;
 
   async function saveRaw(confirmed = false) {
     if (!parsed || !diff || parsed.errors.length > 0) return;
@@ -385,24 +416,46 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
       return;
     }
     setConfirmRemove(false);
-    setSaving(true);
-    setError(null);
-    const summary = diffSummary(diff, before);
-    try {
-      for (const v of diff.set) {
-        await apiFetch(`/services/${serviceId}/env`, { method: "POST", body: JSON.stringify(v) });
+    await once("raw", async () => {
+      setSaving(true);
+      setError(null);
+      setNotice(null);
+      const summary = diffSummary(diff, rawBase);
+      let done = rawBase;
+      let failure: unknown = null;
+      try {
+        for (const v of diff.set) {
+          await apiFetch(`/services/${serviceId}/env`, { method: "POST", body: JSON.stringify(v) });
+          done = { ...done, [v.key]: v.value };
+        }
+        for (const k of diff.remove) {
+          await apiFetch(`/services/${serviceId}/env/${encodeURIComponent(k)}`, { method: "DELETE" });
+          done = withoutKey(done, k);
+        }
+      } catch (err) {
+        failure = err;
+        // The failed request may have been carried out (a lost answer): ask
+        // what is stored. Without an answer, what was confirmed counts.
+        try {
+          const stored = await fetchStored();
+          if (!stored) return;
+          done = rebaseStored(rawBase, envRecord(stored), [...diff.set.map((v) => v.key), ...diff.remove]);
+        } catch {
+          // done holds the confirmed changes.
+        }
       }
-      for (const k of diff.remove) {
-        await apiFetch(`/services/${serviceId}/env/${encodeURIComponent(k)}`, { method: "DELETE" });
+      const left = diffVars(done, parsed.vars, generated);
+      if (left.set.length + left.remove.length === 0) {
+        closeRaw();
+        setNotice(`${summary}. Redeploy to apply the changes.`);
+      } else {
+        setRawBase(done);
+        setRawStart(null);
+        setError(`${humanizeApiError(failure)} ${notSavedText(left)}`);
       }
-      setRaw(null);
-      setNotice(`${summary}. Redeploy to apply the changes.`);
-    } catch (err) {
-      setError(`${humanizeApiError(err)} Some changes may already be saved; the list shows what is stored.`);
-    } finally {
       setSaving(false);
       await loadEnvVars();
-    }
+    });
   }
 
   const keyIssue = newKey.trim() ? keyProblem(newKey.trim()) : null;
@@ -460,6 +513,7 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
             id={`raw-${serviceId}`}
             data-autofocus
             value={raw}
+            readOnly={saving}
             onChange={(e) => setRaw(e.target.value)}
             {...SECRET_INPUT_PROPS}
             className="cp-input"
@@ -478,7 +532,7 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
           <div style={{ display: "flex", alignItems: "center", gap: space.sm, marginTop: space.md }}>
             <Button variant="primary" onClick={() => void saveRaw()} disabled={rawBlocked} loading={saving}>{saving ? "Saving…" : "Save changes"}</Button>
             <Button variant="ghost" onClick={closeRaw} disabled={saving}>Cancel</Button>
-            <span style={{ fontSize: fontSize.sm, color: color.textMuted }}>{diffSummary(diff, before)}</span>
+            <span style={{ fontSize: fontSize.sm, color: color.textMuted }}>{diffSummary(diff, rawBase)}</span>
           </div>
         </section>
       ) : (
@@ -522,7 +576,7 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
                   style={{ flex: "1.6 1 220px" }}
                 />
                 <div style={{ display: "flex", gap: space.sm, paddingTop: 2 }}>
-                  <Button type="submit" variant="primary" disabled={!newKey.trim() || !!keyIssue}>Add</Button>
+                  <Button type="submit" variant="primary" disabled={!newKey.trim() || !!keyIssue} loading={addBusy}>Add</Button>
                   <Button variant="ghost" onClick={closeAdd}>Cancel</Button>
                 </div>
               </div>
@@ -580,11 +634,11 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
                             {...SECRET_INPUT_PROPS}
                             aria-label={`New value for ${v.key}`}
                             value={editing.value}
-                            onChange={(e) => setEditing({ key: v.key, value: e.target.value })}
+                            onChange={(e) => setEditing({ ...editing, value: e.target.value })}
                             className="cp-input"
                             style={{ ...inputStyle, ...mono, flex: 1, minWidth: 0, minHeight: 32, padding: "4px 10px" }}
                           />
-                          <Button type="submit" size="sm" variant="primary">Save</Button>
+                          <Button type="submit" size="sm" variant="primary" loading={editBusy === v.key}>Save</Button>
                           <Button size="sm" variant="ghost" onClick={() => closeEdit(v.key)}>Cancel</Button>
                         </form>
                       ) : (
@@ -623,7 +677,7 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
         title="Delete variable?"
         message={`Delete ${pendingDelete ?? ""}? The running deployment keeps it until you redeploy.`}
         confirmLabel="Delete"
-        onConfirm={() => pendingDelete !== null && void deleteEnvVar(pendingDelete)}
+        onConfirm={() => pendingDelete !== null && deleteEnvVar(pendingDelete)}
         onCancel={() => setPendingDelete(null)}
       />
       <ConfirmDialog

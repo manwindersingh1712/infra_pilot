@@ -1,8 +1,12 @@
-import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useEffect, useState, type ReactNode } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { Logo } from "../components/brand/Logo";
+import { RunwayScene } from "../components/brand/RunwayScene";
+import { Button } from "../components/ui/Button";
+import { Field } from "../components/ui/Field";
+import { Input, type InputProps } from "../components/ui/Input";
 import { ApiError, apiFetch, clearSessionNotice, humanizeApiError, readSessionNotice, setSession, setUserEmail } from "../lib/api";
-import { buttonStyle, color, font, fontSize, inputStyle, labelStyle, noticeStyle, radius, space } from "../lib/theme";
+import { color, font, fontSize, noticeStyle, radius, shadow, weight } from "../lib/theme";
 
 // useAuth signs in or registers and stores the session.
 function useAuth() {
@@ -29,34 +33,16 @@ function useAuth() {
   return { login, register };
 }
 
-// AuthLayout is the shared frame of the sign-in and sign-up pages: logo
-// (a link home), a card with a heading, and a form that submits on Enter.
-function AuthLayout({ title, subtitle, onSubmit, children }: { title: string; subtitle: string; onSubmit: () => void; children: React.ReactNode }) {
-  const navigate = useNavigate();
-  return (
-    <main
-      style={{
-        minHeight: "100vh",
-        display: "flex",
-        flexDirection: "column",
-        alignItems: "center",
-        justifyContent: "center",
-        background: color.bg,
-        fontFamily: font.sans,
-        padding: space.xl,
-      }}
-    >
-      <a
-        href="/"
-        onClick={(e) => {
-          e.preventDefault();
-          navigate("/");
-        }}
-        style={{ display: "flex", marginBottom: 32, textDecoration: "none", borderRadius: radius.md }}
-      >
-        <Logo variant="lockup" size={34} />
-      </a>
+// The card is 96 % opaque: a hint of the runway shows through.
+const CARD_FILL = `color-mix(in srgb, ${color.surface} 96%, transparent)`;
 
+// AuthLayout is the shared frame of the sign-in and sign-up pages: a card over
+// the runway with the logo (a link home), a heading, and a form that submits
+// on Enter. In a low window the page scrolls; the card is never cut off.
+function AuthLayout({ title, subtitle, onSubmit, children }: { title: string; subtitle: string; onSubmit: () => void; children: ReactNode }) {
+  return (
+    <main style={{ position: "relative", minHeight: "100vh", display: "flex", padding: 24, background: color.bg, color: color.text, fontFamily: font.sans }}>
+      <RunwayScene />
       <form
         noValidate
         onSubmit={(e) => {
@@ -64,36 +50,34 @@ function AuthLayout({ title, subtitle, onSubmit, children }: { title: string; su
           onSubmit();
         }}
         style={{
-          background: color.surface,
-          border: `1px solid ${color.border}`,
-          borderRadius: radius.xl,
-          padding: 32,
-          width: "100%",
-          maxWidth: 400,
+          position: "relative", width: "100%", maxWidth: 392, margin: "auto", padding: 30,
+          background: CARD_FILL, border: `1px solid ${color.borderStrong}`, borderRadius: 14, boxShadow: shadow.dialog,
         }}
       >
-        <h1 style={{ margin: "0 0 6px 0", fontSize: fontSize.xl, fontWeight: 600, color: color.text }}>{title}</h1>
-        <p style={{ margin: "0 0 28px 0", color: color.textMuted, fontSize: fontSize.base }}>{subtitle}</p>
+        <Link to="/" style={{ display: "inline-flex", marginBottom: 28, borderRadius: radius.md }}>
+          <Logo variant="lockup" size={31} />
+        </Link>
+        <h1 style={{ margin: 0, fontSize: fontSize.xl, fontWeight: weight.semibold, lineHeight: 1.35 }}>{title}</h1>
+        <p style={{ margin: "4px 0 20px", fontSize: fontSize.base, color: color.textMuted }}>{subtitle}</p>
         {children}
       </form>
     </main>
   );
 }
 
-function AuthField({ id, label, ...input }: { id: string; label: string } & React.InputHTMLAttributes<HTMLInputElement>) {
+function AuthField({ id, label, ...input }: { id: string; label: string } & InputProps) {
   return (
-    <div style={{ marginBottom: 18 }}>
-      <label htmlFor={id} style={labelStyle}>
-        {label}
-      </label>
-      <input id={id} name={id} {...input} style={inputStyle} />
+    <div style={{ marginBottom: 16 }}>
+      <Field id={id} label={label}>
+        <Input name={id} height={40} {...input} />
+      </Field>
     </div>
   );
 }
 
-function AuthNotice({ tone, children }: { tone: "error" | "warning" | "info"; children: React.ReactNode }) {
+function AuthNotice({ tone, children }: { tone: "error" | "info"; children: ReactNode }) {
   return (
-    <div role={tone === "error" ? "alert" : "status"} style={{ ...noticeStyle(tone), marginBottom: space.xl }}>
+    <div role={tone === "error" ? "alert" : "status"} style={{ ...noticeStyle(tone), marginBottom: 18, overflowWrap: "anywhere" }}>
       {children}
     </div>
   );
@@ -101,32 +85,19 @@ function AuthNotice({ tone, children }: { tone: "error" | "warning" | "info"; ch
 
 function AuthSubmit({ loading, label, busyLabel }: { loading: boolean; label: string; busyLabel: string }) {
   return (
-    <button
-      type="submit"
-      disabled={loading}
-      aria-busy={loading}
-      style={{ ...buttonStyle("primary", loading), width: "100%", padding: 11, margin: "6px 0 24px" }}
-    >
+    <Button type="submit" variant="primary" size="lg" loading={loading} style={{ width: "100%", marginTop: 6 }}>
       {loading ? busyLabel : label}
-    </button>
+    </Button>
   );
 }
 
 function AuthSwitch({ text, linkLabel, to }: { text: string; linkLabel: string; to: string }) {
-  const navigate = useNavigate();
   return (
-    <p style={{ margin: 0, fontSize: fontSize.md, color: color.textMuted, textAlign: "center" }}>
+    <p style={{ margin: "18px 0 0", fontSize: fontSize.md, color: color.textMuted, textAlign: "center" }}>
       {text}{" "}
-      <a
-        href={to}
-        onClick={(e) => {
-          e.preventDefault();
-          navigate(to);
-        }}
-        style={{ color: color.accentText, textDecoration: "none", fontWeight: 500 }}
-      >
+      <Link to={to} style={{ color: color.accentText, fontWeight: weight.medium, textUnderlineOffset: 3, borderRadius: radius.sm }}>
         {linkLabel}
-      </a>
+      </Link>
     </p>
   );
 }
@@ -165,13 +136,13 @@ export function LoginPage() {
   };
 
   return (
-    <AuthLayout title="Sign in" subtitle="Enter your email and password to access your account" onSubmit={handleLogin}>
+    <AuthLayout title="Sign in" subtitle="Use your email and password." onSubmit={handleLogin}>
       {notice && !error && <AuthNotice tone="info">{notice}</AuthNotice>}
       {error && <AuthNotice tone="error">{error}</AuthNotice>}
       <AuthField id="email" label="Email" type="email" autoComplete="email" placeholder="john@doe.com" value={email} onChange={(e) => setEmail(e.target.value)} />
       <AuthField id="password" label="Password" type="password" autoComplete="current-password" placeholder="Enter your password" value={password} onChange={(e) => setPassword(e.target.value)} />
-      <AuthSubmit loading={loading} label="Sign in" busyLabel="Signing in..." />
-      <AuthSwitch text="Don't have an account?" linkLabel="Sign up" to="/signup" />
+      <AuthSubmit loading={loading} label="Sign in" busyLabel="Signing in…" />
+      <AuthSwitch text="No account yet?" linkLabel="Sign up" to="/signup" />
     </AuthLayout>
   );
 }
@@ -218,13 +189,13 @@ export function SignupPage() {
   };
 
   return (
-    <AuthLayout title="Create account" subtitle="Enter your details to get started" onSubmit={handleSignup}>
+    <AuthLayout title="Create account" subtitle="Enter your details to get started." onSubmit={handleSignup}>
       {error && <AuthNotice tone="error">{error}</AuthNotice>}
       <AuthField id="name" label="Name (optional)" type="text" autoComplete="name" placeholder="John Doe" maxLength={100} value={name} onChange={(e) => setName(e.target.value)} />
       <AuthField id="email" label="Email" type="email" autoComplete="email" maxLength={254} placeholder="john@doe.com" value={email} onChange={(e) => setEmail(e.target.value)} />
       <AuthField id="password" label="Password" type="password" autoComplete="new-password" placeholder="At least 8 characters" value={password} onChange={(e) => setPassword(e.target.value)} />
       <AuthField id="confirm-password" label="Confirm password" type="password" autoComplete="new-password" placeholder="Confirm your password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} />
-      <AuthSubmit loading={loading} label="Create account" busyLabel="Creating account..." />
+      <AuthSubmit loading={loading} label="Create account" busyLabel="Creating account…" />
       <AuthSwitch text="Already have an account?" linkLabel="Sign in" to="/login" />
     </AuthLayout>
   );

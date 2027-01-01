@@ -9,12 +9,21 @@ import { TypeIcon } from "./TypeIcon";
 import { apiFetch, getService, humanizeApiError, updateSettings } from "../lib/api";
 import { codeMessage } from "../lib/errors";
 import {
-  canDeploy, deployRequestBody, deploymentBadge, deploymentsOf, deploymentTitle, hasTypeIcon, isManagedDb,
+  canDeploy, deployRequestBody, deploymentBadge, deploymentsOf, hasTypeIcon, isManagedDb,
   isLegacyBuildType, isRemovedBuilderType, needsRepo, pickConnectionDeployment, shouldClosePanel, EMPTY_SERVICE_DEPLOY_HINT,
 } from "../lib/serviceActions";
 import { ConnectTab } from "./ConnectTab";
 import { VariablesTab } from "./VariablesTab";
 import { settingsError } from "../lib/settings";
+import { deploymentHeading } from "../lib/deploymentLabel";
+import { canvasNodeIdAt } from "../lib/canvasLayout";
+
+// nodeUnderBackdrop looks through the backdrop for a canvas node at the
+// click point (the backdrop covers the canvas, so the node never gets it).
+function nodeUnderBackdrop(backdrop: HTMLElement, x: number, y: number): string | null {
+  if (typeof document.elementsFromPoint !== "function") return null;
+  return canvasNodeIdAt(document.elementsFromPoint(x, y).filter((el) => el !== backdrop));
+}
 import { color, escapeClosesPanel, fontSize, space, tabKeyTarget } from "../lib/theme";
 import { useDialogFocus } from "../hooks/useDialogFocus";
 
@@ -48,6 +57,9 @@ interface ServiceDetailsPanelProps {
   service: Service | null;
   isOpen: boolean;
   onClose: () => void;
+  // A click on the backdrop over another canvas node opens that node's
+  // panel instead of only closing this one (Part 2 gate PROD-6).
+  onSwitchService?: (serviceId: string) => void;
   // Called after the API accepted the delete of service `id`; the page refreshes the canvas.
   onDeleted?: (id: string) => void;
   // A delete failed after its dialog was gone; the page shows the message.
@@ -69,7 +81,7 @@ interface ServiceDetailsPanelProps {
   onRenamed?: (id: string, name: string) => void;
 }
 
-export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDeleteFailed, connectedNames = [], projectId, initialTab, presetDetect, onDeploymentsChanged, onConverted, onRenamed }: ServiceDetailsPanelProps) {
+export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService, onDeleted, onDeleteFailed, connectedNames = [], projectId, initialTab, presetDetect, onDeploymentsChanged, onConverted, onRenamed }: ServiceDetailsPanelProps) {
   // The service converted in this panel: its banner stays to offer Deploy.
   const [convertedId, setConvertedId] = useState<string | null>(null);
   // PROD-G3: no Deploy for a nodejs/nextjs/react service until it is
@@ -96,7 +108,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
   // PROD-4 (P2-7 fix round): whether a repo-built service has a repository,
   // read with GET /services/:id when the Deployments tab shows (Settings may
   // have added one since). Unknown (no entry) counts as deployable.
-  const [repoState, setRepoState] = useState<{ id: string; hasRepo: boolean } | null>(null);
+  const [repoState, setRepoState] = useState<{ id: string; hasRepo: boolean; branch?: string } | null>(null);
   // Responses for a service the panel no longer shows are dropped.
   const shownServiceId = useRef<string | undefined>(undefined);
   shownServiceId.current = isOpen ? service?.id : undefined;
@@ -127,7 +139,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
     let live = true;
     getService(id)
       .then((svc) => {
-        if (live && svc) setRepoState({ id, hasRepo: canDeploy(svc.serviceType, svc.repoUrl) });
+        if (live && svc) setRepoState({ id, hasRepo: canDeploy(svc.serviceType, svc.repoUrl), branch: svc.branch || undefined });
       })
       .catch(() => {
         // Unknown: Deploy stays offered and the API answers repo_url_required.
@@ -136,6 +148,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
       live = false;
     };
   }, [shownId, shownType, isOpen, activeTab]);
+  const repoBranch = service !== null && repoState?.id === service.id ? repoState.branch : undefined;
   const noRepo = service !== null && needsRepo(service.serviceType) && repoState?.id === service.id && !repoState.hasRepo;
 
   // Load deployments whenever service changes or panel opens
@@ -303,7 +316,11 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
           pointerEvents: isOpen ? "auto" : "none",
           transition: "opacity 0.3s"
         }}
-        onClick={onClose}
+        onClick={(e) => {
+          const id = onSwitchService ? nodeUnderBackdrop(e.currentTarget, e.clientX, e.clientY) : null;
+          if (id && onSwitchService && id !== service?.id) onSwitchService(id);
+          else onClose();
+        }}
       />
 
       {/* Panel */}
@@ -520,7 +537,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
                       marginBottom: "8px",
                     }}
                   >
-                    🚀 Deploy Latest
+                    Deploy Latest
                   </button>
                   <div id="deploy-no-repo" data-testid="deploy-no-repo" style={{ fontSize: "13px", color: "#9ca3af" }}>
                     {EMPTY_SERVICE_DEPLOY_HINT}{" "}
@@ -556,7 +573,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
                   e.currentTarget.style.boxShadow = "none";
                 }}
               >
-                🚀 Deploy Latest
+                Deploy Latest
               </button>
               )}
 
@@ -588,6 +605,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
                   <DeploymentStageTracker
                     key={deployments[0].id}
                     deployment={deployments[0]}
+                    branch={repoBranch}
                     isExpanded={expandedDeploymentIds.has(deployments[0].id)}
                     onToggle={() => {
                       setExpandedDeploymentIds(prev => {
@@ -705,7 +723,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
                                   </span>
                                   <div>
                                     <div style={{ fontSize: "14px", color: "#e5e7eb", fontWeight: 500 }}>
-                                      {deploymentTitle(deployment, service?.serviceType)}
+                                      {deploymentHeading(deployment, service?.serviceType, repoBranch)}
                                     </div>
                                     <div style={{ fontSize: "12px", color: "#8b8b94" }}>
                                       {new Date(deployment.createdAt).toLocaleString()}

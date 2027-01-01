@@ -5,7 +5,8 @@ import { isValidProjectName, projectInitial, projectNameTooLong } from "../src/l
 import { NAME_RESERVED, NAME_TOO_LONG, NAME_TOO_SHORT, nameProblem, nameTakenMessage, nextSlug, privateDomain, renamedMessage, renameNote, reservedProblem, slugCandidate, slugify, svcFallbackNote } from "../src/lib/serviceName.ts";
 import { defaultImageName, imageProblem, parseImage, IMAGE_HOST_MESSAGE, IMAGE_SHAPE_MESSAGE, IMAGE_URL_MESSAGE } from "../src/lib/imageRef.ts";
 import { repoUrlProblem, REPO_URL_SSH_MESSAGE, REPO_URL_FILE_MESSAGE, REPO_URL_HINT, REPO_URL_HTTP_MESSAGE } from "../src/lib/repoUrl.ts";
-import { newServiceOverlaps } from "../src/lib/canvasLayout.ts";
+import { canvasNodeIdAt, freeSlotNear, newServiceOverlaps, NODE_HEIGHT, NODE_WIDTH } from "../src/lib/canvasLayout.ts";
+import { deploymentHeading } from "../src/lib/deploymentLabel.ts";
 import { buttonStyle, escapeClosesPanel, noticeStyle, tabKeyTarget } from "../src/lib/theme.ts";
 import { ApiError, codeOf, humanizeApiError, rateLimitMessage, parseErrorBody, parseErrorCode, parseRetryAfter, SESSION_EXPIRED_MESSAGE } from "../src/lib/errors.ts";
 import {
@@ -676,6 +677,50 @@ await check("newServiceOverlaps: only a new service on top of another", () => {
   assert.equal(newServiceOverlaps([s("a", 0, 0)], "a"), false, "alone");
   assert.equal(newServiceOverlaps([s("a", 0, 0), s("b", 0, 0), s("c", 5, 5)], "c"), false, "stacked pair does not involve c");
   assert.equal(newServiceOverlaps([s("a", 0, 0)], "missing"), false);
+});
+
+await check("freeSlotNear: free slot near the centre, never on a node (UI-3)", () => {
+  const s = (id: string, x: number, y: number) => ({ id, positionX: x, positionY: y });
+  const clear = (p: { x: number; y: number }, nodes: Array<{ id: string; positionX: number; positionY: number }>, newId: string) =>
+    nodes.filter((n) => n.id !== newId).every((n) => Math.abs(n.positionX - p.x) >= NODE_WIDTH + 60 || Math.abs(n.positionY - p.y) >= NODE_HEIGHT + 50);
+  // Empty canvas: the slot holding the centre.
+  const alone = freeSlotNear([s("new", 0, 0)], "new", { x: 100, y: 45 });
+  assert.deepEqual(alone, { x: 0, y: 0 });
+  // The centre is taken: a neighbouring slot, not on top.
+  const busy = [s("a", 0, 0), s("new", 0, 0)];
+  const p = freeSlotNear(busy, "new", { x: 100, y: 45 });
+  assert.ok(clear(p, busy, "new"), `slot ${JSON.stringify(p)} overlaps`);
+  assert.ok(Math.abs(p.x) <= 260 && Math.abs(p.y) <= 140, "adjacent slot");
+  // A crowded 3x3 block around the centre: still clear, still nearby.
+  const crowd = [s("new", 0, 0)];
+  for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) crowd.push(s(`n${i}${j}`, i * 260, j * 140));
+  const q = freeSlotNear(crowd, "new", { x: 100, y: 45 });
+  assert.ok(clear(q, crowd, "new"), `slot ${JSON.stringify(q)} overlaps`);
+  assert.ok(Math.abs(q.x) <= 520 && Math.abs(q.y) <= 280, "second ring");
+  // Off-grid nodes (dragged) are respected too.
+  const dragged = [s("a", 30, 20), s("new", 0, 0)];
+  assert.ok(clear(freeSlotNear(dragged, "new", { x: 100, y: 45 }), dragged, "new"));
+  // Near a far-away viewport centre.
+  const far = freeSlotNear([s("a", 0, 0), s("new", 0, 0)], "new", { x: 5000, y: 3000 });
+  assert.ok(Math.abs(far.x + NODE_WIDTH / 2 - 5000) < 260 && Math.abs(far.y + NODE_HEIGHT / 2 - 3000) < 140);
+});
+
+await check("canvasNodeIdAt: the node under a backdrop click (PROD-6)", () => {
+  const el = (id: string | null) => ({ closest: (sel: string) => (sel === ".react-flow__node" && id ? { getAttribute: (n: string) => (n === "data-id" ? id : null) } : null) });
+  assert.equal(canvasNodeIdAt([el(null), el("svc-2"), el("svc-3")]), "svc-2");
+  assert.equal(canvasNodeIdAt([el(null)]), null);
+  assert.equal(canvasNodeIdAt([]), null);
+});
+
+await check("deploymentHeading: branch and short commit, not HEAD (PROD-3)", () => {
+  assert.equal(deploymentHeading({ commitSha: "HEAD" }, "app", "main"), "main");
+  assert.equal(deploymentHeading({ commitSha: "main" }, "app", "main"), "main");
+  assert.equal(deploymentHeading({ commitSha: "1A2B3C4D5E6F" }, "app", "dev"), "dev · 1a2b3c4");
+  assert.equal(deploymentHeading({ commitSha: "1a2b3c4d5e6f" }, "app"), "1a2b3c4");
+  assert.equal(deploymentHeading({ commitSha: "HEAD" }, "app"), "HEAD", "branch unknown yet: old title");
+  assert.equal(deploymentHeading({ commitSha: "HEAD" }, "docker", "main"), "main", "legacy repo type");
+  assert.equal(deploymentHeading({ commitSha: "latest" }, "postgres", "main"), "postgres:16");
+  assert.equal(deploymentHeading({ commitSha: "latest", image: "nginx:1.27" }, "image", "main"), deploymentHeading({ commitSha: "latest", image: "nginx:1.27" }, "image"));
 });
 
 // ---- serviceActions.ts

@@ -29,6 +29,9 @@ interface NewServiceMenuProps {
   onCreated: (serviceId: string) => void;
   // result: the detect card's result, handed to the Settings tab (VER-OBS-2).
   onOpenSettings: (serviceId: string, result?: DetectResult) => void;
+  // UI-2: viewport position under "+ Add" (top, distance from the right
+  // edge); without it the menu is centred near the top.
+  anchor?: { top: number; right: number };
 }
 
 const DATABASES: { id: Database; label: string }[] = [
@@ -112,7 +115,7 @@ function MenuItem({ icon, label, hint, onClick, testId }: { icon: ReactNode; lab
   );
 }
 
-export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSettings }: NewServiceMenuProps) {
+export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSettings, anchor }: NewServiceMenuProps) {
   const [step, setStep] = useState<Step>("menu");
   const [repoUrl, setRepoUrl] = useState("");
   const [branch, setBranch] = useState("main");
@@ -313,7 +316,7 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
 
   return (
     <div
-      style={{ position: "fixed", inset: 0, display: "flex", alignItems: "flex-start", justifyContent: "center", paddingTop: 100, zIndex: 1000, fontFamily: font.sans, background: "rgba(0,0,0,0.45)" }}
+      style={{ position: "fixed", inset: 0, display: "flex", alignItems: "flex-start", justifyContent: anchor ? "flex-end" : "center", paddingTop: anchor ? anchor.top : 100, paddingRight: anchor ? anchor.right : 0, zIndex: 1000, fontFamily: font.sans, background: anchor ? "rgba(0,0,0,0.25)" : "rgba(0,0,0,0.45)" }}
       onClick={close}
     >
       <div
@@ -323,7 +326,7 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
         aria-labelledby="new-service-title"
         data-testid="new-service-menu"
         onKeyDown={onKeyDown}
-        style={{ background: color.surface, borderRadius: radius.xl, width: "100%", maxWidth: step === "detect" ? 520 : 440, maxHeight: "78vh", overflow: "auto", border: `1px solid ${color.border}`, boxShadow: "0 24px 48px rgba(0,0,0,0.5)" }}
+        style={{ background: color.surface, borderRadius: radius.xl, width: "100%", maxWidth: step === "detect" ? 520 : 440, maxHeight: anchor ? `calc(100vh - ${anchor.top + 16}px)` : "78vh", overflow: "auto", border: `1px solid ${color.border}`, boxShadow: "0 24px 48px rgba(0,0,0,0.5)" }}
         onClick={(e) => e.stopPropagation()}
       >
         <div style={{ padding: `${space.md}px ${space.lg}px`, borderBottom: `1px solid ${color.border}`, display: "flex", alignItems: "center", gap: space.sm }}>

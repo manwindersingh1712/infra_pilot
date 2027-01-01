@@ -9,11 +9,12 @@ import {
   type Edge,
   type Node,
   Panel,
-  type Connection
+  type Connection,
+  type ReactFlowInstance
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { ServiceNode } from "../components/ServiceNode";
-import { newServiceOverlaps } from "../lib/canvasLayout";
+import { freeSlotNear, newServiceOverlaps, NODE_HEIGHT, NODE_WIDTH } from "../lib/canvasLayout";
 import { NewServiceMenu } from "../components/NewServiceMenu";
 import { ServiceDetailsPanel, type PanelTab } from "../components/ServiceDetailsPanel";
 import { ApiError, apiFetch, humanizeApiError, logout } from "../lib/api";
@@ -66,6 +67,9 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   const [error, setError] = useState<string | null>(null);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [selectedService, setSelectedService] = useState<Service | null>(null);
+  const flowRef = useRef<ReactFlowInstance | null>(null);
+  const [addAnchor, setAddAnchor] = useState<{ top: number; right: number } | undefined>(undefined);
+  const canvasBoxRef = useRef<HTMLDivElement | null>(null);
   const [isPanelOpen, setIsPanelOpen] = useState(false);
   // The tab the panel opens on (the New flow's "Open Settings").
   const [panelTab, setPanelTab] = useState<PanelTab | undefined>(undefined);
@@ -180,12 +184,33 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
     return loaded;
   }
 
-  // New services start at (0, 0). Only when the new one would sit on top of
-  // another is the project laid out by the API; positions are otherwise kept.
-  // Everything here is a background refresh: the page never unmounts.
+  // New services start at (0, 0). The canvas moves a new node to the free
+  // grid slot closest to the centre of what the user is looking at (never on
+  // top of another node) and scrolls it into view (Part 2 gate PROD-2/UI-3).
+  // Without a canvas instance it falls back to the API auto-layout when the
+  // new node overlaps another. Everything here is a background refresh.
   async function handleServiceCreated(serviceId: string) {
     const loaded = await loadCanvasData(true);
-    if (!loaded || !projectId || !newServiceOverlaps(loaded, serviceId)) return;
+    if (!loaded || !projectId) return;
+    const flow = flowRef.current;
+    const box = canvasBoxRef.current?.getBoundingClientRect();
+    if (flow && box && box.width > 0) {
+      const center = flow.screenToFlowPosition({ x: box.left + box.width / 2, y: box.top + box.height / 2 });
+      const slot = freeSlotNear(loaded, serviceId, center);
+      try {
+        await apiFetch(`/services/${serviceId}/position`, {
+          method: "POST",
+          body: JSON.stringify({ positionX: slot.x, positionY: slot.y })
+        });
+      } catch (err) {
+        setToast(`Could not place the new service. ${sentence(humanizeApiError(err))} Drag it to where you want it.`);
+        return;
+      }
+      await loadCanvasData(true);
+      void flow.setCenter(slot.x + NODE_WIDTH / 2, slot.y + NODE_HEIGHT / 2, { zoom: flow.getZoom(), duration: 300 });
+      return;
+    }
+    if (!newServiceOverlaps(loaded, serviceId)) return;
     try {
       await apiFetch(`/projects/${projectId}/canvas/auto-layout`, { method: "POST" });
     } catch (err) {
@@ -655,8 +680,11 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
       </header>
 
       {/* Canvas */}
-      <div style={{ flex: 1, position: "relative", zIndex: 1, borderRadius: "16px", overflow: "hidden", margin: "16px" }}>
+      <div ref={canvasBoxRef} style={{ flex: 1, position: "relative", zIndex: 1, borderRadius: "16px", overflow: "hidden", margin: "16px" }}>
         <ReactFlow
+          onInit={(instance) => {
+            flowRef.current = instance;
+          }}
           nodes={nodes}
           edges={edges}
           onNodesChange={onNodesChange}
@@ -744,7 +772,15 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
               Shared variables
             </button>
             <button
-              onClick={() => setIsCreateModalOpen(true)}
+              type="button"
+              aria-haspopup="dialog"
+              aria-expanded={isCreateModalOpen}
+              onClick={(e) => {
+                // UI-2: the menu opens right under "+ Add", right-aligned to it.
+                const r = e.currentTarget.getBoundingClientRect();
+                setAddAnchor({ top: r.bottom + 8, right: Math.max(8, window.innerWidth - r.right) });
+                setIsCreateModalOpen(true);
+              }}
               style={{
                 padding: "8px 16px",
                 borderRadius: "10px",
@@ -824,6 +860,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
       <NewServiceMenu
         projectId={projectId}
         isOpen={isCreateModalOpen}
+        anchor={addAnchor}
         onClose={() => setIsCreateModalOpen(false)}
         onCreated={(id) => void handleServiceCreated(id)}
         onOpenSettings={(id, result) => void openServiceSettings(id, result)}
@@ -833,6 +870,12 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
       <ServiceDetailsPanel
         service={selectedService}
         isOpen={isPanelOpen}
+        onSwitchService={(id) => {
+          const next = services.find((s) => s.id === id);
+          if (!next) return;
+          setPanelTab(undefined);
+          setSelectedService(next);
+        }}
         projectId={projectId}
         initialTab={panelTab}
         presetDetect={presetDetect && presetDetect.serviceId === selectedService?.id ? presetDetect.result : null}

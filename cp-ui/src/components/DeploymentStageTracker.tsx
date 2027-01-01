@@ -1,4 +1,5 @@
-import { deploymentBadge, deploymentTitle, isLegacyBuildType, isManagedDb } from "../lib/serviceActions";
+import { deploymentBadge, isLegacyBuildType, isManagedDb } from "../lib/serviceActions";
+import { deploymentHeading } from "../lib/deploymentLabel";
 import { builderBadge, parseDetectResult } from "../lib/detect";
 import { targetPortFromWarning } from "../lib/settings";
 
@@ -27,6 +28,8 @@ interface DeploymentStageTrackerProps {
   onToggle: () => void;
   onViewLogs: (deploymentId: string) => void;
   serviceType?: string;
+  // The service's configured branch, for the card title (PROD-3).
+  branch?: string;
   onSetTargetPort?: (port: number) => void;
   portAction?: PortAction | null;
 }
@@ -113,7 +116,7 @@ function EmptyCircle() {
   );
 }
 
-export function DeploymentStageTracker({ deployment, isExpanded, onToggle, onViewLogs, serviceType, onSetTargetPort, portAction }: DeploymentStageTrackerProps) {
+export function DeploymentStageTracker({ deployment, isExpanded, onToggle, onViewLogs, serviceType, branch, onSetTargetPort, portAction }: DeploymentStageTrackerProps) {
   const isDbService = serviceType ? isManagedDb(serviceType) : false;
   const info = parseDetectResult(deployment.buildInfo);
   // builder is null for a legacy build (and until an app's build ran); a
@@ -183,7 +186,7 @@ export function DeploymentStageTracker({ deployment, isExpanded, onToggle, onVie
           {/* Commit Info */}
           <div>
             <div style={{ fontSize: "14px", color: "#e5e7eb", fontWeight: 500 }}>
-              {deploymentTitle(deployment, serviceType)}
+              {deploymentHeading(deployment, serviceType, branch)}
             </div>
             <div style={{ fontSize: "12px", color: "#8b8b94" }}>
               {new Date(deployment.createdAt).toLocaleString()}

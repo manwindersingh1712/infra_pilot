@@ -71,6 +71,10 @@ type Config struct {
 	// reports only whether it is set.
 	RailpackGitHubToken string
 
+	// GitHub is the GitHub App (GITHUB_*, Plan 5); nil when GITHUB_APP_ID is
+	// unset, which turns the integration off.
+	GitHub *GitHubConfig
+
 	ContainerMemory      string
 	ContainerCPUs        string
 	ContainerPids        int
@@ -355,6 +359,9 @@ func Load(getenv func(string) string) (Config, error) {
 			invalid = append(invalid, err.Error())
 		}
 	}
+	gh, ghInvalid := loadGitHub(getenv, c.IsDevelopment())
+	c.GitHub = gh
+	invalid = append(invalid, ghInvalid...)
 	if c.DatabaseURL == "" {
 		invalid = append(invalid, "missing required env: DATABASE_URL")
 	}
@@ -373,8 +380,15 @@ func (c Config) RailpackFrontend() string {
 	return railpackFrontendImage + ":v" + c.RailpackVersion + "@" + railpackFrontendDigest
 }
 
-// RequireWorker checks the settings only the worker needs.
+// RequireWorker checks the settings the worker needs.
 func (c Config) RequireWorker() error {
+	if err := c.requireEncryptionKey(); err != nil {
+		return err
+	}
+	return c.requireGitHub(false)
+}
+
+func (c Config) requireEncryptionKey() error {
 	if len(c.EnvEncryptionKey) != 32 {
 		return fmt.Errorf("config: ENV_ENCRYPTION_KEY is required (generate with: openssl rand -base64 32)")
 	}
@@ -420,7 +434,7 @@ func registryCredentialsRule(user, password string) error {
 
 // RequireAPI checks the settings the API needs.
 func (c Config) RequireAPI() error {
-	if err := c.RequireWorker(); err != nil {
+	if err := c.requireEncryptionKey(); err != nil {
 		return err
 	}
 	if c.JWTSecret == "" {
@@ -439,12 +453,16 @@ func (c Config) RequireAPI() error {
 			return fmt.Errorf("config: CORS_ORIGINS is required when APP_ENV=production: set it to the exact origin(s) of the UI, e.g. https://app.example.com")
 		}
 	}
-	return nil
+	return c.requireGitHub(true)
 }
 
 // LogValue keeps secrets out of logs: it reports whether each secret is set,
 // and URLs with any password replaced.
 func (c Config) LogValue() slog.Value {
+	githubApp := slog.String("githubApp", "off")
+	if c.GitHub != nil {
+		githubApp = slog.Any("githubApp", c.GitHub.LogValue())
+	}
 	return slog.GroupValue(
 		slog.String("appEnv", c.AppEnv),
 		slog.String("appEnvSource", c.AppEnvSource),
@@ -471,6 +489,7 @@ func (c Config) LogValue() slog.Value {
 		slog.Duration("railpackPrepareTimeout", c.RailpackPrepareTimeout),
 		slog.String("railpackMiseBin", c.RailpackMiseBin),
 		slog.Bool("railpackGitHubTokenSet", c.RailpackGitHubToken != ""),
+		githubApp,
 		slog.String("nginxRoutesDir", c.NginxRoutesDir),
 		slog.String("serviceBaseDomain", c.ServiceBaseDomain),
 	)

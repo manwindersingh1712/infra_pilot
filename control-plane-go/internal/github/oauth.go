@@ -1,0 +1,145 @@
+package github
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// OAuthError: GitHub refused the code exchange. Code is one of GitHub's
+// documented error codes, "http_<status>", or "unknown".
+type OAuthError struct{ Code string }
+
+func (e *OAuthError) Error() string { return "exchange code: " + e.Code }
+
+// Only these are repeated in an error; any other text stays out of it.
+var oauthErrorCodes = []string{"bad_verification_code", "incorrect_client_credentials", "redirect_uri_mismatch", "unverified_user_email"}
+
+// ExchangeCode trades the one-time code of the OAuth callback for a user
+// token. The refresh token in the answer is never read (CTO-2).
+func (a *App) ExchangeCode(ctx context.Context, clientID, clientSecret, code string) (Token, error) {
+	const op = "exchange code"
+	if code == "" {
+		return Token{}, errors.New(op + ": no code")
+	}
+	var out struct {
+		AccessToken string `json:"access_token"`
+		TokenType   string `json:"token_type"`
+		ExpiresIn   int64  `json:"expires_in"`
+		Error       string `json:"error"`
+	}
+	_, err := a.do(ctx, call{op: op, method: http.MethodPost, want: http.StatusOK, out: &out,
+		form: url.Values{"client_id": {clientID}, "client_secret": {clientSecret}, "code": {code}}})
+	if ae := (*AccessError)(nil); errors.As(err, &ae) {
+		// Nothing was revoked: the client id, the secret or the code is wrong.
+		return Token{}, &OAuthError{Code: "http_" + strconv.Itoa(ae.Status)}
+	}
+	if err != nil {
+		return Token{}, err
+	}
+	// A refused code is a 200 with an error field.
+	if out.Error != "" {
+		if !slices.Contains(oauthErrorCodes, out.Error) {
+			out.Error = "unknown"
+		}
+		return Token{}, &OAuthError{Code: out.Error}
+	}
+	if !tokenRe.MatchString(out.AccessToken) || !strings.EqualFold(out.TokenType, "bearer") {
+		return Token{}, errUnexpected(op)
+	}
+	tok := Token{Value: out.AccessToken}
+	if out.ExpiresIn > 0 {
+		tok.ExpiresAt = a.now().Add(time.Duration(out.ExpiresIn) * time.Second)
+	}
+	return tok, nil
+}
+
+// User reads who the user token belongs to.
+func (a *App) User(ctx context.Context, userTok Token) (id int64, login string, err error) {
+	const op = "get user"
+	var out struct {
+		ID    int64  `json:"id"`
+		Login string `json:"login"`
+	}
+	if _, err := a.do(ctx, call{op: op, method: http.MethodGet, path: "/user", want: http.StatusOK, token: userTok.Value, out: &out}); err != nil {
+		return 0, "", err
+	}
+	if out.ID <= 0 || out.Login == "" {
+		return 0, "", errUnexpected(op)
+	}
+	return out.ID, out.Login, nil
+}
+
+// UserInstallations lists the ids of this App's installations that the user
+// can access, at most 10 pages of 100.
+func (a *App) UserInstallations(ctx context.Context, userTok Token) ([]int64, error) {
+	ids := []int64{}
+	for page, more := 1, true; more; page++ {
+		var out struct {
+			Installations []struct {
+				ID    int64 `json:"id"`
+				AppID int64 `json:"app_id"`
+			} `json:"installations"`
+		}
+		var err error
+		if more, err = a.list(ctx, "list user installations", "/user/installations", userTok, page, &out); err != nil {
+			return nil, err
+		}
+		for _, i := range out.Installations {
+			if i.AppID == a.ID && i.ID > 0 {
+				ids = append(ids, i.ID)
+			}
+		}
+	}
+	return ids, nil
+}
+
+// ErrStateInvalid covers every refused state: malformed, tampered or expired.
+var ErrStateInvalid = errors.New("github state invalid")
+
+const (
+	stateVersion  = "v1"
+	stateTTL      = 10 * time.Minute
+	minStateKey   = 32
+	statePartsLen = 5 // version, user id, nonce, expiry, MAC
+)
+
+func stateMAC(key []byte, payload string) string {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(payload))
+	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
+}
+
+// NewState binds an OAuth round trip to one user for 10 minutes:
+// v1.<userID>.<nonce>.<unix expiry>.<HMAC-SHA256>. The caller consumes the
+// nonce once. userID and nonce must be non-empty and hold no dot, and key at
+// least 32 bytes; otherwise ParseState refuses the result.
+func NewState(key []byte, userID, nonce string, now time.Time) string {
+	payload := strings.Join([]string{stateVersion, userID, nonce, strconv.FormatInt(now.Add(stateTTL).Unix(), 10)}, ".")
+	return payload + "." + stateMAC(key, payload)
+}
+
+// ParseState checks the MAC (constant time) and the expiry.
+func ParseState(key []byte, s string, now time.Time) (userID, nonce string, err error) {
+	p := strings.Split(s, ".")
+	if len(key) < minStateKey || len(p) != statePartsLen || p[0] != stateVersion || p[1] == "" || p[2] == "" {
+		return "", "", ErrStateInvalid
+	}
+	// Compared as text, so there is exactly one valid encoding.
+	if !hmac.Equal([]byte(p[4]), []byte(stateMAC(key, strings.Join(p[:4], ".")))) {
+		return "", "", ErrStateInvalid
+	}
+	exp, err := strconv.ParseInt(p[3], 10, 64)
+	if err != nil || now.Unix() >= exp {
+		return "", "", ErrStateInvalid
+	}
+	return p[1], p[2], nil
+}

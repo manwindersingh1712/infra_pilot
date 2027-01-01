@@ -6,3 +6,5 @@ infra/nginx/conf.d/routes/*
 !infra/nginx/conf.d/routes/.gitkeep
 infra/registry/auth/*
 !infra/registry/auth/.gitkeep
+# GitHub App private keys (Plan 5, CTO-7); they belong outside the repo
+*.pem

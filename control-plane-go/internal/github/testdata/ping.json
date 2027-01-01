@@ -1,0 +1,31 @@
+{
+  "zen": "Anything added dilutes everything else.",
+  "hook_id": 3001,
+  "hook": {
+    "type": "App",
+    "id": 3001,
+    "name": "web",
+    "active": true,
+    "events": [
+      "push"
+    ],
+    "config": {
+      "content_type": "json",
+      "insecure_ssl": "0",
+      "secret": "********",
+      "url": "https://api.example.com/webhooks/github"
+    },
+    "updated_at": "2020-12-06T00:30:50Z",
+    "created_at": "2020-12-06T00:30:50Z",
+    "url": "https://api.github.com/app/hook",
+    "app_id": 1001
+  },
+  "sender": {
+    "login": "octo-dev",
+    "id": 2001,
+    "url": "https://api.github.com/users/octo-dev",
+    "html_url": "https://github.com/octo-dev",
+    "type": "User",
+    "site_admin": false
+  }
+}

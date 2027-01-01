@@ -1,0 +1,94 @@
+{
+  "ref": "refs/tags/simple-tag",
+  "before": "0000000000000000000000000000000000000000",
+  "after": "6113728f27ae82c7b1a177c8d03f9e96e0adf246",
+  "created": true,
+  "deleted": false,
+  "forced": false,
+  "base_ref": null,
+  "compare": "https://github.com/octo-dev/hello-world/compare/simple-tag",
+  "commits": [],
+  "head_commit": {
+    "id": "6113728f27ae82c7b1a177c8d03f9e96e0adf246",
+    "tree_id": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "distinct": true,
+    "message": "Adding a .gitignore file",
+    "timestamp": "2019-05-15T15:20:41Z",
+    "url": "https://github.com/octo-dev/hello-world/commit/6113728f27ae82c7b1a177c8d03f9e96e0adf246",
+    "author": {
+      "name": "octo-dev",
+      "email": "octo-dev@example.com",
+      "username": "octo-dev"
+    },
+    "committer": {
+      "name": "octo-dev",
+      "email": "octo-dev@example.com",
+      "username": "octo-dev"
+    },
+    "added": [
+      ".gitignore"
+    ],
+    "removed": [],
+    "modified": []
+  },
+  "repository": {
+    "id": 4242,
+    "name": "hello-world",
+    "full_name": "octo-dev/hello-world",
+    "private": false,
+    "owner": {
+      "name": "octo-dev",
+      "email": "octo-dev@example.com",
+      "login": "octo-dev",
+      "id": 2001,
+      "url": "https://api.github.com/users/octo-dev",
+      "html_url": "https://github.com/octo-dev",
+      "type": "User",
+      "site_admin": false
+    },
+    "html_url": "https://github.com/octo-dev/hello-world",
+    "description": null,
+    "fork": false,
+    "url": "https://github.com/octo-dev/hello-world",
+    "created_at": 1557933565,
+    "updated_at": "2019-05-15T15:20:41Z",
+    "pushed_at": 1557933657,
+    "clone_url": "https://github.com/octo-dev/hello-world.git",
+    "homepage": null,
+    "size": 0,
+    "stargazers_count": 0,
+    "watchers_count": 0,
+    "language": "Ruby",
+    "has_issues": true,
+    "has_projects": true,
+    "has_downloads": true,
+    "has_wiki": true,
+    "has_pages": true,
+    "forks_count": 1,
+    "archived": false,
+    "disabled": false,
+    "open_issues_count": 2,
+    "license": null,
+    "forks": 1,
+    "open_issues": 2,
+    "watchers": 0,
+    "default_branch": "main",
+    "stargazers": 0,
+    "master_branch": "main"
+  },
+  "pusher": {
+    "name": "octo-dev",
+    "email": "octo-dev@example.com"
+  },
+  "sender": {
+    "login": "octo-dev",
+    "id": 2001,
+    "url": "https://api.github.com/users/octo-dev",
+    "html_url": "https://github.com/octo-dev",
+    "type": "User",
+    "site_admin": false
+  },
+  "installation": {
+    "id": 77
+  }
+}

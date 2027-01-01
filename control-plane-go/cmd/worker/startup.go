@@ -431,6 +431,14 @@ func logEncryptionKey(logger *slog.Logger, key []byte) {
 	logger.Info("encryption key loaded", "envKeyFingerprint", secrets.Fingerprint(key))
 }
 
+// logGitHubApp logs which GitHub App the worker uses and its key's
+// fingerprint (CTO-7), never the key. Silent when the integration is off.
+func logGitHubApp(logger *slog.Logger, g *config.GitHubConfig) {
+	if g != nil {
+		logger.Info("github app configured", "githubApp", g)
+	}
+}
+
 // sweepTimeout bounds the startup sweep; envFileMaxAge is the age from which
 // an env file is a leftover (they are read by docker within seconds of being
 // written, and deleted right after).

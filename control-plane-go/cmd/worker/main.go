@@ -54,6 +54,7 @@ func main() {
 
 func run(cfg config.Config, logger *slog.Logger) error {
 	cfg.WarnIfLegacyEnv(logger)
+	cfg.WarnIfGitHubKeyExposed(logger)
 	if err := cfg.RequireWorker(); err != nil {
 		return err
 	}
@@ -98,6 +99,7 @@ func run(cfg config.Config, logger *slog.Logger) error {
 	}
 	logRailpackMise(logger, cfg)
 	logEncryptionKey(logger, cfg.EnvEncryptionKey)
+	logGitHubApp(logger, cfg.GitHub)
 
 	limits, err := runtime.NewLimits(cfg.ContainerMemory, cfg.ContainerCPUs, cfg.ContainerPids)
 	if err != nil {

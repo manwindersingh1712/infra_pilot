@@ -1,0 +1,45 @@
+{
+  "action": "deleted",
+  "installation": {
+    "id": 77,
+    "account": {
+      "login": "octo-dev",
+      "id": 1,
+      "url": "https://api.github.com/users/octo-dev",
+      "html_url": "https://github.com/octo-dev",
+      "type": "User",
+      "site_admin": false
+    },
+    "repository_selection": "selected",
+    "html_url": "https://github.com/settings/installations/77",
+    "app_id": 1001,
+    "target_id": 2001,
+    "target_type": "User",
+    "permissions": {
+      "metadata": "read",
+      "contents": "read"
+    },
+    "events": [
+      "push"
+    ],
+    "created_at": 1525109898,
+    "updated_at": 1525109899,
+    "single_file_name": "config.yml"
+  },
+  "repositories": [
+    {
+      "id": 4242,
+      "name": "hello-world",
+      "full_name": "octo-dev/hello-world",
+      "private": false
+    }
+  ],
+  "sender": {
+    "login": "octo-dev",
+    "id": 1,
+    "url": "https://api.github.com/users/octo-dev",
+    "html_url": "https://github.com/octo-dev",
+    "type": "User",
+    "site_admin": false
+  }
+}

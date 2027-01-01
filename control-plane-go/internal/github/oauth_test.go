@@ -1,0 +1,144 @@
+package github
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestExchangeCode(t *testing.T) {
+	a := fakeApp(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.Path != "/login/oauth/access_token" || r.URL.RawQuery != "" {
+			t.Errorf("request %s %s", r.Method, r.URL.Path)
+		}
+		if r.Header.Get("Accept") != "application/json" || r.Header.Get("User-Agent") != "infrapilot" || r.Header.Get("Authorization") != "" {
+			t.Error("wrong headers")
+		}
+		if err := r.ParseForm(); err != nil {
+			t.Error(err)
+		}
+		if got := r.PostForm.Encode(); got != "client_id=Iv1.fake&client_secret="+fakeSecret+"&code="+fakeCode {
+			t.Error("wrong form")
+		}
+		writeJSON(w, 200, `{"access_token":"`+fakeUser+`","expires_in":28800,"refresh_token":"ghr_fakeRefresh","refresh_token_expires_in":15897600,"scope":"","token_type":"bearer"}`) // gitleaks:allow
+	})
+	tok, err := a.ExchangeCode(context.Background(), "Iv1.fake", fakeSecret, fakeCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok.Value != fakeUser || !tok.ExpiresAt.Equal(testNow.Add(8*time.Hour)) {
+		t.Error("wrong token or expiry")
+	}
+}
+
+// GitHub reports a refused code with status 200 and an error field.
+func TestExchangeCodeRefused(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"error":"bad_verification_code","error_description":"The code ` + fakeCode + ` is wrong"}`: "bad_verification_code",
+		`{"error":"incorrect_client_credentials","error_description":"` + fakeSecret + `"}`:          "incorrect_client_credentials",
+		`{"error":"` + fakeSecret + `"}`: "unknown",
+	} {
+		a := fakeApp(t, func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, body) })
+		_, err := a.ExchangeCode(context.Background(), "Iv1.fake", fakeSecret, fakeCode)
+		var oe *OAuthError
+		if !errors.As(err, &oe) || oe.Code != want {
+			t.Errorf("want code %s", want)
+		}
+		if err != nil {
+			assertNone(t, fmt.Sprintf("%v %+v %#v", err, err, err), fakeSecret, fakeCode)
+		}
+	}
+	for _, body := range []string{`{}`, `{"access_token":""}`, `{"access_token":"` + fakeUser + `","token_type":"mac"}`, `access_token=` + fakeUser} {
+		a := fakeApp(t, func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, body) })
+		_, err := a.ExchangeCode(context.Background(), "Iv1.fake", fakeSecret, fakeCode)
+		if err == nil {
+			t.Error("bad answer accepted")
+			continue
+		}
+		assertNone(t, err.Error(), fakeUser, fakeSecret, fakeCode)
+	}
+	a := fakeApp(t, func(http.ResponseWriter, *http.Request) { t.Error("GitHub was called") })
+	if _, err := a.ExchangeCode(context.Background(), "Iv1.fake", fakeSecret, ""); err == nil {
+		t.Error("empty code accepted")
+	}
+}
+
+func TestUser(t *testing.T) {
+	a := fakeApp(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/user" || r.Header.Get("Authorization") != "Bearer "+fakeUser {
+			t.Errorf("request %s", r.URL.Path)
+		}
+		writeJSON(w, 200, `{"id":2001,"login":"octo-dev"}`)
+	})
+	if id, login, err := a.User(context.Background(), Token{Value: fakeUser}); err != nil || id != 2001 || login != "octo-dev" {
+		t.Fatalf("%d %q %v", id, login, err)
+	}
+}
+
+// Only this App's installations count, over every page.
+func TestUserInstallations(t *testing.T) {
+	a := fakeApp(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/user/installations" || r.Header.Get("Authorization") != "Bearer "+fakeUser {
+			t.Errorf("request %s", r.URL)
+		}
+		if r.URL.Query().Get("page") == "1" {
+			w.Header().Set("Link", `<https://api.github.com/user/installations?page=2>; rel="next"`)
+			writeJSON(w, 200, `{"total_count":3,"installations":[{"id":77,"app_id":1001},{"id":5,"app_id":9}]}`)
+			return
+		}
+		writeJSON(w, 200, `{"total_count":3,"installations":[{"id":78,"app_id":1001}]}`)
+	})
+	ids, err := a.UserInstallations(context.Background(), Token{Value: fakeUser})
+	if err != nil || fmt.Sprint(ids) != "[77 78]" {
+		t.Fatalf("%v %v", ids, err)
+	}
+}
+
+func TestStateRoundTripExpiryTamper(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, 32)
+	const user, nonce = "cmabc123user", "N0nce_value-43chars"
+	s := NewState(key, user, nonce, testNow)
+	u, n, err := ParseState(key, s, testNow.Add(10*time.Minute-time.Second))
+	if err != nil || u != user || n != nonce {
+		t.Fatalf("round trip: %q %q %v", u, n, err)
+	}
+	if strings.Trim(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.") != "" {
+		t.Errorf("state needs URL escaping: %q", s)
+	}
+	if _, _, err := ParseState(key, s, testNow.Add(10*time.Minute)); !errors.Is(err, ErrStateInvalid) {
+		t.Errorf("expired: %v", err)
+	}
+	for i := range s {
+		b := []byte(s)
+		b[i] ^= 1
+		if _, _, err := ParseState(key, string(b), testNow); !errors.Is(err, ErrStateInvalid) {
+			t.Errorf("byte %d changed: %v", i, err)
+		}
+	}
+	p := strings.Split(s, ".")
+	for name, bad := range map[string]string{
+		"empty": "", "no mac": strings.Join(p[:4], "."), "empty mac": strings.Join(p[:4], ".") + ".",
+		"extra part": s + ".x", "newline": s + "\n",
+		"dot in user":  NewState(key, "a.b", nonce, testNow),
+		"empty user":   NewState(key, "", nonce, testNow),
+		"empty nonce":  NewState(key, user, "", testNow),
+		"wrong key":    NewState(bytes.Repeat([]byte{8}, 32), user, nonce, testNow),
+		"moved border": "v1." + user + "." + nonce + p[3] + "..",
+	} {
+		if _, _, err := ParseState(key, bad, testNow); !errors.Is(err, ErrStateInvalid) {
+			t.Errorf("%s: %v", name, err)
+		} else if bad != "" && strings.Contains(err.Error(), nonce) {
+			t.Errorf("%s: the error holds the state", name)
+		}
+	}
+	for _, short := range [][]byte{nil, {}, key[:31]} {
+		if _, _, err := ParseState(short, NewState(short, user, nonce, testNow), testNow); !errors.Is(err, ErrStateInvalid) {
+			t.Errorf("a %d-byte key was accepted", len(short))
+		}
+	}
+}

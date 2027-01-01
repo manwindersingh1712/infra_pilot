@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -18,6 +20,7 @@ import (
 	"time"
 
 	"infrapilot/internal/config"
+	"infrapilot/internal/github"
 	"infrapilot/internal/logs"
 	"infrapilot/internal/metrics"
 	"infrapilot/internal/runtime"
@@ -418,6 +421,27 @@ func TestLogEncryptionKeyFingerprint(t *testing.T) {
 	}
 	if strings.Contains(out, string(key)) || strings.Contains(out, base64.StdEncoding.EncodeToString(key)) {
 		t.Fatalf("key material in %q", out)
+	}
+}
+
+func TestLogGitHubApp(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	logGitHubApp(logger, nil)
+	if buf.Len() != 0 {
+		t.Fatalf("integration off logs %q", buf.String())
+	}
+	logGitHubApp(logger, &config.GitHubConfig{AppID: 1001, AppSlug: "infra-pilot-test", PrivateKey: key})
+	out := buf.String()
+	if !strings.Contains(out, `"keyFingerprint":"`+github.KeyFingerprint(key)+`"`) {
+		t.Errorf("no fingerprint in %q", out)
+	}
+	if strings.Contains(out, key.D.String()) {
+		t.Error("key material in the log")
 	}
 }
 

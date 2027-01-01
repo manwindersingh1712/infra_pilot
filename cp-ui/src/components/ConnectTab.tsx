@@ -1,5 +1,6 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { apiFetch, humanizeApiError } from "../lib/api";
+import { downState, type ContainerFields } from "../lib/containerState";
 import {
   cliCommand, cliHint, connectPath, connectReference, connectReferenceHint, connectRows, connectionPanelState, localUrlRow, noPasswordNotice, parseConnectInfo,
   type ConnectInfo, type ConnectRow, type DeploymentLike,
@@ -55,7 +56,7 @@ export function ConnectTab({
 }: {
   serviceId: string;
   // Only this service's own rows (see deploymentsOf).
-  deployments: (DeploymentLike & { id: string })[];
+  deployments: (DeploymentLike & ContainerFields & { id: string })[];
   loading: boolean;
 }) {
   const [masked, setMasked] = useState<Load<ConnectInfo>>({ kind: "loading" });
@@ -179,7 +180,10 @@ export function ConnectTab({
     );
   }
 
-  const info = masked.info;
+  // A database that does not run answers nowhere: no local address, and the
+  // command uses the private one.
+  const down = state.kind === "live" && downState(state.deployment) !== null;
+  const info = down ? { ...masked.info, local: null } : masked.info;
   const rows = connectRows(info, revealed, show);
   const localUrl = localUrlRow(info, revealed, show);
   const hasSecrets = rows.some((r) => r.secret) || localUrl !== null;
@@ -191,6 +195,11 @@ export function ConnectTab({
 
   return (
     <div style={{ padding: layout.panelBody, display: "flex", flexDirection: "column", gap: space.xl, color: color.text }}>
+      {down && (
+        <div data-testid="connect-not-running" style={noticeStyle("warning")}>
+          The database is not running, so nothing answers at its address now. The Deployments tab says since when.
+        </div>
+      )}
       <section style={section}>
       <h3 style={sectionTitle}>Private network</h3>
       <div style={{ ...card, padding: space.lg, display: "flex", flexDirection: "column", gap: space.md }}>

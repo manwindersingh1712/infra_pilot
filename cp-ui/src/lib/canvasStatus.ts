@@ -1,8 +1,9 @@
 // What the canvas shows about a service, from its deployments. Pure module.
-import { serviceStatus } from "./deployStage.ts";
+import type { ContainerFields } from "./containerState.ts";
+import { isInProgress, serviceStatus } from "./deployStage.ts";
 import { isManagedDb, pickConnectionDeployment, type DeploymentLike, type StatusTone } from "./serviceActions.ts";
 
-export interface CanvasDeployment extends DeploymentLike {
+export interface CanvasDeployment extends DeploymentLike, ContainerFields {
   id: string;
   image?: string | null;
   runtimeUrl?: string | null;
@@ -30,7 +31,7 @@ function hostOf(url: string | null | undefined): string | null {
 export function nodeView(serviceType: string, deployments: CanvasDeployment[]): NodeView {
   const status = serviceStatus(deployments);
   const live = pickConnectionDeployment(deployments);
-  return { ...status, deploying: status.tone === "pending", host: live && !isManagedDb(serviceType) ? hostOf(live.runtimeUrl) : null };
+  return { ...status, deploying: deployments.some((d) => isInProgress(d.status) && !d.stoppedAt), host: live && !isManagedDb(serviceType) ? hostOf(live.runtimeUrl) : null };
 }
 
 // needsOwnDeployments says whether GET /deployments (the caller's newest 50)

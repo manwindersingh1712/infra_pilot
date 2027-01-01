@@ -19,6 +19,7 @@ import { TabPanel, Tabs, type TabItem } from "./ui/Tabs";
 import { DeploymentsTab } from "./deployments/DeploymentsTab";
 import { LogsTab } from "./deployments/LogsTab";
 import type { Deployment, PortAction } from "./deployments/types";
+import { containerKey } from "../lib/containerState";
 import { isInProgress, serviceStatus, shownLogId } from "../lib/deployStage";
 import { settingsError } from "../lib/settings";
 import { canvasNodeIdAt } from "../lib/canvasLayout";
@@ -70,6 +71,9 @@ interface ServiceDetailsPanelProps {
   // The newest deployment changed (created, or its status moved): the page
   // refreshes the canvas node status (PROD-5).
   onDeploymentsChanged?: () => void;
+  // containerKey of the live deployment the canvas knows. The page polls for
+  // both: when this moves, the panel reads its deployments again.
+  liveKey?: string;
   // The service was converted to auto-detect (Plan 4 Task 13): its type is
   // now app; the page updates its copy.
   onConverted?: (id: string) => void;
@@ -77,7 +81,7 @@ interface ServiceDetailsPanelProps {
   onRenamed?: (id: string, name: string) => void;
 }
 
-export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService, leaveRef, onDeleted, onDeleteFailed, connectedNames = [], announcement = "", projectId, initialTab, presetDetect, onDeploymentsChanged, onConverted, onRenamed }: ServiceDetailsPanelProps) {
+export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService, leaveRef, onDeleted, onDeleteFailed, connectedNames = [], announcement = "", projectId, initialTab, presetDetect, onDeploymentsChanged, liveKey = "", onConverted, onRenamed }: ServiceDetailsPanelProps) {
   // The service converted in this panel: its banner stays to offer Deploy.
   const [convertedId, setConvertedId] = useState<string | null>(null);
   // PROD-G3: no Deploy for a nodejs/nextjs/react service until it is
@@ -203,9 +207,15 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService,
     return () => clearInterval(interval);
   }, [service?.id, isOpen, deployments]);
 
+  const ownLiveKey = containerKey(pickConnectionDeployment(deployments));
+  useEffect(() => {
+    if (liveKey && loadedFor !== null && liveKey !== ownLiveKey) void loadDeployments(false);
+    // Only a change on the canvas asks; the panel's own rows may be newer.
+  }, [liveKey]);
+
   // Tell the page when this service's newest deployment appears or changes
-  // status, so the canvas node status follows (PROD-5).
-  const newestKey = deployments[0] ? `${deployments[0].id}:${deployments[0].status}` : "";
+  // status, or its live container does, so the canvas node status follows (PROD-5).
+  const newestKey = deployments[0] ? `${deployments[0].id}:${deployments[0].status}:${ownLiveKey}` : "";
   const onChangedRef = useRef(onDeploymentsChanged);
   useEffect(() => {
     onChangedRef.current = onDeploymentsChanged;

@@ -5,12 +5,14 @@ import { isLegacyBuildType, isManagedDb, needsRepo } from "../lib/serviceActions
 import { deploymentHeading } from "../lib/deploymentLabel";
 import { commitByline, githubLinkUrl } from "../lib/github";
 import { useGitHub } from "../hooks/useGitHub";
+import { downState } from "../lib/containerState";
 import { cardStatus, deployStage, isInProgress } from "../lib/deployStage";
 import { builderBadge, parseDetectResult } from "../lib/detect";
 import { ChevronDownIcon } from "./brand/icons";
 import { Button, Spinner } from "./ui/Button";
 import { IconButton } from "./ui/IconButton";
 import { DeploymentMenu, DeploymentTime, DeploymentTitle } from "./deployments/DeploymentParts";
+import { ContainerNotice } from "./deployments/ContainerNotice";
 import { CommitRef } from "./deployments/CommitRef";
 import { DeploymentNotes } from "./deployments/DeploymentNotes";
 import { FlightTrack } from "./deployments/FlightTrack";
@@ -24,6 +26,11 @@ interface DeploymentStageTrackerProps {
   branch?: string;
   onSetTargetPort?: (port: number) => void;
   portAction?: PortAction | null;
+  // Deploys the service again, offered when the live container does not run;
+  // absent while that is not possible or already under way.
+  onRedeploy?: () => void;
+  deploying?: boolean;
+  redeploying?: boolean;
   // Without it the flight track always shows (the newest deployment's card).
   isExpanded?: boolean;
   onToggle?: () => void;
@@ -33,7 +40,7 @@ interface DeploymentStageTrackerProps {
 
 // DeploymentStageTracker is one deployment: a card on the Deployments tab, or
 // a row of its history.
-export function DeploymentStageTracker({ deployment, onViewLogs, serviceType, branch, onSetTargetPort, portAction, isExpanded, onToggle, compact = false }: DeploymentStageTrackerProps) {
+export function DeploymentStageTracker({ deployment, onViewLogs, serviceType, branch, onSetTargetPort, portAction, onRedeploy, deploying, redeploying, isExpanded, onToggle, compact = false }: DeploymentStageTrackerProps) {
   const detailsId = useId();
   const isDb = isManagedDb(serviceType);
   const info = parseDetectResult(deployment.buildInfo);
@@ -48,7 +55,9 @@ export function DeploymentStageTracker({ deployment, onViewLogs, serviceType, br
   const withGithub = useGitHub().configured && needsRepo(serviceType);
   const byline = withGithub ? commitByline(deployment) : "";
   const live = deployment.status === "deployed" && !deployment.stoppedAt;
-  const open = onToggle ? isExpanded === true : true;
+  const down = downState(deployment);
+  // A container that does not run has no place on the track ("Live").
+  const open = onToggle ? isExpanded === true : !down;
   const notes = (
     <DeploymentNotes warnings={deployment.warnings ?? []} hints={info?.hints ?? []} onSetTargetPort={onSetTargetPort} portAction={portAction} />
   );
@@ -83,6 +92,7 @@ export function DeploymentStageTracker({ deployment, onViewLogs, serviceType, br
         </div>
       </div>
 
+      {!compact && down && <ContainerNotice deployment={deployment} down={down} database={isDb} deploying={deploying} onRedeploy={onRedeploy} redeploying={redeploying} />}
       {!compact && hasNotes && <div style={{ padding: "0 16px 14px" }}>{notes}</div>}
 
       {open && (
@@ -95,7 +105,7 @@ export function DeploymentStageTracker({ deployment, onViewLogs, serviceType, br
           {deployment.status === "queued" && deployment.image && (
             <p style={{ margin: 0, fontSize: fontSize.md, color: color.textMuted }}>The image is ready. Waiting to start the deploy.</p>
           )}
-          {stage && <FlightTrack stage={stage} removed={deployment.status === "deployed" && !live} />}
+          {stage && !down && <FlightTrack stage={stage} removed={deployment.status === "deployed" && !live} />}
           {compact && hasNotes && notes}
           {onToggle && (
             <div style={{ fontSize: fontSize.sm, color: color.textSubtle }}>

@@ -35,7 +35,8 @@ import type { DetectResult } from "../lib/detect";
 import {
   ENV_CHANGED_EVENT, parseSuggestions, suggestionDoneText, suggestionKeptText, suggestionSameText, suggestionStep, type Suggestion,
 } from "../lib/references";
-import { DELETING_NOTICE, MANAGED_DB_TYPES, connectedServiceNames, deleteFailedNotice, isManagedDb, serviceTypeLabel } from "../lib/serviceActions";
+import { DELETING_NOTICE, MANAGED_DB_TYPES, connectedServiceNames, deleteFailedNotice, isManagedDb, pickConnectionDeployment, serviceTypeLabel } from "../lib/serviceActions";
+import { containerKey } from "../lib/containerState";
 import { StageNews } from "../lib/stageNews";
 import { color, font, fontSize, layout, radius, shadow } from "../lib/theme";
 import type { LeaveGuard } from "../components/github/ConnectGitHub";
@@ -45,6 +46,8 @@ import type { LeaveGuard } from "../components/github/ConnectGitHub";
 const MIN_ZOOM = 0.2;
 // How often the statuses are read while something deploys (F6).
 const POLL_MS = 3000;
+// A container can stop without any deployment.
+const IDLE_POLL_MS = 30_000;
 
 const nodeTypes = { service: ServiceNode };
 const edgeTypes = { flight: FlightPathEdge };
@@ -269,8 +272,9 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   }
 
   // loadDeployments reads the statuses. A failure keeps what is shown; the
-  // next poll, or the next look at the tab, tries again.
-  async function loadDeployments(of: Service[] = services) {
+  // next poll, or the next look at the tab, tries again. again: a service that
+  // only its own list knows is asked for once more.
+  async function loadDeployments(of: Service[] = services, again = false) {
     const seq = ++deploymentSeq.current;
     let list: CanvasDeployment[];
     try {
@@ -284,10 +288,14 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
     // An unchanged answer draws nothing.
     setRecent((prev) => (prev && JSON.stringify(prev) === JSON.stringify(list) ? prev : list));
     for (const s of of) {
-      if (olderAsked.current.has(s.id) || !needsOwnDeployments(s.deploymentCount, list.filter((d) => d.serviceId === s.id))) continue;
+      if ((olderAsked.current.has(s.id) && !again) || !needsOwnDeployments(s.deploymentCount, list.filter((d) => d.serviceId === s.id))) continue;
       olderAsked.current.add(s.id);
       const own = await apiFetch<CanvasDeployment[]>(`/deployments?serviceId=${encodeURIComponent(s.id)}`).catch(() => "failed" as const);
-      setOlder((prev) => ({ ...prev, [s.id]: own }));
+      setOlder((prev) => {
+        const had = prev[s.id];
+        if (had && (own === "failed" || JSON.stringify(had) === JSON.stringify(own))) return prev;
+        return { ...prev, [s.id]: own };
+      });
     }
   }
 
@@ -313,6 +321,12 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
     setIsPanelOpen(true);
   }
 
+  // Every deployment of a service that is known.
+  const rowsOf = useCallback((id: string) => {
+    const own = older[id];
+    return mergeDeployments((recent ?? []).filter((d) => d.serviceId === id), Array.isArray(own) ? own : []);
+  }, [recent, older]);
+
   // Each service's status line; null while it is not known yet.
   const views = useMemo(() => {
     const map = new Map<string, NodeView | null>();
@@ -322,14 +336,14 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
       const waiting = recent === null || (own === undefined && needsOwnDeployments(s.deploymentCount, listed));
       if (waiting) map.set(s.id, recentFailed && recent === null ? UNKNOWN_VIEW : null);
       else if (own === "failed" && needsOwnDeployments(s.deploymentCount, listed)) map.set(s.id, UNKNOWN_VIEW);
-      else map.set(s.id, nodeView(s.serviceType, mergeDeployments(listed, Array.isArray(own) ? own : [])));
+      else map.set(s.id, nodeView(s.serviceType, rowsOf(s.id)));
     }
     return map;
-  }, [services, recent, recentFailed, older]);
+  }, [services, recent, recentFailed, older, rowsOf]);
   const deployingKey = services.filter((s) => views.get(s.id)?.deploying).map((s) => s.id).join(",");
 
-  // F6: poll only while a service of this project deploys and the tab is
-  // shown; coming back to the tab reads the statuses once.
+  // F6: poll fast only while a service of this project deploys, slowly
+  // otherwise, and never while the tab is hidden; coming back to the tab reads the statuses once.
   const loadDeploymentsRef = useRef(loadDeployments);
   useEffect(() => {
     loadDeploymentsRef.current = loadDeployments;
@@ -341,12 +355,9 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   useEffect(() => {
     if (recent === null) return;
     const known = services.filter((s) => views.get(s.id) && views.get(s.id) !== UNKNOWN_VIEW);
-    const news = stageNews.current.look(known.map((s) => {
-      const own = older[s.id];
-      return { id: s.id, name: s.name, deployments: mergeDeployments(recent.filter((d) => d.serviceId === s.id), Array.isArray(own) ? own : []) };
-    }));
+    const news = stageNews.current.look(known.map((s) => ({ id: s.id, name: s.name, deployments: rowsOf(s.id) })));
     if (news.length > 0) setSaid({ text: news.join(", "), inPanel: panelFor.current !== null });
-  }, [services, recent, older, views]);
+  }, [services, recent, rowsOf, views]);
   const busy = deployingKey !== "";
   useEffect(() => {
     if (!busy || !visible) return;
@@ -354,7 +365,12 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
     return () => clearInterval(t);
   }, [busy, visible]);
   useEffect(() => {
-    const onShown = () => document.visibilityState === "visible" && void loadDeploymentsRef.current();
+    if (!visible) return;
+    const t = setInterval(() => void loadDeploymentsRef.current(undefined, true), IDLE_POLL_MS);
+    return () => clearInterval(t);
+  }, [visible]);
+  useEffect(() => {
+    const onShown = () => document.visibilityState === "visible" && void loadDeploymentsRef.current(undefined, true);
     document.addEventListener("visibilitychange", onShown);
     return () => document.removeEventListener("visibilitychange", onShown);
   }, []);
@@ -824,6 +840,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
         projectId={projectId}
         initialTab={panelTab}
         presetDetect={presetDetect && presetDetect.serviceId === selectedService?.id ? presetDetect.result : null}
+        liveKey={selectedService ? containerKey(pickConnectionDeployment(rowsOf(selectedService.id))) : ""}
         onDeploymentsChanged={() => void loadDeployments()}
         onClose={closePanel}
         announcement={said.inPanel ? said.text : ""}

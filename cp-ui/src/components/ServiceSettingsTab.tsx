@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { getService, humanizeApiError, updateSettings } from "../lib/api";
 import { privateDomain } from "../lib/serviceName";
 import { isFileOrigin, originBadge, parseDetectResult, type DetectResult } from "../lib/detect";
-import { isLegacyBuildType, isManagedDb } from "../lib/serviceActions";
+import { downState, NOT_ANSWERING } from "../lib/containerState";
+import { isLegacyBuildType, isManagedDb, pickConnectionDeployment } from "../lib/serviceActions";
 import {
   FIELD_LABELS, HELP_BRANCH, HELP_BUILDER, HELP_COMMAND_SECRET, HELP_DOCKERFILE_PATH, HELP_HEALTHCHECK_PATH, HELP_HEALTHCHECK_TIMEOUT,
   HELP_DETECTED_COMMAND, HELP_LEGACY_BUILD_FIELD, HELP_PREDEPLOY, HELP_RESTART, HELP_ROOT_DIRECTORY, HELP_TARGET_PORT, HELP_TARGET_PORT_LEGACY,
@@ -82,6 +83,8 @@ interface ServiceSettingsTabProps {
 }
 
 export function ServiceSettingsTab({ projectId, service, latestBuildInfo, publicUrl, initialPreview, onRenamed, runningSlug, onSlugRenamed, onDelete, onDirtyChange, deployments = [], onLeave }: ServiceSettingsTabProps) {
+  const serving = pickConnectionDeployment(deployments);
+  const notAnswering = serving !== null && downState(serving) !== null;
   const [loaded, setLoaded] = useState<ServiceJSON | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -475,9 +478,12 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
           {fact(
             "Public URL",
             publicUrl ? (
+              <>
               <a href={publicUrl} target="_blank" rel="noopener noreferrer" style={{ color: color.accentText, display: "inline-flex", alignItems: "center", gap: 6, overflowWrap: "anywhere" }}>
                 {publicUrl} <ExternalLinkIcon size={14} />
               </a>
+              {notAnswering && <div style={{ marginTop: 2, fontSize: fontSize.sm, color: color.textMuted }}>{NOT_ANSWERING}</div>}
+              </>
             ) : (
               <span style={{ color: color.textMuted }}>Deploy the service to get one.</span>
             ),

@@ -1,5 +1,7 @@
+import type { ContainerFields } from "../../lib/containerState";
+
 // A row of GET /deployments?serviceId=.
-export interface Deployment {
+export interface Deployment extends ContainerFields {
   id: string;
   serviceId: string;
   commitSha: string;

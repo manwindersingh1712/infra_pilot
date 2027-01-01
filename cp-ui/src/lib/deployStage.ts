@@ -1,8 +1,9 @@
 // What a deployment's card and flight track show, from the only data the API
 // has: the status, whether an image is recorded, and stoppedAt. Pure module.
+import { downState, type ContainerFields, type DownState } from "./containerState.ts";
 import { isManagedDb, pickConnectionDeployment, type DeploymentLike, type StatusTone } from "./serviceActions.ts";
 
-export interface StageDeployment {
+export interface StageDeployment extends ContainerFields {
   status: string;
   image?: string | null;
   stoppedAt?: string | null;
@@ -68,10 +69,21 @@ export function progressWord(d: StageDeployment): string | null {
   return d.status === "queued" ? "Queued" : null;
 }
 
+// The words for a live deployment whose container does not run.
+const DOWN: Record<DownState, { label: string; tone: StatusTone }> = {
+  restarting: { label: "Restarting", tone: "pending" },
+  stopped: { label: "Stopped", tone: "neutral" },
+  crashed: { label: "Crashed", tone: "failed" },
+  missing: { label: "Not running", tone: "failed" },
+};
+
 // cardStatus words one deployment: its card, its history row, the log picker
-// (F3). A live one is Active and a replaced one Removed; a failed one stays
+// (F3). A live one is Active, or says how its container stopped, and a replaced
+// one is Removed; a failed one stays
 // Failed, also once stopped.
 export function cardStatus(d: StageDeployment): { label: string; tone: StatusTone } {
+  const down = downState(d);
+  if (down) return DOWN[down];
   if (d.status === "deployed") return d.stoppedAt ? { label: "Removed", tone: "neutral" } : { label: "Active", tone: "success" };
   if (d.status === "failed") return { label: "Failed", tone: "failed" };
   const word = progressWord(d);
@@ -85,14 +97,18 @@ function newestOf<T extends DeploymentLike>(deployments: T[]): T | null {
 // serviceStatus is the one status of a service (F5; the table in the redesign
 // spec 8.3), on the canvas and beside the panel's title. A service that keeps
 // serving during or after another deployment says both; a failed first deploy
-// is not "Offline". The order of the list does not matter.
+// is not "Offline". A live deployment whose container does not run never says
+// Online: "Building · crashed", "Crashed · last deploy failed". The order of the list does not matter.
 export function serviceStatus(deployments: (StageDeployment & DeploymentLike)[]): { label: string; tone: StatusTone } {
-  const live = pickConnectionDeployment(deployments) !== null;
+  const live = pickConnectionDeployment(deployments);
+  const downAs = live && downState(live);
+  const down = downAs && DOWN[downAs];
   // Any unfinished deployment counts, also one that a newer, already failed
   // one overtook.
   const running = newestOf(deployments.filter((d) => progressWord(d) !== null));
-  if (running) return { label: live ? "Online · deploying" : progressWord(running)!, tone: "pending" };
-  if (newestOf(deployments)?.status === "failed") return { label: live ? "Online · last deploy failed" : "Deploy failed", tone: "failed" };
+  if (running) return { label: down ? `${progressWord(running)} · ${down.label.toLowerCase()}` : live ? "Online · deploying" : progressWord(running)!, tone: "pending" };
+  if (newestOf(deployments)?.status === "failed") return { label: live ? `${down ? down.label : "Online"} · last deploy failed` : "Deploy failed", tone: "failed" };
+  if (down) return down;
   return live ? { label: "Online", tone: "success" } : { label: "Offline", tone: "neutral" };
 }
 

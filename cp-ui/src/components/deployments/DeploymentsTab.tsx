@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { splitDeployments } from "../../lib/deployStage";
+import { downState, NOT_ANSWERING } from "../../lib/containerState";
+import { isInProgress, splitDeployments } from "../../lib/deployStage";
 import { EMPTY_SERVICE_DEPLOY_HINT, isManagedDb } from "../../lib/serviceActions";
 import { color, fontSize, layout, noticeStyle, radius, weight } from "../../lib/theme";
 import { ChevronRightIcon, ExternalLinkIcon } from "../brand/icons";
@@ -47,6 +48,9 @@ export function DeploymentsTab({ serviceType, branch, deployments, loaded, loadE
       if (!next.delete(id)) next.add(id);
       return next;
     });
+  const notAnswering = serving !== null && downState(serving) !== null;
+  const deploying = deployments.some((d) => isInProgress(d.status));
+  const redeploy = { deploying, onRedeploy: !blocked && !noRepo && !deploying ? onDeploy : undefined, redeploying: starting };
   const common = { serviceType, branch, onViewLogs, portAction };
 
   return (
@@ -60,6 +64,7 @@ export function DeploymentsTab({ serviceType, branch, deployments, loaded, loadE
               <span className="sr-only">(opens in a new tab)</span>
             </a>
           )}
+          {url && notAnswering && <p data-testid="url-not-answering" style={{ margin: "2px 0 0", fontSize: fontSize.sm, color: color.textMuted }}>{NOT_ANSWERING}</p>}
           {blocked && <p data-testid="deploy-blocked" style={{ margin: 0, fontSize: fontSize.md, color: color.textMuted }}>You can deploy it after the switch to auto-detect.</p>}
           {!blocked && noRepo && (
             <p id="deploy-no-repo" data-testid="deploy-no-repo" style={{ margin: 0, fontSize: fontSize.md, color: color.textMuted }}>
@@ -96,12 +101,12 @@ export function DeploymentsTab({ serviceType, branch, deployments, loaded, loadE
       ) : (
         <>
           <Card padding={0} style={{ background: color.surfaceRaised }}>
-            <DeploymentStageTracker key={newest.id} {...common} deployment={newest} onSetTargetPort={onSetTargetPort} />
+            <DeploymentStageTracker key={newest.id} {...common} deployment={newest} {...redeploy} onSetTargetPort={onSetTargetPort} />
           </Card>
           {live && (
             // STAFF-7: the port button only on the newest or the live card.
             <Card padding={0} style={{ background: color.surfaceRaised }}>
-              <DeploymentStageTracker key={live.id} {...common} deployment={live} onSetTargetPort={onSetTargetPort} isExpanded={expanded.has(live.id)} onToggle={() => toggle(live.id)} />
+              <DeploymentStageTracker key={live.id} {...common} deployment={live} {...redeploy} onSetTargetPort={onSetTargetPort} isExpanded={expanded.has(live.id)} onToggle={() => toggle(live.id)} />
             </Card>
           )}
           {history.length > 0 && (

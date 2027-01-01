@@ -2,6 +2,7 @@
 // service states known from one deployments request, the geometry of the
 // canvas miniature, and the queue that limits canvas requests. No React and
 // no fetch, so scripts/checks/pages.ts can test them.
+import { downState, type ContainerFields, type DownState } from "./containerState.ts";
 import { pickConnectionDeployment, type DeploymentLike } from "./serviceActions.ts";
 
 export interface Project {
@@ -42,14 +43,17 @@ export function createdText(iso: string, timeZone?: string): string {
 
 export type MiniStatus = "online" | "deploying" | "failed" | "unknown";
 
+// A live service whose container does not run.
+const DOWN: Record<DownState, MiniStatus> = { restarting: "deploying", stopped: "unknown", crashed: "failed", missing: "failed" };
+
 const IN_PROGRESS = new Set(["queued", "building", "deploying"]);
 
 // serviceStates answers the state of each service that the newest deployments
 // show. A service whose only rows are failed could still be live through a row
 // beyond the page, so it is "failed" only when the list is complete.
-export function serviceStates(deployments: DeploymentLike[]): Map<string, MiniStatus> {
+export function serviceStates(deployments: (DeploymentLike & ContainerFields)[]): Map<string, MiniStatus> {
   const complete = deployments.length < DEPLOYMENTS_PAGE;
-  const byService = new Map<string, DeploymentLike[]>();
+  const byService = new Map<string, (DeploymentLike & ContainerFields)[]>();
   for (const d of deployments) {
     if (!d.serviceId) continue;
     const rows = byService.get(d.serviceId);
@@ -59,8 +63,10 @@ export function serviceStates(deployments: DeploymentLike[]): Map<string, MiniSt
   const out = new Map<string, MiniStatus>();
   for (const [id, rows] of byService) {
     const newest = rows.reduce((a, b) => (Date.parse(b.createdAt) > Date.parse(a.createdAt) ? b : a));
+    const live = pickConnectionDeployment(rows);
+    const down = live && downState(live);
     if (rows.some((d) => IN_PROGRESS.has(d.status) && !d.stoppedAt)) out.set(id, "deploying");
-    else if (pickConnectionDeployment(rows)) out.set(id, "online");
+    else if (live) out.set(id, down ? DOWN[down] : "online");
     else if (newest.status === "failed" && complete) out.set(id, "failed");
     else out.set(id, "unknown");
   }

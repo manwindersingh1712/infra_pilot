@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/hmac"
@@ -11,10 +12,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -96,9 +101,19 @@ func newWebhookHarness(t *testing.T, opts ...func(*Deps)) webhookHarness {
 	}}, opts...)...)}
 }
 
+// send adds the headers GitHub names our App with.
 func (g webhookHarness) send(hdr map[string]string, body []byte) *httptest.ResponseRecorder {
-	return g.doRaw("POST", "/webhooks/github", "", bytes.NewReader(body), hdr)
+	return g.sendFrom("192.0.2.1:1234", hdr, body)
 }
+
+func (g webhookHarness) sendFrom(addr string, hdr map[string]string, body []byte) *httptest.ResponseRecorder {
+	h := map[string]string{"X-GitHub-Hook-Installation-Target-Type": "integration", "X-GitHub-Hook-Installation-Target-ID": "1001"}
+	maps.Copy(h, hdr)
+	return g.doFrom(addr, "POST", "/webhooks/github", "", bytes.NewReader(body), h)
+}
+
+// badSignature is well formed, so it is checked.
+var badSignature = "sha256=" + strings.Repeat("0", 64)
 
 // deliver sends a correctly signed delivery.
 func (g webhookHarness) deliver(event, id string, body []byte) *httptest.ResponseRecorder {
@@ -193,7 +208,7 @@ func TestWebhookSignatureRequired(t *testing.T) {
 	f := g.linked()
 	body := pushOf(t, shaA, "x")
 	for name, sig := range map[string]string{
-		"missing": "", "wrong": "sha256=" + strings.Repeat("0", 64), "for another body": sign(pushOf(t, shaB, "x")),
+		"missing": "", "wrong": badSignature, "for another body": sign(pushOf(t, shaB, "x")),
 		"sha1": "sha1=" + strings.Repeat("0", 40), "no prefix": strings.TrimPrefix(sign(body), "sha256="),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -225,7 +240,7 @@ func TestWebhookWithoutSecretAcceptsNothing(t *testing.T) {
 }
 
 func TestWebhookOff(t *testing.T) {
-	hs := newHarness(t)
+	hs := newHarness(t) // GitHub off
 	body := pushOf(t, shaA, "x")
 	expectError(t, hs.doRaw("POST", "/webhooks/github", "", bytes.NewReader(body), map[string]string{
 		"X-GitHub-Event": "push", "X-GitHub-Delivery": newDelivery(), "X-Hub-Signature-256": sign(body)}), 404, "github_not_configured")
@@ -397,6 +412,9 @@ func TestWebhookNoDeployTable(t *testing.T) {
 		"removed installation": {setup: func(g webhookHarness, f testutil.Fixture) {
 			g.exec(`UPDATE "GithubInstallation" SET "removedAt" = now()`)
 		}, outcome: "no_service"},
+		"suspended installation": {setup: func(g webhookHarness, f testutil.Fixture) {
+			g.exec(`UPDATE "GithubInstallation" SET "suspendedAt" = now()`)
+		}, outcome: "no_service"},
 		"repository id but no installation": {setup: func(g webhookHarness, f testutil.Fixture) {
 			g.exec(`UPDATE "Service" SET "githubInstallationId" = NULL`)
 		}, outcome: "no_service"},
@@ -494,53 +512,63 @@ func TestWebhookRateLimitedPerInstallation(t *testing.T) {
 	g.push(sha(20), 202, "deployed:1", 1)
 }
 
-// 300 requests a minute per address, burst 100, apart from the login bucket;
-// a bad signature costs 10.
-func TestWebhookLimitPerAddress(t *testing.T) {
+// T6-1: the bucket counts bad signatures only, 30 a minute per address, and
+// an empty one never refuses a signed delivery: GitHub's addresses are shared
+// with everybody else's webhooks.
+func TestWebhookBadSignatureLimit(t *testing.T) {
 	g := newWebhookHarness(t, func(d *Deps) { d.AuthBurst = 1 })
+	f := g.linked()
 	now := time.Now()
 	g.srv.webhookLimit.now = func() time.Time { return now }
-	from := func(addr string, signed bool) int {
-		hdr := map[string]string{"X-GitHub-Event": "star", "X-GitHub-Delivery": newDelivery()}
-		if signed {
-			hdr["X-Hub-Signature-256"] = sign([]byte("{}"))
+	bad := func(sig, kind, id string) int {
+		return g.send(map[string]string{"X-GitHub-Event": "issues", "X-GitHub-Delivery": newDelivery(), "X-Hub-Signature-256": sig,
+			"X-GitHub-Hook-Installation-Target-Type": kind, "X-GitHub-Hook-Installation-Target-ID": id}, []byte("{}")).Code
+	}
+	// Somebody else's webhook, or no signature at all: refused without a charge.
+	for range 50 {
+		if c := bad(badSignature, "repository", "1001"); c != 404 {
+			t.Fatalf("a repository's webhook: %d", c)
 		}
-		return g.doFrom(addr, "POST", "/webhooks/github", "", strings.NewReader("{}"), hdr).Code
+		if c := bad(badSignature, "integration", "1002"); c != 404 {
+			t.Fatalf("another App's webhook: %d", c)
+		}
+		if c := bad("", "integration", "1001"); c != 401 {
+			t.Fatalf("no signature: %d", c)
+		}
 	}
 	for i := range 100 {
-		if c := from("192.0.2.1:1", true); c != 202 {
-			t.Fatalf("request %d: %d", i, c)
+		if c, want := bad(badSignature, "integration", "1001"), map[bool]int{true: 401, false: 429}[i < 10]; c != want {
+			t.Fatalf("bad signature %d: %d, want %d", i+1, c, want)
 		}
 	}
-	if c := from("192.0.2.1:1", true); c != 429 {
-		t.Fatalf("request 101: %d", c)
+	g.push(shaA, 202, "deployed:1", 1)
+	if g.lastPush(f.ServiceID).Outcome != store.PushQueued {
+		t.Fatal("no lastPush")
 	}
-	now = now.Add(200 * time.Millisecond)
-	if c := from("192.0.2.1:1", true); c != 202 {
+	// No debt: one refill allows one more, however many were refused.
+	now = now.Add(2 * time.Second)
+	if c := bad(badSignature, "integration", "1001"); c != 401 {
 		t.Fatalf("after one refill: %d", c)
 	}
-	bad := 0
-	for from("192.0.2.2:1", false) == 401 {
-		bad++
+	if c := bad(badSignature, "integration", "1001"); c != 429 {
+		t.Fatalf("second after one refill: %d", c)
 	}
-	if bad != 10 {
-		t.Fatalf("%d bad signatures in a burst of 100, want 10", bad)
-	}
-	// With less than its cost left, a bad signature leaves a debt.
-	for range 99 {
-		from("192.0.2.3:1", true)
-	}
-	if c := from("192.0.2.3:1", false); c != 401 {
-		t.Fatalf("last token: %d", c)
-	}
-	now = now.Add(9 * 200 * time.Millisecond)
-	if c := from("192.0.2.3:1", true); c != 429 {
-		t.Fatalf("in debt: %d", c)
-	}
-	// Login from an address whose webhook bucket is empty still has its token.
-	rec := g.doFrom("192.0.2.2:1", "POST", "/auth/login", "", strings.NewReader(`{"email":"a@b.co","password":"wrongwrong"}`), nil)
+	// Login from that address still has its token.
+	rec := g.doFrom("192.0.2.1:1", "POST", "/auth/login", "", strings.NewReader(`{"email":"a@b.co","password":"wrongwrong"}`), nil)
 	if rec.Code == 429 {
 		t.Fatal("webhooks share the login bucket")
+	}
+}
+
+// Signed deliveries are not counted.
+func TestWebhookSignedDeliveriesUnlimited(t *testing.T) {
+	g := newWebhookHarness(t)
+	now := time.Now()
+	g.srv.webhookLimit.now = func() time.Time { return now }
+	for i := range 150 {
+		if c := g.deliver("star", newDelivery(), []byte("{}")).Code; c != 202 {
+			t.Fatalf("delivery %d: %d", i+1, c)
+		}
 	}
 }
 
@@ -550,7 +578,7 @@ func TestWebhookEventsWithoutWork(t *testing.T) {
 	g.want(g.deliver("ping", newDelivery(), mapped(t, "ping.json", nil)), 200, "pong", 0)
 	g.want(g.deliver("star", newDelivery(), []byte(`not json`)), 202, "ignored_event", 0)
 	g.want(g.deliver("installation", newDelivery(), mapped(t, "installation_deleted.json", func(m map[string]any) { m["action"] = "created" })), 202, "ignored_action", 0)
-	g.want(g.deliver("installation_repositories", newDelivery(), mapped(t, "installation_repositories_removed.json", func(m map[string]any) { m["action"] = "added" })), 202, "ignored_action", 0)
+	g.want(g.deliver("installation_repositories", newDelivery(), mapped(t, "installation_repositories_removed.json", func(m map[string]any) { m["action"] = "other" })), 202, "ignored_action", 0)
 	if g.deliveries() != 4 {
 		t.Fatal("not every delivery is recorded")
 	}
@@ -568,7 +596,7 @@ func TestWebhookMetricOutcomes(t *testing.T) {
 	g := newWebhookHarness(t)
 	g.linked()
 	g.push(shaA, 202, "deployed:1", 1)
-	g.send(map[string]string{"X-GitHub-Event": "evil"}, []byte("{}"))
+	g.send(map[string]string{"X-GitHub-Event": "evil", "X-Hub-Signature-256": badSignature}, []byte("{}"))
 	rec := httptest.NewRecorder()
 	g.metrics.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
 	for _, w := range []string{`{event="push",outcome="deployed"} 1`, `{event="unverified",outcome="invalid_signature"} 1`} {
@@ -613,6 +641,7 @@ func TestWebhookInvalidatesCachedToken(t *testing.T) {
 		"suspend":   {"installation", "installation_deleted.json", "suspend", "installation_suspended", 2},
 		"removed":   {"installation_repositories", "installation_repositories_removed.json", "removed", "repos_removed", 2},
 		"unsuspend": {"installation", "installation_deleted.json", "unsuspend", "installation_unsuspended", 2},
+		"added":     {"installation_repositories", "installation_repositories_removed.json", "added", "repos_added", 2},
 		"created":   {"installation", "installation_deleted.json", "created", "ignored_action", 1},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -851,20 +880,24 @@ func TestWebhookConcurrentSameDelivery(t *testing.T) {
 	}
 }
 
-// failDeployments makes the next n Deployment inserts fail with an error
-// code. A sequence counts them because it survives the rollback.
-func (g webhookHarness) failDeployments(n int, code string) (attempts func() int, stop func()) {
+// failWrites makes the next n INSERTs or UPDATEs of a table that match when
+// fail with an error code. A sequence counts them: it survives the rollback.
+func (g webhookHarness) failWrites(n int, code, op, table, when string) (attempts func() int, stop func()) {
 	g.t.Helper()
 	stop = func() {
-		g.exec(`DROP TRIGGER IF EXISTS wh_fail ON "Deployment"; DROP FUNCTION IF EXISTS wh_fail(); DROP SEQUENCE IF EXISTS wh_tries`)
+		g.exec(fmt.Sprintf(`DROP TRIGGER IF EXISTS wh_fail ON %q; DROP FUNCTION IF EXISTS wh_fail(); DROP SEQUENCE IF EXISTS wh_tries`, table))
 	}
 	stop()
 	g.exec(fmt.Sprintf(`CREATE SEQUENCE wh_tries;
 		CREATE FUNCTION wh_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
 		  IF nextval('wh_tries') <= %d THEN RAISE EXCEPTION 'forced' USING ERRCODE = '%s'; END IF; RETURN NEW; END $$;
-		CREATE TRIGGER wh_fail BEFORE INSERT ON "Deployment" FOR EACH ROW EXECUTE FUNCTION wh_fail()`, n, code))
+		CREATE TRIGGER wh_fail BEFORE %s ON %q FOR EACH ROW WHEN (%s) EXECUTE FUNCTION wh_fail()`, n, code, op, table, when))
 	g.t.Cleanup(stop)
 	return func() int { return g.count(`SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM wh_tries`) }, stop
+}
+
+func (g webhookHarness) failDeployments(n int, code string) (attempts func() int, stop func()) {
+	return g.failWrites(n, code, "INSERT", "Deployment", "true")
 }
 
 // A push is never lost: a deadlock or serialization failure is tried again,
@@ -919,6 +952,8 @@ func TestWebhookSurvivesClientDisconnect(t *testing.T) {
 	req.Header.Set("X-GitHub-Event", "push")
 	req.Header.Set("X-GitHub-Delivery", newDelivery())
 	req.Header.Set("X-Hub-Signature-256", sign(body))
+	req.Header.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
+	req.Header.Set("X-GitHub-Hook-Installation-Target-ID", "1001")
 	g.h.ServeHTTP(httptest.NewRecorder(), req)
 	if len(g.deployments(f.ServiceID)) != 1 {
 		t.Fatal("the push was lost")
@@ -928,3 +963,259 @@ func TestWebhookSurvivesClientDisconnect(t *testing.T) {
 type readerFunc func([]byte) (int, error)
 
 func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+// T6-3: a push keeps its arrival time through a retry. A arrives, is rolled
+// back by deadlocks and commits after the newer B, which must stay the
+// newest.
+func TestWebhookRetryKeepsArrivalOrder(t *testing.T) {
+	g := newWebhookHarness(t)
+	f := g.linked()
+	attempts, _ := g.failWrites(4, "40P01", "INSERT", "Deployment", `NEW."commitSha" = '`+shaA+`'`)
+	done := make(chan *httptest.ResponseRecorder)
+	bodyA := pushOf(t, shaA, "older")
+	go func() { done <- g.deliver("push", newDelivery(), bodyA) }()
+	for attempts() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(5 * time.Millisecond) // createdAt has millisecond precision
+	g.push(shaB, 202, "deployed:1", 1)
+	if n := attempts(); n >= 5 {
+		t.Fatal("A committed before B: the test proves nothing")
+	}
+	g.want(<-done, 202, "deployed:1", 1)
+	ds := g.deployments(f.ServiceID)
+	if len(ds) != 2 || ds[0].CommitSha != shaB || ds[0].Status != store.StatusQueued || len(ds[0].Warnings) != 0 || !ds[1].CreatedAt.Before(ds[0].CreatedAt.Time) {
+		t.Fatalf("deployments, newest first: %+v", ds)
+	}
+	if lp := g.lastPush(f.ServiceID); lp.Sha != shaB || lp.DeploymentID == nil || *lp.DeploymentID != ds[0].ID || !lp.At.Equal(ds[0].CreatedAt.Time) {
+		t.Fatalf("lastPush %+v, newest created %s", lp, ds[0].CreatedAt)
+	}
+}
+
+// Ruling: the same commit again leaves its lastPush alone.
+func TestDuplicateOfTheLastPushKeepsIt(t *testing.T) {
+	g := newWebhookHarness(t)
+	f := g.linked()
+	g.push(shaA, 202, "deployed:1", 1)
+	before := g.lastPush(f.ServiceID)
+	g.push(shaA, 202, "duplicate_commit", 0)
+	if after := g.lastPush(f.ServiceID); after.Outcome != store.PushQueued || after.DeploymentID == nil || *after.DeploymentID != *before.DeploymentID || !after.At.Equal(before.At) {
+		t.Fatalf("lastPush %+v, was %+v", after, before)
+	}
+}
+
+// T6-4: a push holding the services' locks does not fail the user's request.
+func TestUserRequestsRetryDeadlock(t *testing.T) {
+	for name, c := range map[string]struct {
+		when         string
+		method, path string
+		body         func(serviceID string) any
+		status       int
+	}{
+		"disconnect": {`NEW."githubInstallationId" IS NULL`, "DELETE", "/github/installations/77", nil, 204},
+		"canvas save": {"true", "PUT", "/projects/{p}/canvas", func(id string) any {
+			return map[string]any{"services": []map[string]any{{"id": id, "positionX": 1, "positionY": 2}}}
+		}, 200},
+		"auto-layout": {"true", "POST", "/projects/{p}/canvas/auto-layout", nil, 200},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newWebhookHarness(t)
+			f := g.linked()
+			attempts, _ := g.failWrites(2, "40P01", "UPDATE", "Service", c.when)
+			var body any
+			if c.body != nil {
+				body = c.body(f.ServiceID)
+			}
+			expectStatus(t, g.do(c.method, strings.Replace(c.path, "{p}", f.ProjectID, 1), g.token(f.UserID), body), c.status)
+			if n := attempts(); n != 3 {
+				t.Fatalf("%d attempts", n)
+			}
+		})
+	}
+}
+
+// I-2: what the operator sees of a wrong secret or content type, without
+// anything of the request.
+func TestWebhookWarnings(t *testing.T) {
+	g := newWebhookHarness(t)
+	form := []byte("payload=%7B%22ref%22%7D")
+	expectError(t, g.deliver("push", newDelivery(), form), 400, "invalid_request")
+	log := g.logs.String()
+	if strings.Count(log, "level=WARN") != 1 || !strings.Contains(log, "application/json") || strings.Contains(log, "payload") {
+		t.Fatalf("log %s", log)
+	}
+	g.logs.Reset()
+	for range 20 {
+		g.send(map[string]string{"X-GitHub-Event": "push", "X-GitHub-Delivery": "header-text", "X-Hub-Signature-256": badSignature}, form)
+	}
+	log = g.logs.String()
+	if strings.Count(log, "level=WARN") != 1 || !strings.Contains(log, "GITHUB_WEBHOOK_SECRET") || strings.Contains(log, "header-text") ||
+		strings.Contains(log, "payload") || strings.Contains(log, badSignature) {
+		t.Fatalf("log %s", log)
+	}
+}
+
+// slowServer is the API on a real connection, behind a trusted proxy so a
+// test can choose the client address. open starts a request that declares a
+// 5 MiB body and sends all but its last byte.
+func (g webhookHarness) slowServer() (url string, open func(from string) net.Conn) {
+	g.t.Helper()
+	srv := httptest.NewUnstartedServer(nil)
+	srv.Config = NewHTTPServer("", g.h)
+	srv.Start()
+	g.t.Cleanup(srv.Close)
+	return srv.URL, func(from string) net.Conn {
+		c, err := net.Dial("tcp", srv.Listener.Addr().String())
+		if err != nil {
+			g.t.Fatal(err)
+		}
+		g.t.Cleanup(func() { _ = c.Close() })
+		go func() {
+			_, _ = fmt.Fprintf(c, "POST /webhooks/github HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: %s\r\nX-Hub-Signature-256: %s\r\n"+
+				"X-GitHub-Hook-Installation-Target-Type: integration\r\nX-GitHub-Hook-Installation-Target-ID: 1001\r\nContent-Length: %d\r\n\r\n", from, badSignature, 5<<20)
+			_, _ = io.Copy(c, io.LimitReader(zeros{}, 5<<20-1)) // no 5 MiB of its own: the test measures the heap
+		}()
+		return c
+	}
+}
+
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) { clear(p); return len(p), nil }
+
+func trustLoopback(d *Deps) { d.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")} }
+
+func heapMiB() int {
+	var m runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&m)
+	return int(m.HeapAlloc >> 20)
+}
+
+// T6-2: 100 unfinished unsigned bodies, from one address or from 100, hold at
+// most 16 bodies' memory. One address cannot keep others out.
+func TestWebhookUnfinishedBodiesAreBounded(t *testing.T) {
+	for name, many := range map[string]bool{"one address": false, "100 addresses": true} {
+		t.Run(name, func(t *testing.T) {
+			g := newWebhookHarness(t, trustLoopback)
+			f := g.linked()
+			before := heapMiB()
+			_, open := g.slowServer()
+			for i := range 100 {
+				from := "198.51.100.1"
+				if many {
+					from = fmt.Sprintf("198.51.100.%d", i+1)
+				}
+				open(from)
+			}
+			peak := 0
+			for range 20 {
+				time.Sleep(50 * time.Millisecond)
+				peak = max(peak, heapMiB()-before)
+			}
+			t.Logf("live heap +%d MiB", peak)
+			if peak > 120 { // 16 x 5 MiB, and the buffers' spare room
+				t.Fatalf("live heap +%d MiB", peak)
+			}
+			if many {
+				return
+			}
+			start := time.Now()
+			g.push(shaA, 202, "deployed:1", 1)
+			if d := time.Since(start); d > 2*time.Second || len(g.deployments(f.ServiceID)) != 1 {
+				t.Fatalf("the signed push took %s", d)
+			}
+		})
+	}
+}
+
+// Every way out of reading a body gives its slot back.
+func TestWebhookSlotIsReleased(t *testing.T) {
+	g := newWebhookHarness(t, trustLoopback)
+	g.srv.webhookSlots = newBodySlots(1, 1, 300*time.Millisecond, 300*time.Millisecond)
+	slots := g.srv.webhookSlots
+	used := func() int {
+		slots.mu.Lock()
+		defer slots.mu.Unlock()
+		return slots.used + len(slots.addrs)
+	}
+	until := func(what string, want int) {
+		t.Helper()
+		for range 400 {
+			if used() == want {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("%s: slots %d, want %d", what, used(), want)
+	}
+	hdr := map[string]string{"X-Hub-Signature-256": badSignature, "X-GitHub-Hook-Installation-Target-Type": "integration", "X-GitHub-Hook-Installation-Target-ID": "1001"}
+	raw := func(body io.Reader) int { return g.doRaw("POST", "/webhooks/github", "", body, hdr).Code }
+
+	if c := raw(readerFunc(func([]byte) (int, error) { panic("read") })); c != 500 {
+		t.Fatalf("panic: %d", c)
+	}
+	until("panic", 0)
+	if c := raw(readerFunc(func([]byte) (int, error) { return 0, io.ErrUnexpectedEOF })); c != 400 {
+		t.Fatalf("read error: %d", c)
+	}
+	until("read error", 0)
+	if c := raw(io.LimitReader(readerFunc(func(p []byte) (int, error) { return len(p), nil }), 5<<20+1)); c != 413 {
+		t.Fatalf("undeclared oversize: %d", c)
+	}
+	until("oversize", 0)
+	g.want(g.deliver("ping", newDelivery(), []byte("{}")), 200, "pong", 0)
+	until("signed", 0)
+
+	slots.read = time.Minute
+	_, open := g.slowServer()
+	c := open("198.51.100.1")
+	until("slow sender", 2)
+	start := time.Now()
+	expectError(t, g.deliver("ping", newDelivery(), []byte("{}")), 503, "webhook_busy")
+	if d := time.Since(start); d < 250*time.Millisecond || d > 2*time.Second {
+		t.Fatalf("waited %s for a slot", d)
+	}
+	_ = c.Close()
+	until("client hung up", 0)
+
+	slots.read = 300 * time.Millisecond
+	c = open("198.51.100.1")
+	until("slow sender", 2)
+	res, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil || res.StatusCode != 408 {
+		t.Fatalf("read deadline: %v %v", res, err)
+	}
+	until("read deadline", 0)
+
+	// A waiting delivery gets the slot as soon as it is free.
+	release, _ := slots.acquire(context.Background(), "x")
+	time.AfterFunc(50*time.Millisecond, release)
+	g.want(g.deliver("ping", newDelivery(), []byte("{}")), 200, "pong", 0)
+}
+
+// A declared length over the cap is refused without waiting for a slot.
+func TestWebhookDeclaredLength(t *testing.T) {
+	g := newWebhookHarness(t)
+	g.srv.webhookSlots = newBodySlots(0, 0, time.Minute, time.Minute)
+	expectError(t, g.deliver("push", newDelivery(), make([]byte, 5<<20+1)), 413, "request_too_large")
+}
+
+// One address holds at most 4 of the 16 slots.
+func TestBodySlotsPerAddress(t *testing.T) {
+	b := newBodySlots(webhookSlots, webhookAddrSlots, time.Millisecond, 0)
+	got := 0
+	for _, addr := range []string{"a", "b", "c", "d", "e"} {
+		for range 5 {
+			if _, ok := b.acquire(context.Background(), addr); ok {
+				got++
+			}
+		}
+		if addr == "a" && got != 4 {
+			t.Fatalf("one address took %d slots", got)
+		}
+	}
+	if got != 16 {
+		t.Fatalf("%d slots taken", got)
+	}
+}

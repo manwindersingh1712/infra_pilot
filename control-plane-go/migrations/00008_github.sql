@@ -29,6 +29,9 @@ ALTER TABLE "Service"
   ADD COLUMN "lastPush" JSONB;
 CREATE INDEX "Service_github_push_idx" ON "Service"("githubRepoId", "branch")
   WHERE "deletedAt" IS NULL AND "githubRepoId" IS NOT NULL;
+-- The push cap, disconnects, uninstalls and the foreign key's SET NULL.
+CREATE INDEX "Service_githubInstallationId_idx" ON "Service"("githubInstallationId")
+  WHERE "githubInstallationId" IS NOT NULL;
 
 ALTER TABLE "Deployment"
   ADD COLUMN "trigger" TEXT NOT NULL DEFAULT 'manual' CHECK ("trigger" IN ('manual','push')),
@@ -50,6 +53,7 @@ CREATE INDEX "GithubDelivery_receivedAt_idx" ON "GithubDelivery"("receivedAt");
 -- services keep their repo URL and branch.
 DROP TABLE "GithubDelivery";
 ALTER TABLE "Deployment" DROP COLUMN "sourceRepo", DROP COLUMN "commitAuthor", DROP COLUMN "commitMessage", DROP COLUMN "trigger";
+DROP INDEX "Service_githubInstallationId_idx";
 DROP INDEX "Service_github_push_idx";
 ALTER TABLE "Service" DROP COLUMN "lastPush", DROP COLUMN "autoDeploy",
   DROP COLUMN "githubInstallationId", DROP COLUMN "githubRepoId";

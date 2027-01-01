@@ -75,6 +75,14 @@ func isRetryable(err error) bool {
 	return errors.As(err, &pgErr) && (pgErr.Code == "40001" || pgErr.Code == "40P01")
 }
 
+// Now is the database clock as "createdAt" columns read it: UTC (db.Connect
+// fixes the session time zone), in milliseconds.
+func (s *Store) Now(ctx context.Context) (time.Time, error) {
+	var t time.Time
+	err := s.db.QueryRow(ctx, `SELECT LOCALTIMESTAMP(3)`).Scan(&t)
+	return t, err
+}
+
 func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 
 func isUniqueViolation(err error) bool {

@@ -317,7 +317,10 @@ func (s *Server) disconnectGitHub(w http.ResponseWriter, r *http.Request) {
 	raw := r.PathValue("installationId")
 	id, err := strconv.ParseInt(raw, 10, 64)
 	if err == nil && id > 0 && strconv.FormatInt(id, 10) == raw {
-		err = s.Store.UnlinkInstallation(r.Context(), userID(r), id)
+		// Retried: a push locks the same services in another order (T6-4).
+		err = s.Store.InTxRetry(r.Context(), func(tx *store.Store) error {
+			return tx.UnlinkInstallation(r.Context(), userID(r), id)
+		})
 	} else {
 		err = store.ErrNotFound
 	}

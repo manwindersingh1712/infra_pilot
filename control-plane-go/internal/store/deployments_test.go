@@ -838,6 +838,15 @@ func TestQueueDeploymentMatchesManualPath(t *testing.T) {
 	}
 }
 
+func dbNow(t *testing.T, st *store.Store) time.Time {
+	t.Helper()
+	now, err := st.Now(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return now
+}
+
 const pushSHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9001122334"
 
 // CTO-5: a newer push fails only the service's queued push deployments,
@@ -872,7 +881,7 @@ func TestSupersedeQueuedPushOnlyQueuedPush(t *testing.T) {
 		}
 	}
 
-	if n, err := st.SupersedeQueuedPush(ctx, f.ServiceID, pushSHA); err != nil || n != 3 {
+	if n, err := st.SupersedeQueuedPush(ctx, f.ServiceID, pushSHA, dbNow(t, st)); err != nil || n != 3 {
 		t.Fatalf("superseded %d, %v, want 3", n, err)
 	}
 	const msg = "Superseded by a newer push (a1b2c3d)."
@@ -895,7 +904,7 @@ func TestSupersedeQueuedPushOnlyQueuedPush(t *testing.T) {
 	if d, _ := st.GetDeployment(ctx, full.ID); d.Status != store.StatusFailed || len(d.Warnings) != store.MaxDeploymentWarnings {
 		t.Errorf("row at the warnings cap: %s, %d warnings", d.Status, len(d.Warnings))
 	}
-	if n, err := st.SupersedeQueuedPush(ctx, f.ServiceID, pushSHA); err != nil || n != 0 {
+	if n, err := st.SupersedeQueuedPush(ctx, f.ServiceID, pushSHA, dbNow(t, st)); err != nil || n != 0 {
 		t.Fatalf("second supersede = %d, %v, want 0", n, err)
 	}
 }
@@ -1078,11 +1087,12 @@ func TestSupersedeQueuedPushSparesRowsNewerThanTheTransaction(t *testing.T) {
 				if _, err = tx.PushTargets(ctx, 55, "main"); err != nil {
 					return d, err
 				}
-				if _, err = tx.SupersedeQueuedPush(ctx, f.ServiceID, sha); err != nil {
+				arrived := dbNow(t, tx) // the transaction's start
+				if _, err = tx.SupersedeQueuedPush(ctx, f.ServiceID, sha, arrived); err != nil {
 					return d, err
 				}
 				return tx.QueueDeployment(ctx, store.QueueInput{ServiceID: f.ServiceID, Ref: sha,
-					Event: store.EventBuildRequested, Trigger: store.TriggerPush})
+					Event: store.EventBuildRequested, Trigger: store.TriggerPush, CreatedAt: arrived})
 			}
 			var a, b, manual store.Deployment
 			tick()

@@ -94,11 +94,15 @@ const sourceRepoOf = `(regexp_match(regexp_replace(s."repoUrl", '(\.git)?/*$', '
 		        '^https://github\.com/([A-Za-z0-9_-]+/[A-Za-z0-9._-]+)$', 'i'))[1]`
 
 func (s *Store) insertDeployment(ctx context.Context, in QueueInput) (Deployment, error) {
+	var created *time.Time
+	if !in.CreatedAt.IsZero() {
+		created = &in.CreatedAt
+	}
 	return scanDeployment(s.db.QueryRow(ctx,
-		`INSERT INTO "Deployment" ("id", "serviceId", "commitSha", "status", "trigger", "commitMessage", "commitAuthor", "sourceRepo", "updatedAt")
-		 SELECT $1, s."id", $3, 'queued', $4, $5, $6, `+sourceRepoOf+`, now() FROM "Service" s
+		`INSERT INTO "Deployment" ("id", "serviceId", "commitSha", "status", "trigger", "commitMessage", "commitAuthor", "sourceRepo", "createdAt", "updatedAt")
+		 SELECT $1, s."id", $3, 'queued', $4, $5, $6, `+sourceRepoOf+`, COALESCE($7, LOCALTIMESTAMP(3)), now() FROM "Service" s
 		 WHERE s."id" = $2 AND s."deletedAt" IS NULL RETURNING `+deploymentCols,
-		cuid.New(), in.ServiceID, in.Ref, in.Trigger, commitText(in.CommitMessage), commitText(in.CommitAuthor)))
+		cuid.New(), in.ServiceID, in.Ref, in.Trigger, commitText(in.CommitMessage), commitText(in.CommitAuthor), created))
 }
 
 // QueueInput is one deployment to queue. Ref is the requested revision
@@ -108,6 +112,9 @@ func (s *Store) insertDeployment(ctx context.Context, in QueueInput) (Deployment
 type QueueInput struct {
 	ServiceID, Ref, Event, Trigger string
 	CommitMessage, CommitAuthor    *string
+	// CreatedAt is when a push arrived (Now), which orders deployments; zero
+	// means the start of the transaction.
+	CreatedAt time.Time
 }
 
 // QueueDeployment inserts a queued deployment and the outbox event that
@@ -136,22 +143,20 @@ const supersededByManual = "Superseded by a newer deployment."
 // dedupe rules) and returns how many (CTO-5). Queued covers a built row
 // waiting for ClaimDeploy, too: MarkBuilt returns rows to queued. Building
 // rows and manual deployments are untouched, and so is a row that is not
-// older than this transaction: "createdAt" defaults to the inserting
-// transaction's start, so a delivery that started later but took the service
-// lock first is newer, exactly as supersededBy orders them (review T1-1).
-// LOCALTIMESTAMP(3) is that same default (transaction start, session time
-// zone, which db.Connect fixes to UTC, rounded to milliseconds). Call it in
-// the transaction that holds the service's lock (PushTargets), before
+// older than arrived, the new push's QueueInput.CreatedAt: a delivery that
+// arrived later but took the service lock first, or committed while this one
+// was retried, is newer, exactly as supersededBy orders them (reviews T1-1,
+// T6-3). Call it in the transaction that holds the service's lock (PushTargets), before
 // QueueDeployment; ClaimDeploy takes the same lock.
-func (s *Store) SupersedeQueuedPush(ctx context.Context, serviceID, newSha string) (int, error) {
+func (s *Store) SupersedeQueuedPush(ctx context.Context, serviceID, newSha string, arrived time.Time) (int, error) {
 	tag, err := s.db.Exec(ctx,
 		`UPDATE "Deployment" SET "status" = 'failed', "updatedAt" = now(),
 		        "warnings" = CASE WHEN jsonb_array_length("warnings") < $4
 		                           AND NOT "warnings" @> jsonb_build_array(left($2::text, $3))
 		                     THEN "warnings" || to_jsonb(left($2::text, $3)) ELSE "warnings" END
 		 WHERE "serviceId" = $1 AND "trigger" = 'push' AND "status" = 'queued'
-		   AND "createdAt" < LOCALTIMESTAMP(3)`,
-		serviceID, supersededByPush(newSha), MaxDeploymentWarningChars, MaxDeploymentWarnings)
+		   AND "createdAt" < $5`,
+		serviceID, supersededByPush(newSha), MaxDeploymentWarningChars, MaxDeploymentWarnings, arrived)
 	return int(tag.RowsAffected()), err
 }
 

@@ -9,6 +9,8 @@ import (
 	"net/netip"
 	"time"
 
+	"golang.org/x/time/rate"
+
 	"infrapilot/internal/auth"
 	"infrapilot/internal/logs"
 	"infrapilot/internal/metrics"
@@ -82,8 +84,13 @@ type Server struct {
 	githubListLimit *ipLimiter
 	githubLinkLimit *ipLimiter
 	githubTokens    *githubCache // tokens and lists; nil while GitHub is off
-	webhookLimit    *ipLimiter   // POST /webhooks/github (Plan 5 Task 6)
-	streams         *streamSlots
+	// POST /webhooks/github (Plan 5 Task 6): webhookLimit counts bad
+	// signatures only. The two logs are written at most once a minute.
+	webhookLimit   *ipLimiter
+	webhookSlots   *bodySlots
+	webhookBadLog  *rate.Sometimes
+	webhookBusyLog *rate.Sometimes
+	streams        *streamSlots
 }
 
 // newServer builds the Server with its two rate limiters (defaults applied).
@@ -120,7 +127,10 @@ func newServer(d Deps) *Server {
 		githubListLimit:    newIPLimiter(githubListBurst, githubListEvery),
 		githubLinkLimit:    newIPLimiter(githubLinkBurst, githubLinkEvery),
 		githubTokens:       tokens,
-		webhookLimit:       lim(webhookBurst, webhookEvery),
+		webhookLimit:       lim(webhookBadBurst, webhookBadEvery),
+		webhookSlots:       newBodySlots(webhookSlots, webhookAddrSlots, webhookSlotWait, webhookReadTime),
+		webhookBadLog:      &rate.Sometimes{Interval: time.Minute},
+		webhookBusyLog:     &rate.Sometimes{Interval: time.Minute},
 		streams:            newStreamSlots(d.Stream)}
 }
 
@@ -205,9 +215,9 @@ func (s *Server) routes(mux router) {
 	mux.Handle("GET /github/repos", s.private(s.needsGitHub(userLimited(s.githubListLimit, s.listGithubRepos))))
 	mux.Handle("GET /github/repos/{repoId}/branches", s.private(s.needsGitHub(userLimited(s.githubListLimit, s.listGithubBranches))))
 
-	// Plan 5 Task 6: no Bearer token, GitHub signs the body. Its own
-	// per-address bucket, where a bad signature costs more.
-	mux.HandleFunc("POST /webhooks/github", s.needsGitHub(s.webhookLimit.wrap(http.HandlerFunc(s.githubWebhook)).ServeHTTP))
+	// Plan 5 Task 6: no Bearer token, GitHub signs the body. The handler
+	// limits bad signatures itself: a signed push is never refused for them.
+	mux.HandleFunc("POST /webhooks/github", s.needsGitHub(s.githubWebhook))
 
 	mux.Handle("GET /deployments", s.private(s.listDeployments))
 

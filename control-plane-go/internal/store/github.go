@@ -222,7 +222,7 @@ type PushTarget struct {
 	ServiceID         string
 	OwnerUserID       string
 	InstallationID    *int64
-	InstallationOwner *string // nil without a live installation
+	InstallationOwner *string // nil without an installation that is neither removed nor suspended
 	AutoDeploy        bool
 	ServiceType       string
 }
@@ -235,7 +235,7 @@ func (s *Store) PushTargets(ctx context.Context, repoID int64, branch string) ([
 	rows, err := s.db.Query(ctx,
 		`SELECT s."id", p."ownerUserId", s."githubInstallationId", i."userId", s."autoDeploy", s."serviceType"::text
 		 FROM "Service" s JOIN "Project" p ON p."id" = s."projectId"
-		 LEFT JOIN "GithubInstallation" i ON i."installationId" = s."githubInstallationId" AND i."removedAt" IS NULL
+		 LEFT JOIN "GithubInstallation" i ON i."installationId" = s."githubInstallationId" AND i."removedAt" IS NULL AND i."suspendedAt" IS NULL
 		 WHERE s."githubRepoId" = $1 AND s."branch" = $2 AND s."deletedAt" IS NULL
 		 ORDER BY s."id" FOR NO KEY UPDATE OF s`, repoID, branch)
 	return collect(rows, err, func(row pgx.Row) (PushTarget, error) {
@@ -286,8 +286,9 @@ type LastPush struct {
 }
 
 // SetLastPush stores lp on a live service, unless a push that arrived later
-// (At) is stored already: two deliveries can take the service's lock in the
-// other order. A missing or deleted service is ErrNotFound. Only for a
+// (At) is stored already (two deliveries can take the service's lock in the
+// other order) or lp is a duplicate of the stored push's own commit, whose
+// outcome still holds. A missing or deleted service is ErrNotFound. Only for a
 // service whose owner holds the installation that pushed (CTO-4, T1-2).
 func (s *Store) SetLastPush(ctx context.Context, serviceID string, lp LastPush) error {
 	lp.At = lp.At.UTC()
@@ -297,7 +298,9 @@ func (s *Store) SetLastPush(ctx context.Context, serviceID string, lp LastPush) 
 	}
 	tag, err := s.db.Exec(ctx,
 		`UPDATE "Service" SET "lastPush" = CASE
-		   WHEN ("lastPush"->>'at')::timestamptz > ($2::jsonb->>'at')::timestamptz THEN "lastPush" ELSE $2::jsonb END
+		   WHEN ("lastPush"->>'at')::timestamptz > ($2::jsonb->>'at')::timestamptz THEN "lastPush"
+		   WHEN $2::jsonb->>'outcome' = '`+PushDuplicateCommit+`' AND "lastPush"->>'sha' = $2::jsonb->>'sha' THEN "lastPush"
+		   ELSE $2::jsonb END
 		 WHERE "id" = $1 AND "deletedAt" IS NULL`, serviceID, string(b))
 	return rowRequired(tag, err)
 }

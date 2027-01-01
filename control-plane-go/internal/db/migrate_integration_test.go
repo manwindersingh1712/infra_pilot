@@ -1029,6 +1029,12 @@ func TestMigration00008Github(t *testing.T) {
 		exec(`UPDATE "Service" SET "githubRepoId" = 6000000000, "githubInstallationId" = 5000000000 WHERE "id" = 's1'`)
 		exec(`INSERT INTO "GithubDelivery" ("deliveryId","event","outcome") VALUES ('x1','push','received')`)
 		refused(`INSERT INTO "GithubDelivery" ("deliveryId","event","outcome") VALUES ('x1','push','received')`)
+		// Every lookup by installation, the foreign key's included, is indexed (T6-6).
+		var idx string
+		if err := pool.QueryRow(ctx, `SELECT indexdef FROM pg_indexes WHERE indexname = 'Service_githubInstallationId_idx'`).Scan(&idx); err != nil ||
+			!strings.Contains(idx, `("githubInstallationId") WHERE ("githubInstallationId" IS NOT NULL)`) {
+			t.Fatalf("installation index: %q, %v", idx, err)
+		}
 		exec(`DELETE FROM "GithubInstallation"`)
 		if err := pool.QueryRow(ctx, `SELECT "githubRepoId", "githubInstallationId" FROM "Service" WHERE "id" = 's1'`).
 			Scan(&repoID, &instID); err != nil || repoID == nil || instID != nil {

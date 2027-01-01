@@ -3,10 +3,13 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,14 +18,19 @@ import (
 )
 
 const (
-	// Per client address (CTO-9): 300/min, burst 100. GitHub's hook addresses
-	// are shared by all installations. A bad signature costs 10.
-	webhookEvery            = 200 * time.Millisecond
-	webhookBurst            = 100
-	webhookBadSignatureCost = 10
-	webhookMaxBody          = 5 << 20
-	// webhookTimeout bounds the work after the body was read, below the
-	// server's 30 s WriteTimeout.
+	// Bad signatures per client address: 30/min, burst 10. Signed deliveries
+	// are not counted: GitHub's addresses are shared with everybody's webhooks
+	// (T6-1).
+	webhookBadEvery = 2 * time.Second
+	webhookBadBurst = 10
+	webhookMaxBody  = 5 << 20
+	// At most webhookSlots bodies are in memory at once (T6-2), and
+	// webhookAddrSlots of one client address.
+	webhookSlots     = 16
+	webhookAddrSlots = 4
+	webhookSlotWait  = 5 * time.Second
+	webhookReadTime  = 10 * time.Second
+	// webhookTimeout bounds the work after the body was read.
 	webhookTimeout = 20 * time.Second
 	// At most pushLimit push deployments per installation in pushWindow.
 	pushWindow = 10 * time.Minute
@@ -42,11 +50,13 @@ const (
 	whSuspended         = "installation_suspended"
 	whUnsuspended       = "installation_unsuspended"
 	whReposRemoved      = "repos_removed"
+	whReposAdded        = "repos_added"
 	whPong              = "pong"
 	whDeployed          = "deployed"
 )
 
 var (
+	signatureShape    = regexp.MustCompile(`\Asha256=[0-9a-f]{64}\z`)
 	deliveryIDShape   = regexp.MustCompile(`\A[0-9a-f-]{36}\z`)
 	webhookEventShape = regexp.MustCompile(`\A[a-z_]{1,64}\z`)
 	pushShaShape      = regexp.MustCompile(`\A([0-9a-f]{40}|[0-9a-f]{64})\z`)
@@ -62,72 +72,52 @@ type webhookResult struct {
 
 // webhookWork handles a parsed delivery in its transaction. It may run more
 // than once (InTxRetry), so it only writes through tx.
-type webhookWork func(ctx context.Context, tx *store.Store) (webhookResult, error)
+// arrived is the same every time.
+type webhookWork func(ctx context.Context, tx *store.Store, arrived time.Time) (webhookResult, error)
+
+// webhookDelivery is a signed delivery, parsed. It does not hold the body.
+type webhookDelivery struct {
+	id, event      string
+	installationID int64
+	work           webhookWork
+}
 
 // githubWebhook is POST /webhooks/github. The signature is the only
-// credential, so it is checked over the raw body before the body, or any
-// other header, is looked at. The delivery and everything it does commit
-// together: a failed delivery is not recorded and can be sent again. The
-// body, the headers and the signature are never logged.
+// credential. The delivery and everything it does commit together: a failed
+// delivery is not recorded and can be sent again. The body, the headers and
+// the signature are never logged.
 func (s *Server) githubWebhook(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, webhookMaxBody))
-	if err != nil {
-		s.Metrics.GithubWebhook("", "unreadable_body")
-		writeDecodeError(w, err, "invalid_request")
+	d, ok := s.readWebhook(w, r)
+	if !ok {
 		return
 	}
-	if !github.VerifySignature(s.GitHub.WebhookSecret, body, r.Header.Get("X-Hub-Signature-256")) {
-		// The limiter took one token already.
-		s.webhookLimit.charge(requestClientKey(r, s.webhookLimit.trusted), webhookBadSignatureCost-1)
-		s.Metrics.GithubWebhook("", "invalid_signature")
-		writeError(w, http.StatusUnauthorized, "invalid_signature")
-		return
-	}
-	event, deliveryID := r.Header.Get("X-GitHub-Event"), r.Header.Get("X-GitHub-Delivery")
-	if !webhookEventShape.MatchString(event) || !deliveryIDShape.MatchString(deliveryID) {
-		s.Metrics.GithubWebhook("", "invalid_request")
-		writeError(w, http.StatusBadRequest, "invalid_request")
-		return
-	}
-	installationID, work, err := parseWebhook(event, body)
-	if err != nil {
-		s.Metrics.GithubWebhook(event, "invalid_request")
-		writeError(w, http.StatusBadRequest, "invalid_request")
-		return
-	}
+	// The wait for a slot and the read used up part of the server's
+	// WriteTimeout.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(webhookTimeout + 5*time.Second))
 
 	// GitHub does not send a delivery again by itself, so its hanging up
 	// must not undo one.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), webhookTimeout)
 	defer cancel()
 	var res webhookResult
-	err = s.Store.InTxRetry(ctx, func(tx *store.Store) error {
-		res = webhookResult{outcome: whDuplicateDelivery}
-		var inst *int64
-		if installationID != 0 {
-			inst = &installationID
-		}
-		fresh, err := tx.RecordDelivery(ctx, deliveryID, event, inst, "received")
-		if err != nil || !fresh {
-			return err
-		}
-		if res, err = work(ctx, tx); err != nil {
-			return err
-		}
-		return tx.SetDeliveryOutcome(ctx, deliveryID, res.outcome)
-	})
+	// Taken once, so a retry does not make the push newer than one that came
+	// meanwhile (T6-3).
+	arrived, err := s.Store.Now(ctx)
+	if err == nil {
+		res, err = s.applyWebhook(ctx, d, arrived)
+	}
 	if err != nil {
-		s.Metrics.GithubWebhook(event, "error")
-		s.Log.Error("github webhook failed", "deliveryId", deliveryID, "event", event, "requestId", requestID(r), "err", err)
+		s.Metrics.GithubWebhook(d.event, "error")
+		s.Log.Error("github webhook failed", "deliveryId", d.id, "event", d.event, "requestId", requestID(r), "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
 	if res.accessChanged {
-		s.githubTokens.Invalidate(installationID) // after the commit (T2-3)
+		s.githubTokens.Invalidate(d.installationID) // after the commit (T2-3)
 	}
 	label, _, _ := strings.Cut(res.outcome, ":")
-	s.Metrics.GithubWebhook(event, label)
-	s.Log.Info("github webhook", "deliveryId", deliveryID, "event", event, "outcome", res.outcome, "deployments", res.deployments)
+	s.Metrics.GithubWebhook(d.event, label)
+	s.Log.Info("github webhook", "deliveryId", d.id, "event", d.event, "outcome", res.outcome, "deployments", res.deployments)
 	status := http.StatusAccepted
 	if res.outcome == whDuplicateDelivery || res.outcome == whPong {
 		status = http.StatusOK
@@ -135,11 +125,99 @@ func (s *Server) githubWebhook(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, map[string]any{"outcome": res.outcome, "deployments": res.deployments})
 }
 
+// applyWebhook records the delivery and does its work in one transaction.
+func (s *Server) applyWebhook(ctx context.Context, d webhookDelivery, arrived time.Time) (res webhookResult, err error) {
+	var inst *int64
+	if d.installationID != 0 {
+		inst = &d.installationID
+	}
+	err = s.Store.InTxRetry(ctx, func(tx *store.Store) error {
+		res = webhookResult{outcome: whDuplicateDelivery}
+		fresh, err := tx.RecordDelivery(ctx, d.id, d.event, inst, "received")
+		if err != nil || !fresh {
+			return err
+		}
+		if res, err = d.work(ctx, tx, arrived); err != nil {
+			return err
+		}
+		return tx.SetDeliveryOutcome(ctx, d.id, res.outcome)
+	})
+	return res, err
+}
+
+// readWebhook reads, authenticates and parses a delivery, or answers the
+// request and returns false. Cheapest check first, and nothing before the
+// signature touches the body's text or the database. It holds a body slot
+// from the first byte until it returns, so no body outlives its slot.
+func (s *Server) readWebhook(w http.ResponseWriter, r *http.Request) (d webhookDelivery, ok bool) {
+	refuse := func(status int, event, outcome, code string) (webhookDelivery, bool) {
+		s.Metrics.GithubWebhook(event, outcome)
+		writeError(w, status, code)
+		return webhookDelivery{}, false
+	}
+	signature := r.Header.Get("X-Hub-Signature-256")
+	if !signatureShape.MatchString(signature) {
+		return refuse(http.StatusUnauthorized, "", "invalid_signature", "invalid_signature")
+	}
+	// A filter, not authentication: GitHub sets these headers, so somebody
+	// else's webhook, sent from the same addresses as ours, ends here.
+	if r.Header.Get("X-GitHub-Hook-Installation-Target-Type") != "integration" ||
+		r.Header.Get("X-GitHub-Hook-Installation-Target-ID") != strconv.FormatInt(s.GitHub.App.ID, 10) {
+		return refuse(http.StatusNotFound, "", "other_hook", "not_found")
+	}
+	if r.ContentLength > webhookMaxBody {
+		return refuse(http.StatusRequestEntityTooLarge, "", "unreadable_body", "request_too_large")
+	}
+	addr := requestClientKey(r, s.TrustedProxies)
+	release, free := s.webhookSlots.acquire(r.Context(), addr)
+	if !free {
+		s.webhookBusyLog.Do(func() {
+			s.Log.Warn("github webhook refused: too many deliveries are being read; GitHub does not send it again by itself")
+		})
+		return refuse(http.StatusServiceUnavailable, "", "busy", "webhook_busy")
+	}
+	defer release()
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(s.webhookSlots.read))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, webhookMaxBody))
+	if err != nil {
+		var tooBig *http.MaxBytesError
+		switch {
+		case errors.As(err, &tooBig):
+			return refuse(http.StatusRequestEntityTooLarge, "", "unreadable_body", "request_too_large")
+		case errors.Is(err, os.ErrDeadlineExceeded):
+			return refuse(http.StatusRequestTimeout, "", "unreadable_body", "request_timeout")
+		}
+		return refuse(http.StatusBadRequest, "", "unreadable_body", "invalid_request")
+	}
+	if !github.VerifySignature(s.GitHub.WebhookSecret, body, signature) {
+		s.webhookBadLog.Do(func() {
+			s.Log.Warn("github webhook signature does not match: if GitHub sent it, GITHUB_WEBHOOK_SECRET differs from the App's webhook secret (logged at most once a minute)")
+		})
+		if ok, wait := s.webhookLimit.take(addr); !ok {
+			s.Metrics.GithubWebhook("", "invalid_signature")
+			writeRetryAfter(w, wait)
+			return webhookDelivery{}, false
+		}
+		return refuse(http.StatusUnauthorized, "", "invalid_signature", "invalid_signature")
+	}
+	d.event, d.id = r.Header.Get("X-GitHub-Event"), r.Header.Get("X-GitHub-Delivery")
+	if !webhookEventShape.MatchString(d.event) || !deliveryIDShape.MatchString(d.id) {
+		s.Log.Warn("github webhook refused: signed, but its event or delivery header is missing or malformed")
+		return refuse(http.StatusBadRequest, "", "invalid_request", "invalid_request")
+	}
+	if d.installationID, d.work, err = parseWebhook(d.event, body); err != nil {
+		s.Log.Warn("github webhook refused: signed, but its body is not the JSON expected; the App's webhook content type must be application/json",
+			"deliveryId", d.id, "event", d.event)
+		return refuse(http.StatusBadRequest, d.event, "invalid_request", "invalid_request")
+	}
+	return d, true
+}
+
 // parseWebhook decodes a delivery into its installation (0 for none) and its
 // work. The body of an event Infra Pilot does not handle is not decoded.
 func parseWebhook(event string, body []byte) (installationID int64, work webhookWork, err error) {
 	nothing := func(outcome string) webhookWork {
-		return func(context.Context, *store.Store) (webhookResult, error) {
+		return func(context.Context, *store.Store, time.Time) (webhookResult, error) {
 			return webhookResult{outcome: outcome}, nil
 		}
 	}
@@ -155,7 +233,7 @@ func parseWebhook(event string, body []byte) (installationID int64, work webhook
 		if !ok || p.Deleted || p.HeadCommit == nil || !pushShaShape.MatchString(p.After) || strings.Trim(p.After, "0") == "" {
 			return p.Installation.ID, nothing(whIgnoredRef), nil
 		}
-		return p.Installation.ID, pushWork(p, branch, time.Now()), nil
+		return p.Installation.ID, pushWork(p, branch), nil
 	case "installation":
 		var e github.InstallationEvent
 		if err := json.Unmarshal(body, &e); err != nil {
@@ -171,13 +249,18 @@ func parseWebhook(event string, body []byte) (installationID int64, work webhook
 		if !ok {
 			return e.Installation.ID, nothing(whIgnoredAction), nil
 		}
-		return e.Installation.ID, func(ctx context.Context, tx *store.Store) (webhookResult, error) {
+		return e.Installation.ID, func(ctx context.Context, tx *store.Store, _ time.Time) (webhookResult, error) {
 			return webhookResult{outcome: change[1], accessChanged: true}, tx.MarkInstallation(ctx, e.Installation.ID, change[0])
 		}, nil
 	case "installation_repositories":
 		var e github.InstallationReposEvent
 		if err := json.Unmarshal(body, &e); err != nil {
 			return 0, nil, err
+		}
+		if e.Action == "added" { // the cached repository list is stale
+			return e.Installation.ID, func(context.Context, *store.Store, time.Time) (webhookResult, error) {
+				return webhookResult{outcome: whReposAdded, accessChanged: true}, nil
+			}, nil
 		}
 		if e.Action != "removed" {
 			return e.Installation.ID, nothing(whIgnoredAction), nil
@@ -186,7 +269,7 @@ func parseWebhook(event string, body []byte) (installationID int64, work webhook
 		for _, r := range e.RepositoriesRemoved {
 			ids = append(ids, r.ID)
 		}
-		return e.Installation.ID, func(ctx context.Context, tx *store.Store) (webhookResult, error) {
+		return e.Installation.ID, func(ctx context.Context, tx *store.Store, _ time.Time) (webhookResult, error) {
 			_, err := tx.RemoveReposFromInstallation(ctx, e.Installation.ID, ids)
 			return webhookResult{outcome: whReposRemoved, accessChanged: true}, err
 		}, nil
@@ -197,9 +280,9 @@ func parseWebhook(event string, body []byte) (installationID int64, work webhook
 // pushWork queues a deployment of the push's commit for every service the
 // installation's user linked to the branch with auto-deploy on. Another
 // user's or an unlinked service is never written to (CTO-4).
-func pushWork(p github.PushEvent, branch string, at time.Time) webhookWork {
+func pushWork(p github.PushEvent, branch string) webhookWork {
 	skip := github.SkipDeploy(p.HeadCommit.Message)
-	return func(ctx context.Context, tx *store.Store) (webhookResult, error) {
+	return func(ctx context.Context, tx *store.Store, arrived time.Time) (webhookResult, error) {
 		res := webhookResult{outcome: whNoService}
 		if skip {
 			res.outcome = store.PushSkippedCI
@@ -213,9 +296,9 @@ func pushWork(p github.PushEvent, branch string, at time.Time) webhookWork {
 				t.InstallationOwner == nil || *t.InstallationOwner != t.OwnerUserID {
 				continue
 			}
-			lp := store.LastPush{Sha: p.After, Outcome: store.PushSkippedCI, At: at}
+			lp := store.LastPush{Sha: p.After, Outcome: store.PushSkippedCI, At: arrived}
 			if !skip {
-				if lp.Outcome, lp.DeploymentID, err = queuePush(ctx, tx, t, p); err != nil {
+				if lp.Outcome, lp.DeploymentID, err = queuePush(ctx, tx, t, p, arrived); err != nil {
 					return res, err
 				}
 			}
@@ -237,7 +320,7 @@ func pushWork(p github.PushEvent, branch string, at time.Time) webhookWork {
 
 // queuePush replaces the service's queued push deployments with one of this
 // push, or returns why not.
-func queuePush(ctx context.Context, tx *store.Store, t store.PushTarget, p github.PushEvent) (outcome string, deploymentID *string, err error) {
+func queuePush(ctx context.Context, tx *store.Store, t store.PushTarget, p github.PushEvent, arrived time.Time) (outcome string, deploymentID *string, err error) {
 	if !t.AutoDeploy {
 		return store.PushAutoDeployOff, nil, nil
 	}
@@ -256,7 +339,7 @@ func queuePush(ctx context.Context, tx *store.Store, t store.PushTarget, p githu
 	if n >= pushLimit {
 		return store.PushRateLimited, nil, nil
 	}
-	if _, err := tx.SupersedeQueuedPush(ctx, t.ServiceID, p.After); err != nil {
+	if _, err := tx.SupersedeQueuedPush(ctx, t.ServiceID, p.After, arrived); err != nil {
 		return "", nil, err
 	}
 	author := p.HeadCommit.Author.Username
@@ -264,7 +347,7 @@ func queuePush(ctx context.Context, tx *store.Store, t store.PushTarget, p githu
 		author = p.HeadCommit.Author.Name
 	}
 	d, err := tx.QueueDeployment(ctx, store.QueueInput{ServiceID: t.ServiceID, Ref: p.After,
-		Event: store.EventBuildRequested, Trigger: store.TriggerPush, CommitMessage: &p.HeadCommit.Message, CommitAuthor: &author})
+		Event: store.EventBuildRequested, Trigger: store.TriggerPush, CommitMessage: &p.HeadCommit.Message, CommitAuthor: &author, CreatedAt: arrived})
 	if err != nil {
 		return "", nil, err
 	}

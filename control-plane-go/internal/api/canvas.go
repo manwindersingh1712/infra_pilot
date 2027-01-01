@@ -4,6 +4,8 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"slices"
+	"strings"
 	"unicode"
 	"unicode/utf8"
 
@@ -93,8 +95,11 @@ func (s *Server) updateCanvas(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// In id order, as a push locks services (T6-4). Stable: for an id given
+	// twice the last position still wins.
+	slices.SortStableFunc(body.Services, func(a, b positionInput) int { return strings.Compare(a.ID, b.ID) })
 	ctx := r.Context()
-	err := s.Store.InTx(ctx, func(tx *store.Store) error {
+	err := s.Store.InTxRetry(ctx, func(tx *store.Store) error {
 		for _, p := range body.Services {
 			if !idShape.MatchString(p.ID) {
 				continue // cannot be a stored id; like an unknown id it is ignored
@@ -165,7 +170,7 @@ func (s *Server) autoLayout(w http.ResponseWriter, r *http.Request) {
 		ids[i] = svc.ID
 	}
 	positions := layout(ids, edges)
-	err = s.Store.InTx(ctx, func(tx *store.Store) error {
+	err = s.Store.InTxRetry(ctx, func(tx *store.Store) error {
 		for _, p := range positions {
 			if err := tx.UpdateServicePositionInProject(ctx, p.ID, id, p.PositionX, p.PositionY); err != nil {
 				return err

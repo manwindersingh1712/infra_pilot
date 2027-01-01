@@ -63,6 +63,14 @@ button, input, select, textarea {
   from { opacity: 0; }
 }
 
+@keyframes cp-panel-in {
+  from { opacity: 0; transform: translateX(32px); }
+}
+
+@keyframes cp-panel-out {
+  to { opacity: 0; transform: translateX(32px); }
+}
+
 /* One visible focus ring for every control (keyboard users only). Inline
    styles set outline: none on some inputs, hence !important. */
 :where(a, button, input, select, textarea, [tabindex], [role="tab"]):focus-visible {
@@ -141,7 +149,17 @@ textarea:not([aria-invalid="true"]):focus {
 
 /* ---- Entrances (opacity and transform only) */
 .cp-rise { animation: cp-rise var(--cp-base) var(--cp-ease); }
+.cp-panel-in { animation: cp-panel-in var(--cp-slow) var(--cp-ease); }
+.cp-panel-out { animation: cp-panel-out var(--cp-base) var(--cp-ease) forwards; }
 .cp-fade { animation: cp-fade var(--cp-base) var(--cp-ease); }
+
+/* ---- Narrow window (App.tsx MobileCheck; the same 768 px): only the notice.
+   Hidden, not removed: scroll positions and the canvas keep their sizes, and
+   nothing hidden takes focus. Also what sits beside #root (dialogs, toasts). */
+@media screen and (max-width: 767.98px) {
+  html { overflow: hidden; }
+  body > *:not(.cp-desktop-required), body > *:not(.cp-desktop-required) * { visibility: hidden !important; }
+}
 
 /* ---- Project card, New service rows */
 .cp-card-link { background: var(--cp-surface); border: 1px solid var(--cp-border-strong); transition: background var(--cp-fast), border-color var(--cp-fast); }

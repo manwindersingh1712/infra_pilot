@@ -61,7 +61,7 @@ export function deployStage(d: StageDeployment, serviceType?: string): DeploySta
 // progressWord is the word for a deployment on its way, null for any other. A
 // deployment waits as "queued" twice, before the build and, with an image,
 // after it (F1); the second wait is part of the deploy.
-function progressWord(d: StageDeployment): string | null {
+export function progressWord(d: StageDeployment): string | null {
   if (d.stoppedAt) return null;
   if (d.status === "building") return "Building";
   if (d.status === "deploying" || (d.status === "queued" && d.image)) return "Deploying";

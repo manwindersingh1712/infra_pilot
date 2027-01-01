@@ -1,7 +1,7 @@
 import { CARD_HEIGHT, CARD_WIDTH } from "../../lib/canvasLayout";
 import { color, radius } from "../../lib/theme";
 import { Skeleton, SkeletonGroup } from "../ui/Skeleton";
-import { CompassRose } from "./ChartBackground";
+import { CompassRose } from "./CompassRose";
 
 const CARDS = [{ x: -400, y: -54 }, { x: -60, y: -160 }, { x: -60, y: 40 }];
 

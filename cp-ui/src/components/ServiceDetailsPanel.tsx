@@ -1,5 +1,4 @@
-import { useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type Ref } from "react";
-import { AnimatePresence, motion as m } from "motion/react";
+import { useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { StatusBadge } from "./StatusBadge";
 import { DeleteServiceDialog } from "./DeleteServiceDialog";
 import { ServiceSettingsTab } from "./ServiceSettingsTab";
@@ -26,9 +25,8 @@ import { canvasNodeIdAt } from "../lib/canvasLayout";
 import { noteRename, pendingRunningSlug, type PendingRename } from "../lib/serviceName";
 import { color, escapeClosesPanel, font, fontSize, layout, motion, radius, shadow, weight, z } from "../lib/theme";
 import { useDialogFocus } from "../hooks/useDialogFocus";
+import { useUnsavedGuard } from "../hooks/useUnsavedGuard";
 import { usePrefersReducedMotion } from "../hooks/usePrefersReducedMotion";
-
-const EASE = [0.2, 0.8, 0.2, 1] as const; // theme motion.ease
 
 // nodeUnderBackdrop looks through the backdrop for a canvas node at the
 // click point (the backdrop covers the canvas, so the node never gets it).
@@ -55,6 +53,8 @@ interface ServiceDetailsPanelProps {
   // Gives the page the "Discard changes?" guard, for what leaves the open
   // service from outside the panel (the command palette).
   leaveRef?: Ref<(go: () => void) => void>;
+  // What the panel's live region says: the stages of a deployment.
+  announcement?: string;
   // Called after the API accepted the delete of service `id`; the page refreshes the canvas.
   onDeleted?: (id: string) => void;
   // A delete failed after its dialog was gone; the page shows the message.
@@ -76,7 +76,7 @@ interface ServiceDetailsPanelProps {
   onRenamed?: (id: string, name: string) => void;
 }
 
-export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService, leaveRef, onDeleted, onDeleteFailed, connectedNames = [], projectId, initialTab, presetDetect, onDeploymentsChanged, onConverted, onRenamed }: ServiceDetailsPanelProps) {
+export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService, leaveRef, onDeleted, onDeleteFailed, connectedNames = [], announcement = "", projectId, initialTab, presetDetect, onDeploymentsChanged, onConverted, onRenamed }: ServiceDetailsPanelProps) {
   // The service converted in this panel: its banner stays to offer Deploy.
   const [convertedId, setConvertedId] = useState<string | null>(null);
   // PROD-G3: no Deploy for a nodejs/nextjs/react service until it is
@@ -90,10 +90,12 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService,
   // first. discard holds what to do once the user agreed.
   const [settingsDirty, setSettingsDirty] = useState(false);
   const [discard, setDiscard] = useState<{ go: () => void } | null>(null);
+  const unsaved = isOpen && settingsDirty && (activeTab === "settings" || activeTab === "env");
   function leave(go: () => void) {
-    if (settingsDirty && (activeTab === "settings" || activeTab === "env")) setDiscard({ go });
+    if (unsaved) setDiscard({ go });
     else go();
   }
+  useUnsavedGuard(unsaved, leave);
   useImperativeHandle(leaveRef, () => leave);
   function showTab(tab: PanelTab) {
     if (tab !== activeTab) leave(() => setActiveTab(tab));
@@ -262,8 +264,18 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService,
   }
 
   const open = isOpen && service !== null;
-  const offset = reducedMotion ? 0 : 32;
-  const ms = (n: number) => (reducedMotion ? 0 : n / 1000);
+  // A closed panel stays for its way out, as it was last drawn and out of
+  // reach (inert); with reduced motion it goes at once.
+  const [phase, setPhase] = useState<"open" | "closing" | "closed">("closed");
+  if (open && phase !== "open") setPhase("open");
+  if (!open && phase === "open") setPhase(reducedMotion ? "closed" : "closing");
+  useEffect(() => {
+    if (phase !== "closing") return;
+    const t = setTimeout(() => setPhase("closed"), motion.base);
+    return () => clearTimeout(t);
+  }, [phase]);
+  const content = useRef<ReactNode>(null);
+  if (open) content.current = renderPanel(service);
 
   return (
     <>
@@ -279,29 +291,25 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService,
           }}
         />
       )}
-      <AnimatePresence>
-        {open && (
-          <m.div
-            key="panel"
-            ref={panelRef}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="svc-panel-title"
-            onKeyDown={onPanelKeyDown}
-            initial={{ opacity: 0, x: offset }}
-            animate={{ opacity: 1, x: 0, transition: { duration: ms(motion.slow), ease: EASE } }}
-            exit={{ opacity: 0, x: offset, transition: { duration: ms(motion.base), ease: EASE } }}
-            style={{
-              position: "fixed", top: layout.topBar + layout.panelInset, right: layout.panelInset, bottom: layout.panelInset, zIndex: z.panel + 1,
-              width: `min(${layout.panelMax}px, 62vw)`, minWidth: 560, display: "flex", flexDirection: "column", overflow: "hidden",
-              background: color.surface, border: `1px solid ${color.borderStrong}`, borderRadius: radius.xl, boxShadow: shadow.panel,
-              fontFamily: font.sans, color: color.text,
-            }}
-          >
-            {renderPanel(service)}
-          </m.div>
-        )}
-      </AnimatePresence>
+      {(open || phase === "closing") && (
+        <div
+          ref={panelRef}
+          role="dialog"
+          aria-modal={open}
+          aria-labelledby="svc-panel-title"
+          inert={!open}
+          className={open ? "cp-panel-in" : "cp-panel-out"}
+          onKeyDown={onPanelKeyDown}
+          style={{
+            position: "fixed", top: layout.topBar + layout.panelInset, right: layout.panelInset, bottom: layout.panelInset, zIndex: z.panel + 1,
+            width: `min(${layout.panelMax}px, 62vw)`, minWidth: 560, display: "flex", flexDirection: "column", overflow: "hidden",
+            background: color.surface, border: `1px solid ${color.borderStrong}`, borderRadius: radius.xl, boxShadow: shadow.panel,
+            fontFamily: font.sans, color: color.text,
+          }}
+        >
+          {content.current}
+        </div>
+      )}
       <ConfirmDialog
         open={open && discard !== null}
         title="Discard changes?"
@@ -441,6 +449,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService,
             <LogsTab key={service.id} deployments={own} loaded={loaded} shownId={shownLogId(chosenLogId, own)} onPick={pickLog} serviceType={service.serviceType} branch={repoBranch} />
           )}
         </TabPanel>
+        <div role="status" className="sr-only">{announcement}</div>
       </>
     );
   }

@@ -10,7 +10,8 @@ import { EmptyArt } from "../components/brand/EmptyArt";
 import { ArrangeIcon, BracesIcon, CanvasIcon, CopyIcon, DatabaseIcon, EmptyServiceIcon, FitIcon, GitHubMark, ImageIcon, LinkIcon, PlusIcon, ProjectsIcon, SignOutIcon } from "../components/brand/icons";
 import { CanvasControls } from "../components/canvas/CanvasControls";
 import { CanvasSkeleton } from "../components/canvas/CanvasSkeleton";
-import { ChartGrid, CompassRose } from "../components/canvas/ChartBackground";
+import { ChartGrid } from "../components/canvas/ChartBackground";
+import { CompassRose } from "../components/canvas/CompassRose";
 import { FlightPathEdge, type FlightEdgeType } from "../components/canvas/FlightPathEdge";
 import { SuggestionCard } from "../components/canvas/SuggestionCard";
 import { usePageVisible } from "../components/canvas/usePageVisible";
@@ -28,12 +29,14 @@ import { useToast } from "../components/ui/toast";
 import { usePrefersReducedMotion } from "../hooks/usePrefersReducedMotion";
 import { ApiError, apiFetch, humanizeApiError, logout } from "../lib/api";
 import { CARD_FOOTPRINT, CARD_HEIGHT, CARD_WIDTH, VOLUME_STRIP_HEIGHT, freeSlotNear, initialView, newServiceOverlaps, panForPanel, type Rect } from "../lib/canvasLayout";
+import { CardPlaces, type Point } from "../lib/cardPlaces";
 import { flightsOf, mergeDeployments, needsOwnDeployments, nodeView, type CanvasDeployment, type NodeView } from "../lib/canvasStatus";
 import type { DetectResult } from "../lib/detect";
 import {
   ENV_CHANGED_EVENT, parseSuggestions, suggestionDoneText, suggestionKeptText, suggestionSameText, suggestionStep, type Suggestion,
 } from "../lib/references";
 import { DELETING_NOTICE, MANAGED_DB_TYPES, connectedServiceNames, deleteFailedNotice, isManagedDb, serviceTypeLabel } from "../lib/serviceActions";
+import { StageNews } from "../lib/stageNews";
 import { color, font, fontSize, layout, radius, shadow } from "../lib/theme";
 
 // The zoom floor, for Fit all and the zoom controls: 0.2 fits about ten
@@ -75,6 +78,10 @@ interface ProjectCanvasPageProps {
   onBack: () => void;
 }
 
+// React Flow hears its keys on the document, so it asks here first: behind an
+// open panel, dialog, palette or menu the Delete key belongs to that surface.
+const canvasHasKeys = () => document.querySelector('[aria-modal="true"], [role="menu"]') === null;
+
 // Server sentences ("Connection already exists") may lack a final period.
 const sentence = (t: string) => (/[.!?]$/.test(t) ? t : `${t}.`);
 
@@ -109,6 +116,11 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   const olderAsked = useRef(new Set<string>());
   const deploymentSeq = useRef(0);
   const loadSeq = useRef(0);
+  const places = useRef(new CardPlaces());
+  // The cards whose place is being saved.
+  const placing = useRef(new Set<string>());
+  // The service whose panel is open or about to open.
+  const panelFor = useRef<string | null>(null);
   // Some services are outside the view the canvas opened with.
   const [partialView, setPartialView] = useState(false);
   const [arrangeOpen, setArrangeOpen] = useState(false);
@@ -179,6 +191,8 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   // background=true is a refresh while the page is already showing: it must
   // not swap the page for the loader or the error screen, because that would
   // unmount open dialogs (Create Service keeps its state across a refresh).
+  // It answers the services also when a newer load took over, so that the
+  // caller can go on; only the state is the newer one's to write.
   async function loadCanvasData(background = false): Promise<Service[] | null> {
     if (!projectId) return null;
     // Only the newest request may write state: an older response that arrives
@@ -193,16 +207,15 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
     try {
       // Load project name
       const project = await apiFetch<{ name: string }>(`/projects/${projectId}`);
-      if (seq !== loadSeq.current) return null;
-      setProjectName(project.name);
+      if (seq === loadSeq.current) setProjectName(project.name);
 
       // Load canvas data
       const canvas = await apiFetch<{ services: Service[]; connections: ConnectionData[] }>(
         `/projects/${projectId}/canvas`
       );
-      if (seq !== loadSeq.current) return null;
-      setServices(canvas.services);
-      loaded = canvas.services;
+      loaded = places.current.overlay(canvas.services, seq);
+      if (seq !== loadSeq.current) return loaded;
+      setServices(loaded);
       setConnections(canvas.connections);
       void loadDeployments(canvas.services);
 
@@ -231,25 +244,19 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   // new node overlaps another. Everything here is a background refresh.
   async function handleServiceCreated(serviceId: string) {
     const loaded = await loadCanvasData(true);
-    if (!loaded || !projectId) return;
+    if (!projectId) return;
     const flow = flowRef.current;
     const box = canvasBoxRef.current?.getBoundingClientRect();
     if (flow && box && box.width > 0) {
       const center = flow.screenToFlowPosition({ x: box.left + box.width / 2, y: box.top + box.height / 2 });
-      const slot = freeSlotNear(loaded, serviceId, center);
-      try {
-        await apiFetch(`/services/${serviceId}/position`, {
-          method: "POST",
-          body: JSON.stringify({ positionX: slot.x, positionY: slot.y })
-        });
-      } catch (err) {
-        fail("Could not place the new service", `${sentence(humanizeApiError(err))} Drag it to where you want it.`);
-        return;
-      }
-      await loadCanvasData(true);
-      void flow.setCenter(slot.x + CARD_WIDTH / 2, slot.y + CARD_FOOTPRINT.height / 2, { zoom: flow.getZoom(), duration: moveMs });
+      const others = loaded ?? flow.getNodes().map((n) => ({ id: n.id, positionX: n.position.x, positionY: n.position.y }));
+      const slot = freeSlotNear(others, serviceId, center);
+      void placeCard(serviceId, slot, "Could not save the place of the new service");
+      // An opening panel brings its service into view itself.
+      if (panelFor.current !== serviceId) void flow.setCenter(slot.x + CARD_WIDTH / 2, slot.y + CARD_FOOTPRINT.height / 2, { zoom: flow.getZoom(), duration: moveMs });
       return;
     }
+    if (!loaded) return;
     if (!newServiceOverlaps(loaded, serviceId)) return;
     try {
       await apiFetch(`/projects/${projectId}/canvas/auto-layout`, { method: "POST" });
@@ -293,9 +300,13 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   // on its Settings tab.
   async function openServiceSettings(serviceId: string, result?: DetectResult) {
     setPresetDetect(result ? { serviceId, result } : null);
+    panelFor.current = serviceId;
     let found = services.find((s) => s.id === serviceId);
     if (!found) found = (await loadCanvasData(true))?.find((s) => s.id === serviceId);
-    if (!found) return;
+    if (!found) {
+      panelFor.current = null;
+      return;
+    }
     setPanelTab("settings");
     setSelectedService(found);
     setIsPanelOpen(true);
@@ -322,6 +333,19 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   useEffect(() => {
     loadDeploymentsRef.current = loadDeployments;
   });
+  // UI-9: each stage of a deployment is said once. An open panel is modal, so
+  // it says them itself: a screen reader may ignore the page behind it.
+  const stageNews = useRef(new StageNews());
+  const [said, setSaid] = useState<{ text: string; inPanel: boolean }>({ text: "", inPanel: false });
+  useEffect(() => {
+    if (recent === null) return;
+    const known = services.filter((s) => views.get(s.id) && views.get(s.id) !== UNKNOWN_VIEW);
+    const news = stageNews.current.look(known.map((s) => {
+      const own = older[s.id];
+      return { id: s.id, name: s.name, deployments: mergeDeployments(recent.filter((d) => d.serviceId === s.id), Array.isArray(own) ? own : []) };
+    }));
+    if (news.length > 0) setSaid({ text: news.join(", "), inPanel: panelFor.current !== null });
+  }, [services, recent, older, views]);
   const busy = deployingKey !== "";
   useEffect(() => {
     if (!busy || !visible) return;
@@ -372,12 +396,18 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
 
   // New data keeps what React Flow knows about a node or edge: its size, the
   // selection, and a drag that is under way while the statuses are polled.
+  const placedAt = useRef(new Map<string, Point>());
   useEffect(() => {
+    const before = placedAt.current;
+    placedAt.current = new Map(initialNodes.map((n) => [n.id, n.position]));
     setNodes((prev) => {
       const known = new Map(prev.map((n) => [n.id, n]));
       return initialNodes.map((n) => {
         const old = known.get(n.id);
-        return old ? { ...old, ...n, position: old.dragging ? old.position : n.position } : n;
+        const was = before.get(n.id);
+        // Not moved by this data: the arrow keys may be moving it right now.
+        const same = was !== undefined && was.x === n.position.x && was.y === n.position.y;
+        return old ? { ...old, ...n, position: old.dragging || same ? old.position : n.position } : n;
       });
     });
   }, [initialNodes, setNodes]);
@@ -395,6 +425,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   useEffect(() => {
     if (!openId) return;
     setNodes((ns) => ns.map((n) => (!!n.selected === (n.id === openId) ? n : { ...n, selected: n.id === openId })));
+    setEdges((es) => (es.some((e) => e.selected) ? es.map((e) => (e.selected ? { ...e, selected: false } : e)) : es));
     let settle: number | undefined;
     const frame = requestAnimationFrame(() => {
       const flow = flowRef.current;
@@ -423,7 +454,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
       cancelAnimationFrame(frame);
       window.clearTimeout(settle);
     };
-  }, [openId, moveMs, setNodes]);
+  }, [openId, moveMs, setNodes, setEdges]);
 
   function fitAll() {
     setPartialView(false);
@@ -435,6 +466,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
     setArranging(true);
     try {
       await apiFetch(`/projects/${projectId}/canvas/auto-layout`, { method: "POST" });
+      places.current.clear();
       await loadCanvasData(true);
       // Once React Flow has the new positions.
       requestAnimationFrame(() => requestAnimationFrame(fitAll));
@@ -445,17 +477,42 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
     }
   }
 
-  // savePosition stores where a service was dragged, or moved with the keys.
-  const savePosition = useCallback(async (id: string, position: { x: number; y: number }) => {
+  // placeCard puts a card somewhere and then saves it. The card is there from
+  // the start, whatever the statuses or a reload bring meanwhile, and it stays
+  // there when the save fails. A card moved again during its save is saved once
+  // more, at its newest place.
+  const placeCard = useCallback(async (id: string, at: Point, failed = "The new position is not saved") => {
+    places.current.move(id, at);
+    setServices((prev) => prev.map((s) => (s.id === id ? { ...s, positionX: at.x, positionY: at.y } : s)));
+    if (placing.current.has(id)) return;
+    placing.current.add(id);
     try {
-      await apiFetch(`/services/${id}/position`, { method: "POST", body: JSON.stringify({ positionX: position.x, positionY: position.y }) });
-      setServices((prev) => prev.map((s) => (s.id === id ? { ...s, positionX: position.x, positionY: position.y } : s)));
-    } catch (err) {
-      console.error("Failed to update position:", err);
-      fail("Could not save the new position", `${sentence(humanizeApiError(err))} It will reset when you reload.`);
+      for (let next: Point | undefined = at; next; ) {
+        const sent: Point = next;
+        let error: unknown = null;
+        try {
+          await apiFetch(`/services/${id}/position`, { method: "POST", body: JSON.stringify({ positionX: sent.x, positionY: sent.y }) });
+        } catch (err) {
+          error = err;
+        }
+        next = places.current.at(id);
+        if (next !== sent) continue;
+        if (!error) places.current.saved(id, loadSeq.current);
+        else fail(failed, `${sentence(humanizeApiError(error))} The card stays here until you reload. Move it to try again.`);
+        return;
+      }
+    } finally {
+      placing.current.delete(id);
     }
   }, [fail]);
-  const onNodeDragStop = useCallback((_: unknown, node: Node) => void savePosition(node.id, node.position), [savePosition]);
+  // saveMoved saves the cards that are not where the services say: every
+  // selected card moves with a dragged one, or with the arrow keys.
+  function saveMoved(moved: Node[]) {
+    for (const n of moved) {
+      const s = services.find((x) => x.id === n.id);
+      if (s && (s.positionX !== n.position.x || s.positionY !== n.position.y)) void placeCard(n.id, n.position);
+    }
+  }
 
   // The keyboard on a focused node: Enter or Space opens it; React Flow moves
   // it with the arrow keys, and the new place is saved on release.
@@ -467,13 +524,12 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
     void openServicePanel(id);
   }
   function onCanvasKeyUp(e: KeyboardEvent) {
-    const id = focusedNodeId(e);
-    const node = id && e.key.startsWith("Arrow") ? flowRef.current?.getNode(id) : undefined;
-    const saved = services.find((s) => s.id === id);
-    if (node && saved && (saved.positionX !== node.position.x || saved.positionY !== node.position.y)) void savePosition(node.id, node.position);
+    if (focusedNodeId(e) && e.key.startsWith("Arrow")) saveMoved(flowRef.current?.getNodes() ?? []);
   }
 
   function closePanel() {
+    panelFor.current = null;
+    setSaid({ text: "", inPanel: false });
     setIsPanelOpen(false);
     setSelectedService(null);
     setPanelTab(undefined);
@@ -490,6 +546,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
       found = (await loadCanvasData(true))?.find((s) => s.id === serviceId);
       if (!found) return;
     }
+    panelFor.current = serviceId;
     setPanelTab(undefined);
     setSelectedService(found);
     setIsPanelOpen(true);
@@ -645,7 +702,8 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
           edges={edges}
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
-          onNodeDragStop={onNodeDragStop}
+          onNodeDragStop={(_event, _node, dragged) => saveMoved(dragged)}
+          onSelectionDragStop={(_event, dragged) => saveMoved(dragged)}
           onConnect={onConnect}
           onEdgesDelete={onEdgesDelete}
           onNodeClick={(_event, node) => void openServicePanel(node.id)}
@@ -657,6 +715,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
           minZoom={MIN_ZOOM}
           attributionPosition="bottom-right"
           deleteKeyCode="Delete"
+          onBeforeDelete={async () => canvasHasKeys()}
           ariaLabelConfig={ARIA_LABELS}
           style={{ background: "transparent" }}
         >
@@ -711,6 +770,8 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
         )}
       </div>
 
+      <div role="status" className="sr-only">{said.inPanel ? "" : said.text}</div>
+
       <ConfirmDialog
         open={arrangeOpen}
         title="Arrange all services?"
@@ -764,6 +825,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
         presetDetect={presetDetect && presetDetect.serviceId === selectedService?.id ? presetDetect.result : null}
         onDeploymentsChanged={() => void loadDeployments()}
         onClose={closePanel}
+        announcement={said.inPanel ? said.text : ""}
         connectedNames={selectedService ? connectedServiceNames(selectedService.id, services, connections) : []}
         onDeleted={(gone) => {
           // Hide the node and its edges at once; the refresh below confirms.

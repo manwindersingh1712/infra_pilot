@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   BrowserRouter,
   Routes,
@@ -10,36 +11,58 @@ import {
 import { Logo } from "./components/brand/Logo";
 import { EmptyState } from "./components/ui/states";
 import { ToastProvider } from "./components/ui/ToastProvider";
+import { useDialogFocus } from "./hooks/useDialogFocus";
 import { getToken, setSessionNotice } from "./lib/api";
-import { color, font, space } from "./lib/theme";
+import { color, font, space, z } from "./lib/theme";
 import { LoginPage, SignupPage } from "./pages/AuthPages";
 import { GitHubCallback } from "./pages/GitHubCallback";
 import { LandingPage } from "./pages/LandingPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
-import { ProjectCanvasPage } from "./pages/ProjectCanvasPage";
+import { LazyProjectCanvasPage } from "./pages/LazyProjectCanvasPage";
 import { ProjectsPage } from "./pages/ProjectsPage";
 
+const isNarrow = () => window.innerWidth < 768;
+
+// useIsMobile also answers what had the focus when the window became narrow:
+// hidden with the page, it loses it before anything renders.
 function useIsMobile() {
-  const [isMobile, setIsMobile] = useState(false);
+  const [state, setState] = useState<{ isMobile: boolean; focused: Element | null }>(() => ({ isMobile: isNarrow(), focused: null }));
 
   useEffect(() => {
-    const checkMobile = () => {
-      setIsMobile(window.innerWidth < 768);
+    const checkMobile = () => setState((prev) => (prev.isMobile === isNarrow() ? prev : { isMobile: isNarrow(), focused }));
+    let focused = document.activeElement;
+    const onFocus = (e: FocusEvent) => {
+      if (!isNarrow() && e.target instanceof Element) focused = e.target;
     };
     checkMobile();
+    document.addEventListener("focusin", onFocus);
     window.addEventListener("resize", checkMobile);
-    return () => window.removeEventListener("resize", checkMobile);
+    return () => {
+      document.removeEventListener("focusin", onFocus);
+      window.removeEventListener("resize", checkMobile);
+    };
   }, []);
 
-  return isMobile;
+  return state;
 }
 
-// MobileCheck shows "Desktop required" above the page on a narrow window.
+// MobileCheck shows "Desktop required" instead of the page on a narrow window.
+// The page stays mounted, so unsaved edits survive a short narrowing, but
+// index.css hides everything beside the notice and the notice is the topmost
+// modal: no key reaches the page, its canvas or an open panel.
 function MobileCheck() {
-  const isMobile = useIsMobile();
-  if (!isMobile) return null;
+  const { isMobile, focused } = useIsMobile();
+  return isMobile ? createPortal(<DesktopRequired returnTo={focused} />, document.body) : null;
+}
+
+function DesktopRequired({ returnTo }: { returnTo: Element | null }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const onKeyDown = useDialogFocus(ref, true, () => undefined);
+  useEffect(() => () => {
+    if (returnTo instanceof HTMLElement && returnTo.isConnected) returnTo.focus({ preventScroll: true });
+  }, [returnTo]);
   return (
-    <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: color.bg, padding: space.xl, fontFamily: font.sans }}>
+    <div ref={ref} role="dialog" aria-modal="true" aria-label="Desktop required" tabIndex={-1} data-autofocus onKeyDown={onKeyDown} className="cp-desktop-required" style={{ position: "fixed", inset: 0, zIndex: z.toast, overflow: "auto", outline: "none", display: "flex", alignItems: "center", justifyContent: "center", background: color.bg, padding: space.xl, fontFamily: font.sans }}>
       <EmptyState
         headingLevel="h1"
         art={<Logo size={56} />}
@@ -81,7 +104,7 @@ function CanvasRoute() {
   return (
     // A new page per project: the top bar's project menu goes from one canvas
     // to another, and no open panel or dialog may follow it there.
-    <ProjectCanvasPage
+    <LazyProjectCanvasPage
       key={projectId}
       projectId={projectId}
       onBack={() => navigate("/projects")}

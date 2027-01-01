@@ -102,3 +102,4 @@ Records, decisions.md and this log may cite pre-squash ids. Map to the commits o
 - P2-7 (5661bcf, 68b602c, 4ae7b4c, 0845558) → 59ed08d
 - Part 2 gate fixes → 895d410
 - 2027-01-01: dev registry auth rolled out (user-approved); gate re-check: Security GO WITH NOTES, Staff APPROVE; RC-SEC-1 (rename referencedBy load) → quota backlog. Gate walk on dev stack running.
+- 2027-01-01 later: Part 2 pushed (2bee114), CI green. User: do Part 2 backlog items, then next roadmap plan = B, GitHub integration (Phase 3) → Plan 5. Local, unpushed: e18d9fc (backend maintenance batch), 6b90bc1 (UI polish batch 1, cherry-picked from a worktree; backlog conflict resolved). Running: UI polish batch 2 (+ migration 00007 built commit on deployments), Plan 5 planner (docs/superpowers/plans/2027-01-01-go-plan5-github.md). Next: review both batches (Security/Staff) + browser walk, then CTO review of Plan 5, then execute Plan 5.

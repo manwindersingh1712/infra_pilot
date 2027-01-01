@@ -10,7 +10,7 @@
 - `internal/runtime`: one `docker inspect` for up to 100 container ids per call, with a timeout. "No such object" is `missing` only when the daemon answered; a daemon error observes nothing and changes nothing.
 - A worker loop every 15 s over the live deployments (`deployed`, no `stoppedAt`, service not deleted). It writes only on a change, and only if the row is still live and still has that `containerId`. Two different rounds must agree before `exited` or `missing` is stored, so a restart policy or a redeploy in progress does not flicker.
 - Metric `cp_services_not_running` (gauge). One INFO line per change; never a variable value.
-- A worker that is down leaves old states. The API therefore sends the time of the last completed round (one row or a Redis key), and the UI treats a state as unknown when it is older than 2 minutes.
+- A worker that is down leaves old states. The worker stores the time of its last completed round; when that is older than 2 minutes (database clock) the API answers `containerState: null`. The UI needs no clock of its own.
 
 ## Task 2: API and UI
 - `GET /deployments` and the canvas answer carry `containerState`, `containerExitCode` and `containerStateAt`.

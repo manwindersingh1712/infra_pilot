@@ -92,11 +92,17 @@ export function svcFallbackNote(draft: string): string | null {
 }
 
 // renameNote is the help under the Name field (rulings 3-4, PROD-4).
-export function renameNote(currentSlug: string | undefined, draft: string, savedName?: string): string {
+// runningSlug (PROD-8) is the slug the service had when the panel opened:
+// after a rename that changed it, the new domain is live only after the next
+// deploy, so the idle help says so.
+export function renameNote(currentSlug: string | undefined, draft: string, savedName?: string, runningSlug?: string): string {
   const unchanged = savedName !== undefined && draft.trim() === savedName;
   if (!currentSlug || unchanged || nameProblem(draft) !== null || reservedProblem(draft, currentSlug) !== null) {
+    if (currentSlug && runningSlug && runningSlug !== currentSlug) {
+      return `Other services in this project reach this one at \`${privateDomain(currentSlug)}\` and use its variables as \`${refExpr(currentSlug)}\` after the next deploy; until then the running deployment answers at \`${privateDomain(runningSlug)}\`.`;
+    }
     return currentSlug
-      ? `Other services in this project reach this one at \`${privateDomain(currentSlug)}\` and use its variables as \`${refExpr(currentSlug)}\`. Both follow the name: a rename changes the domain on the next deploy, and other services' references must then be updated by hand.`
+      ? `Other services in this project reach this one at \`${privateDomain(currentSlug)}\` and use its variables as \`${refExpr(currentSlug)}\`. Both follow the name: a rename that changes the domain takes effect on the next deploy, and other services' references must then be updated by hand.`
       : "Other services in this project reach this one at its private domain, which follows the name: a rename changes it on the next deploy.";
   }
   const next = nextSlug(currentSlug, draft);

@@ -1,3 +1,5 @@
+import { StatusBadge } from "./StatusBadge";
+import { color, font, fontSize } from "../lib/theme";
 import { deploymentBadge, isLegacyBuildType, isManagedDb } from "../lib/serviceActions";
 import { deploymentHeading } from "../lib/deploymentLabel";
 import { builderBadge, parseDetectResult } from "../lib/detect";
@@ -7,6 +9,7 @@ interface Deployment {
   id: string;
   status: string;
   commitSha: string;
+  builtCommitSha?: string | null;
   image?: string | null;
   createdAt: string;
   stoppedAt?: string | null;
@@ -133,14 +136,6 @@ export function DeploymentStageTracker({ deployment, isExpanded, onToggle, onVie
   const isSuccessful = badge.tone === "success";
   const isFailed = badge.tone === "failed";
 
-  const getStatusColor = () => {
-    if (isSuccessful) return { bg: "rgba(34, 197, 94, 0.1)", text: "#22c55e", border: "rgba(34, 197, 94, 0.2)" };
-    if (isFailed) return { bg: "rgba(239, 68, 68, 0.1)", text: "#ef4444", border: "rgba(239, 68, 68, 0.2)" };
-    if (isPending) return { bg: "rgba(59, 130, 246, 0.1)", text: "#3b82f6", border: "rgba(59, 130, 246, 0.2)" };
-    return { bg: "rgba(107, 114, 128, 0.1)", text: "#9ca3af", border: "rgba(107, 114, 128, 0.2)" };
-  };
-
-  const statusColor = getStatusColor();
 
   return (
     <div
@@ -163,33 +158,17 @@ export function DeploymentStageTracker({ deployment, isExpanded, onToggle, onVie
         onClick={onToggle}
       >
         <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-          {/* Status Badge */}
-          <span
-            style={{
-              fontSize: "12px",
-              padding: "4px 10px",
-              borderRadius: "4px",
-              background: statusColor.bg,
-              color: statusColor.text,
-              fontWeight: 600,
-              textTransform: "uppercase",
-              border: `1px solid ${statusColor.border}`,
-              display: "flex",
-              alignItems: "center",
-              gap: "6px",
-            }}
-          >
-            {isPending && <Spinner />}
-            {badge.label}
-          </span>
+          <StatusBadge tone={badge.tone} label={badge.label} icon={isPending ? <Spinner /> : undefined} />
 
           {/* Commit Info */}
           <div>
-            <div style={{ fontSize: "14px", color: "#e5e7eb", fontWeight: 500 }}>
+            <div style={{ fontSize: fontSize.base, color: color.text, fontWeight: 500, fontFamily: font.mono }}>
               {deploymentHeading(deployment, serviceType, branch)}
             </div>
-            <div style={{ fontSize: "12px", color: "#8b8b94" }}>
+            <div style={{ fontSize: fontSize.sm, color: color.textSubtle }}>
               {new Date(deployment.createdAt).toLocaleString()}
+              {" · "}
+              <span title="Deployment ID" style={{ fontFamily: font.mono }}>{deployment.id}</span>
             </div>
             {deployment.runtimeUrl && !isDbService && (
               <a
@@ -198,10 +177,11 @@ export function DeploymentStageTracker({ deployment, isExpanded, onToggle, onVie
                 rel="noopener noreferrer"
                 onClick={(e) => e.stopPropagation()}
                 style={{
-                  fontSize: "12px",
-                  color: "#8b5cf6",
+                  fontSize: fontSize.sm,
+                  color: color.accentText,
                   textDecoration: "none",
                   fontWeight: 500,
+                  fontFamily: font.mono,
                 }}
                 onMouseEnter={(e) => {
                   e.currentTarget.style.textDecoration = "underline";

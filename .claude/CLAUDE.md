@@ -244,7 +244,7 @@ The Go API (`control-plane-go/cmd/api`, default port 8080) replaced the Node API
 - `DELETE /services/:id/env/:key` - Delete env var
 
 ### Deployments
-- `GET /deployments?serviceId=` - List deployments (newest 50). Each has `builder` (`dockerfile`|`railpack`, null for a legacy build), `buildInfo` (null for a legacy build; otherwise the detect result: only `builder` and `providers` are guaranteed, every other key is optional; a failed deployment keeps it) and `warnings` (`[]` when none)
+- `GET /deployments?serviceId=` - List deployments (newest 50). Each has `builder` (`dockerfile`|`railpack`, null for a legacy build), `buildInfo` (null for a legacy build; otherwise the detect result: only `builder` and `providers` are guaranteed, every other key is optional; a failed deployment keeps it) `warnings` (`[]` when none) and `builtCommitSha` (the commit a repo build checked out, lower-case hex, stored by `MarkBuilt` from `BuildOutput.CommitSha`, migration 00007; null without a build or before 00007; the UI card shows "<branch> · <short sha>" from it)
 
 ### Canvas
 - `GET /projects/:id/canvas` - Get services and connections
@@ -282,7 +282,7 @@ Routes:
 - `/projects` → Project list (protected)
 - `/projects/:projectId` → Canvas view with service topology (protected)
 
-Auth: the access token (15 min) is in `localStorage` `cp_token`, the refresh token in `cp_refresh`. `src/lib/api.ts` refreshes once on a 401 (`src/lib/refresh.ts`; cross-tab Web Lock `cp-refresh`, with the localStorage lock `cp_refresh_lock` as the fallback). Only a rejected refresh ends the session; a 429, 5xx or network error keeps it and the request fails with 503 `refresh_unavailable`.
+Auth: the access token (15 min) is in `localStorage` `cp_token`, the refresh token in `cp_refresh`. The signed-in email (display only, for the header `AccountMenu`) is in `cp_user_email`, set at login/register and removed with the session. Status colours come from one `StatusBadge` component (theme tokens). `src/lib/api.ts` refreshes once on a 401 (`src/lib/refresh.ts`; cross-tab Web Lock `cp-refresh`, with the localStorage lock `cp_refresh_lock` as the fallback). Only a rejected refresh ends the session; a 429, 5xx or network error keeps it and the request fails with 503 `refresh_unavailable`.
 
 ## Nginx Routing
 

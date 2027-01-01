@@ -49,6 +49,9 @@ const smallButton = (disabled = false): CSSProperties => ({
   padding: "4px 10px",
   fontSize: fontSize.sm,
   whiteSpace: "nowrap",
+  // PP-PROD-2: wide enough for "Copied!" so the neighbouring button never shifts.
+  minWidth: 64,
+  justifyContent: "center",
 });
 
 const muted: CSSProperties = { margin: 0, fontSize: fontSize.sm, color: color.textMuted, lineHeight: 1.5 };

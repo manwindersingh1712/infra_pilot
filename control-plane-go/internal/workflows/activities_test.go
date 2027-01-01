@@ -701,6 +701,28 @@ func TestMarkBuiltLegacyStoresNull(t *testing.T) {
 	}
 }
 
+// PROD-3: MarkBuilt stores the commit the build checked out; a value that is
+// not a full hex commit id is dropped (logged), never failing the deploy.
+func TestMarkBuiltStoresBuiltCommit(t *testing.T) {
+	e := newEnv(t)
+	j := e.job(t, store.TypeApp)
+	sha := "0123456789abcdef0123456789abcdef01234567"
+	if _, err := e.run(t, e.acts.MarkBuilt, MarkBuiltInput{DeploymentID: j.DeploymentID, Image: "img", BuiltCommitSha: sha}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := e.st.GetDeployment(context.Background(), j.DeploymentID)
+	if err != nil || d.BuiltCommitSha == nil || *d.BuiltCommitSha != sha {
+		t.Fatalf("builtCommitSha %v, err %v", d.BuiltCommitSha, err)
+	}
+	j2 := e.job(t, store.TypeApp)
+	if _, err := e.run(t, e.acts.MarkBuilt, MarkBuiltInput{DeploymentID: j2.DeploymentID, Image: "img", BuiltCommitSha: "not-a-sha"}); err != nil {
+		t.Fatalf("bad sha failed MarkBuilt: %v", err)
+	}
+	if d2, _ := e.st.GetDeployment(context.Background(), j2.DeploymentID); d2.BuiltCommitSha != nil || d2.Image == nil {
+		t.Fatalf("bad sha stored %v", d2.BuiltCommitSha)
+	}
+}
+
 func mustEncrypt(t *testing.T, e env, v string) string {
 	t.Helper()
 	enc, err := e.acts.Secrets.Encrypt(v)

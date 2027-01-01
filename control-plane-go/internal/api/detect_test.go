@@ -230,6 +230,9 @@ func TestDeploymentJSONBuildFields(t *testing.T) {
 	if err := hs.st.AddDeploymentWarning(ctx, built.ID, "app listens on 3000"); err != nil {
 		t.Fatal(err)
 	}
+	if err := hs.st.SetBuiltCommitSha(ctx, built.ID, "0123456789abcdef0123456789abcdef01234567"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := hs.st.MarkFailed(ctx, built.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -239,6 +242,10 @@ func TestDeploymentJSONBuildFields(t *testing.T) {
 		byID[d["id"].(string)] = d
 	}
 	l, b := byID[legacy.ID], byID[built.ID]
+	// PROD-3: builtCommitSha is null without a build, the commit after one.
+	if v, ok := l["builtCommitSha"]; !ok || v != nil || b["builtCommitSha"] != "0123456789abcdef0123456789abcdef01234567" {
+		t.Fatalf("builtCommitSha legacy %v built %v", l["builtCommitSha"], b["builtCommitSha"])
+	}
 	if l["builder"] != nil || l["buildInfo"] != nil || l["warnings"] == nil || len(l["warnings"].([]any)) != 0 {
 		t.Fatalf("legacy %v", l)
 	}

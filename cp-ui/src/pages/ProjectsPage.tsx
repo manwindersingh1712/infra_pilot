@@ -4,6 +4,7 @@ import logoSvg from "../assets/logo.svg";
 import { apiFetch, humanizeApiError, logout } from "../lib/api";
 import { isValidProjectName, projectInitial, projectNameTooLong } from "../lib/projectName";
 import { color, font, fontSize, noticeStyle, radius } from "../lib/theme";
+import { AccountMenu } from "../components/AccountMenu";
 import { useDialogFocus } from "../hooks/useDialogFocus";
 
 interface Project {
@@ -21,7 +22,6 @@ export function ProjectsPage() {
   const [isCreating, setIsCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [showUserDropdown, setShowUserDropdown] = useState(false);
 
   useEffect(() => {
     loadProjects();
@@ -177,173 +177,7 @@ export function ProjectsPage() {
             <span>+</span> New Project
           </button>
 
-          {/* User Avatar Dropdown */}
-          <div style={{ position: "relative" }}>
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "8px",
-                cursor: "pointer",
-                padding: "4px",
-                borderRadius: "8px",
-                transition: "background 0.2s",
-              }}
-              role="button"
-              tabIndex={0}
-              aria-label="Account menu"
-              aria-haspopup="menu"
-              aria-expanded={showUserDropdown}
-              onClick={() => setShowUserDropdown(!showUserDropdown)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
-                  setShowUserDropdown(!showUserDropdown);
-                } else if (e.key === "Escape") {
-                  setShowUserDropdown(false);
-                }
-              }}
-              onMouseEnter={(e) =>
-                (e.currentTarget.style.background = "rgba(255,255,255,0.05)")
-              }
-              onMouseLeave={(e) =>
-                (e.currentTarget.style.background = "transparent")
-              }
-            >
-              <div
-                style={{
-                  width: "32px",
-                  height: "32px",
-                  borderRadius: "50%",
-                  background: color.accent,
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  fontSize: "12px",
-                  fontWeight: 600,
-                }}
-              >
-                U
-              </div>
-              <span style={{ fontSize: "12px", color: "#9ca3af" }}>▼</span>
-            </div>
-
-            {/* Dropdown Menu */}
-            {showUserDropdown && (
-              <>
-                <div
-                  style={{
-                    position: "fixed",
-                    inset: 0,
-                    zIndex: 99,
-                  }}
-                  onClick={() => setShowUserDropdown(false)}
-                />
-                <div
-                  style={{
-                    position: "absolute",
-                    top: "calc(100% + 8px)",
-                    right: 0,
-                    width: "240px",
-                    background: "#1a1a1a",
-                    border: "1px solid rgba(255,255,255,0.1)",
-                    borderRadius: "12px",
-                    padding: "8px",
-                    zIndex: 100,
-                    boxShadow: "0 10px 40px rgba(0,0,0,0.5)",
-                  }}
-                >
-                  {/* User Info */}
-                  <div
-                    style={{
-                      padding: "12px",
-                      borderBottom: "1px solid rgba(255,255,255,0.1)",
-                      marginBottom: "4px",
-                    }}
-                  >
-                    <div
-                      style={{
-                        fontSize: "14px",
-                        fontWeight: 500,
-                        color: "#fff",
-                        whiteSpace: "nowrap",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                      }}
-                    >
-                      user@example.com
-                    </div>
-                    <div
-                      style={{
-                        fontSize: "12px",
-                        color: color.textSubtle,
-                        marginTop: "2px",
-                      }}
-                    >
-                      Free Plan
-                    </div>
-                  </div>
-
-                  {/* Settings */}
-                  <button
-                    style={{
-                      width: "100%",
-                      padding: "10px 12px",
-                      background: "transparent",
-                      border: "none",
-                      borderRadius: "8px",
-                      color: "#e5e7eb",
-                      fontSize: "14px",
-                      textAlign: "left",
-                      cursor: "pointer",
-                      display: "flex",
-                      alignItems: "center",
-                      gap: "10px",
-                      transition: "background 0.2s",
-                    }}
-                    onMouseEnter={(e) =>
-                      (e.currentTarget.style.background =
-                        "rgba(255,255,255,0.05)")
-                    }
-                    onMouseLeave={(e) =>
-                      (e.currentTarget.style.background = "transparent")
-                    }
-                  >
-                    <span>⚙️</span> Settings
-                  </button>
-
-                  {/* Sign Out */}
-                  <button
-                    onClick={handleLogout}
-                    style={{
-                      width: "100%",
-                      padding: "10px 12px",
-                      background: "transparent",
-                      border: "none",
-                      borderRadius: "8px",
-                      color: "#f87171",
-                      fontSize: "14px",
-                      textAlign: "left",
-                      cursor: "pointer",
-                      display: "flex",
-                      alignItems: "center",
-                      gap: "10px",
-                      transition: "background 0.2s",
-                    }}
-                    onMouseEnter={(e) =>
-                      (e.currentTarget.style.background =
-                        "rgba(239,68,68,0.1)")
-                    }
-                    onMouseLeave={(e) =>
-                      (e.currentTarget.style.background = "transparent")
-                    }
-                  >
-                    <span>→</span> Sign out
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
+          <AccountMenu onSignOut={handleLogout} />
         </div>
       </header>
 

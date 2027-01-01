@@ -12,7 +12,7 @@ import { ProjectCanvasPage } from "./pages/ProjectCanvasPage";
 import { LandingPage } from "./pages/LandingPage";
 import logoSvg from "./assets/logo.svg";
 import { buttonStyle, color, font, fontSize, inputStyle, labelStyle, noticeStyle, radius, space } from "./lib/theme";
-import { ApiError, apiFetch, getToken, humanizeApiError, clearSessionNotice, logout as endSession, readSessionNotice, setSession } from "./lib/api";
+import { ApiError, apiFetch, getToken, humanizeApiError, clearSessionNotice, logout as endSession, readSessionNotice, setSession, setUserEmail } from "./lib/api";
 
 function useIsMobile() {
   const [isMobile, setIsMobile] = useState(false);
@@ -41,6 +41,7 @@ function useAuth() {
       body: JSON.stringify({ email, password }),
     });
     setSession(r.token, r.refreshToken);
+    setUserEmail(r.user.email);
     setToken(r.token);
     return r;
   };
@@ -51,6 +52,7 @@ function useAuth() {
       body: JSON.stringify({ email, password, name }),
     });
     setSession(r.token, r.refreshToken);
+    setUserEmail(r.user.email);
     setToken(r.token);
     return r;
   };

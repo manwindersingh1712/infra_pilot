@@ -219,7 +219,8 @@ func TestDeployCarriesBuildOutputToTheDeployPhase(t *testing.T) {
 	if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
 		t.Fatalf("err = %v", env.GetWorkflowError())
 	}
-	if built.Builder != "railpack" || string(built.Info) != string(info) || built.Image != "reg/s1:main" {
+	if built.Builder != "railpack" || string(built.Info) != string(info) || built.Image != "reg/s1:main" ||
+		built.BuiltCommitSha != "0123456789abcdef0123456789abcdef01234567" {
 		t.Fatalf("MarkBuilt input %+v", built)
 	}
 	if ran.Image == nil || *ran.Image != "reg/s1:main" || !slices.Equal(ran.Providers, []string{"node"}) ||

@@ -177,6 +177,9 @@ type MarkBuiltInput struct {
 	DeploymentID, Image string
 	Builder             string
 	Info                json.RawMessage `json:",omitempty"` // nil stays nil through history
+	// BuiltCommitSha is BuildOutput.CommitSha, stored on the deployment
+	// (PROD-3, migration 00007). Activity input data only: no workflow version.
+	BuiltCommitSha string `json:",omitempty"`
 }
 
 // BuildOutput is BuildImage's result (Plan 4 Task 5; before it, a bare image
@@ -674,7 +677,21 @@ func (a *Activities) MarkBuilt(ctx context.Context, in MarkBuiltInput) error {
 	if errors.Is(err, store.ErrNotFound) {
 		return notFound("deployment", err)
 	}
-	return err
+	if err != nil || in.BuiltCommitSha == "" {
+		return err
+	}
+	// The commit is display data (the deployment card): a value that is not a
+	// full hex id is dropped with a WARN, never failing the deploy.
+	if err := a.Store.SetBuiltCommitSha(ctx, in.DeploymentID, in.BuiltCommitSha); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return notFound("deployment", err)
+		}
+		if ctx.Err() != nil {
+			return err
+		}
+		a.Log.Warn("built commit not stored", "deploymentId", in.DeploymentID, "err", err)
+	}
+	return nil
 }
 
 func (a *Activities) EnsureNetwork(ctx context.Context, projectID string) (string, error) {

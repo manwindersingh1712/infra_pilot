@@ -11,6 +11,7 @@ import {
   MALFORMED_REF_TEXT, parseDotenv, parseRefData, refCheckText, savedRowChecks, serializeDotenv, type RefCheck, type RefData,
 } from "../lib/references";
 import { buttonStyle, color, font, fontSize, inputStyle, noticeStyle, radius, space } from "../lib/theme";
+import { revealByKeys } from "../lib/serviceActions";
 import { HelpText } from "./HelpText";
 import { ReferenceInput } from "./ReferenceInput";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -129,6 +130,8 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
   // (P2-6 re-review RR-2).
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [saving, setSaving] = useState(false);
+  // PROD-7: the row being edited in place (POST of the same key overwrites).
+  const [editing, setEditing] = useState<{ key: string; value: string } | null>(null);
 
   // Responses for a service the panel no longer shows must be dropped.
   const currentService = useRef(serviceId);
@@ -197,19 +200,47 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
     }
   }
 
-  // revealKey fetches one plain value (SEC-2).
-  async function revealKey(key: string): Promise<boolean> {
-    if (revealed?.[key] !== undefined) return true;
+  // revealKey fetches one plain value (SEC-2) and returns it (undefined on
+  // failure). A key the API's ?keys= list cannot name (a comma or outer
+  // spaces, RR-4) is read from the full reveal; only that key is kept.
+  async function revealKey(key: string): Promise<string | undefined> {
+    if (revealed?.[key] !== undefined) return revealed[key];
     try {
-      const data = await apiFetch<EnvVar[]>(`/services/${serviceId}/env?reveal=true&keys=${encodeURIComponent(key)}`);
-      if (currentService.current !== serviceId) return false;
+      const q = revealByKeys(key) ? `?reveal=true&keys=${encodeURIComponent(key)}` : "?reveal=true";
+      const data = await apiFetch<EnvVar[]>(`/services/${serviceId}/env${q}`);
+      if (currentService.current !== serviceId) return undefined;
       const v = data.find((x) => x.key === key);
-      if (!v) return false;
+      if (!v) return undefined;
       setRevealed((prev) => ({ ...(prev ?? {}), [key]: v.value }));
-      return true;
+      return v.value;
     } catch (err) {
       setError(humanizeApiError(err));
-      return false;
+      return undefined;
+    }
+  }
+
+  async function startEdit(v: EnvVar) {
+    setError(null);
+    setNotice(null);
+    const value = v.reference ? v.value : await revealKey(v.key);
+    if (value === undefined || currentService.current !== serviceId) return;
+    setEditing({ key: v.key, value });
+  }
+
+  async function saveEdit(e: FormEvent) {
+    e.preventDefault();
+    if (!editing) return;
+    setError(null);
+    setNotice(null);
+    try {
+      await apiFetch(`/services/${serviceId}/env`, { method: "POST", body: JSON.stringify(editing) });
+      const key = editing.key;
+      setEditing(null);
+      setRevealed((prev) => (prev ? { ...prev, [key]: editing.value } : prev));
+      setNotice(`Saved ${key}. Redeploy to apply it.`);
+      await loadEnvVars();
+    } catch (err) {
+      setError(humanizeApiError(err));
     }
   }
 
@@ -242,7 +273,7 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
   }
 
   async function toggle(key: string) {
-    if (!visible.has(key) && !(await revealKey(key))) return;
+    if (!visible.has(key) && (await revealKey(key)) === undefined) return;
     const next = new Set(visible);
     const hiding = next.has(key);
     if (hiding) next.delete(key);
@@ -432,18 +463,43 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
                   >
                     <span role="cell" title={v.key} style={{ ...mono, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{v.key}</span>
                     <span role="cell" style={{ minWidth: 0 }}>
+                      {editing?.key === v.key ? (
+                        <form onSubmit={saveEdit} style={{ display: "flex", gap: space.xs }}>
+                          <input
+                            autoFocus
+                            aria-label={`New value for ${v.key}`}
+                            value={editing.value}
+                            onChange={(e) => setEditing({ key: v.key, value: e.target.value })}
+                            onKeyDown={(e) => {
+                              if (e.key === "Escape") {
+                                e.stopPropagation();
+                                setEditing(null);
+                              }
+                            }}
+                            style={{ ...inputStyle, ...mono, flex: 1, minWidth: 0, padding: "4px 8px" }}
+                          />
+                          <button type="submit" style={{ ...buttonStyle("primary"), padding: "4px 10px", fontSize: fontSize.sm }}>Save</button>
+                          <button type="button" onClick={() => setEditing(null)} style={iconButton}>Cancel</button>
+                        </form>
+                      ) : (
                       <span
                         title={shown ? plain : undefined}
                         style={{ ...mono, display: "block", color: shown ? color.text : color.textSubtle, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", userSelect: shown ? "text" : "none" }}
                       >
                         {shown ? (plain === undefined ? "…" : <RefValue value={plain} />) : MASK}
                       </span>
+                      )}
                       <RefHints checks={checks} warnings={warnings} />
                     </span>
                     <span role="cell" style={{ display: "flex", gap: space.xs, justifyContent: "flex-end" }}>
                       {!pure && (
                         <button type="button" onClick={() => toggle(v.key)} style={iconButton} aria-label={`${shown ? "Hide" : "Show"} ${v.key}`}>
                           {shown ? "Hide" : "Show"}
+                        </button>
+                      )}
+                      {!isGeneratedPassword(serviceType, v.key) && editing?.key !== v.key && (
+                        <button type="button" onClick={() => startEdit(v)} style={iconButton} aria-label={`Edit ${v.key}`}>
+                          Edit
                         </button>
                       )}
                       {!isGeneratedPassword(serviceType, v.key) && (

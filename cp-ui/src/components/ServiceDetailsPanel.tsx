@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { LogViewer } from "./LogViewer";
+import { StatusBadge } from "./StatusBadge";
 import { DeleteServiceDialog } from "./DeleteServiceDialog";
 import { DeploymentStageTracker } from "./DeploymentStageTracker";
 import { ServiceSettingsTab } from "./ServiceSettingsTab";
@@ -24,13 +25,14 @@ function nodeUnderBackdrop(backdrop: HTMLElement, x: number, y: number): string 
   if (typeof document.elementsFromPoint !== "function") return null;
   return canvasNodeIdAt(document.elementsFromPoint(x, y).filter((el) => el !== backdrop));
 }
-import { color, escapeClosesPanel, fontSize, space, tabKeyTarget } from "../lib/theme";
+import { color, escapeClosesPanel, font, fontSize, space, tabKeyTarget } from "../lib/theme";
 import { useDialogFocus } from "../hooks/useDialogFocus";
 
 interface Deployment {
   id: string;
   serviceId: string;
   commitSha: string;
+  builtCommitSha?: string | null;
   image: string | null;
   runtimeUrl: string | null;
   status: string;
@@ -708,21 +710,12 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService,
                                 }}
                               >
                                 <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-                                  <span
-                                    style={{
-                                      fontSize: "12px",
-                                      padding: "4px 10px",
-                                      borderRadius: "4px",
-                                      background: "rgba(107, 114, 128, 0.2)",
-                                      color: "#9ca3af",
-                                      fontWeight: 600,
-                                      textTransform: "uppercase",
-                                    }}
-                                  >
-                                    {deployment.status === "deployed" && deployment.stoppedAt ? deploymentBadge(deployment.status, deployment.stoppedAt).label : "REMOVED"}
-                                  </span>
+                                  <StatusBadge
+                                    tone="neutral"
+                                    label={deployment.status === "deployed" && deployment.stoppedAt ? deploymentBadge(deployment.status, deployment.stoppedAt).label : "REMOVED"}
+                                  />
                                   <div>
-                                    <div style={{ fontSize: "14px", color: "#e5e7eb", fontWeight: 500 }}>
+                                    <div style={{ fontSize: "14px", color: "#e5e7eb", fontWeight: 500, fontFamily: font.mono }}>
                                       {deploymentHeading(deployment, service?.serviceType, repoBranch)}
                                     </div>
                                     <div style={{ fontSize: "12px", color: "#8b8b94" }}>

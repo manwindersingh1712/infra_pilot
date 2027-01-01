@@ -15,6 +15,7 @@ import {
 import "@xyflow/react/dist/style.css";
 import { ServiceNode } from "../components/ServiceNode";
 import { freeSlotNear, newServiceOverlaps, NODE_HEIGHT, NODE_WIDTH } from "../lib/canvasLayout";
+import { AccountMenu } from "../components/AccountMenu";
 import { NewServiceMenu } from "../components/NewServiceMenu";
 import { ServiceDetailsPanel, type PanelTab } from "../components/ServiceDetailsPanel";
 import { ApiError, apiFetch, humanizeApiError, logout } from "../lib/api";
@@ -79,7 +80,6 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   // The caller's newest deployments (GET /deployments, 50), for the node
   // status (PROD-5).
   const [recentDeployments, setRecentDeployments] = useState<DeploymentLike[]>([]);
-  const [showUserDropdown, setShowUserDropdown] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const dismissToast = useCallback(() => setToast(null), []);
   // A neutral notice (a delete was accepted); an error toast takes its place.
@@ -511,171 +511,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
         </div>
 
         <div style={{ display: "flex", gap: "12px", alignItems: "center" }}>
-          {/* User Avatar Dropdown */}
-          <div style={{ position: "relative" }}>
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "8px",
-                cursor: "pointer",
-                padding: "4px",
-                borderRadius: "8px",
-                transition: "background 0.2s",
-              }}
-              role="button"
-              tabIndex={0}
-              aria-label="Account menu"
-              aria-haspopup="menu"
-              aria-expanded={showUserDropdown}
-              onClick={() => setShowUserDropdown(!showUserDropdown)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
-                  setShowUserDropdown(!showUserDropdown);
-                } else if (e.key === "Escape") {
-                  setShowUserDropdown(false);
-                }
-              }}
-              onMouseEnter={(e) =>
-                (e.currentTarget.style.background = "rgba(255,255,255,0.05)")
-              }
-              onMouseLeave={(e) =>
-                (e.currentTarget.style.background = "transparent")
-              }
-            >
-              <div
-                style={{
-                  width: "32px",
-                  height: "32px",
-                  borderRadius: "50%",
-                  background: color.accent,
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  fontSize: "12px",
-                  fontWeight: 600,
-                }}
-              >
-                U
-              </div>
-              <span style={{ fontSize: "12px", color: "#9ca3af" }}>▼</span>
-            </div>
-
-            {/* Dropdown Menu */}
-            {showUserDropdown && (
-              <>
-                <div
-                  style={{
-                    position: "fixed",
-                    inset: 0,
-                    zIndex: 99,
-                  }}
-                  onClick={() => setShowUserDropdown(false)}
-                />
-                <div
-                  style={{
-                    position: "absolute",
-                    top: "calc(100% + 8px)",
-                    right: 0,
-                    width: "240px",
-                    background: "#1a1a1a",
-                    border: "1px solid rgba(255,255,255,0.1)",
-                    borderRadius: "12px",
-                    padding: "8px",
-                    zIndex: 100,
-                    boxShadow: "0 10px 40px rgba(0,0,0,0.5)",
-                  }}
-                >
-                  {/* User Info */}
-                  <div
-                    style={{
-                      padding: "12px",
-                      borderBottom: "1px solid rgba(255,255,255,0.1)",
-                      marginBottom: "4px",
-                    }}
-                  >
-                    <div
-                      style={{
-                        fontSize: "14px",
-                        fontWeight: 500,
-                        color: "#fff",
-                        whiteSpace: "nowrap",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                      }}
-                    >
-                      user@example.com
-                    </div>
-                    <div
-                      style={{
-                        fontSize: "12px",
-                        color: "#8b8b94",
-                        marginTop: "2px",
-                      }}
-                    >
-                      Free Plan
-                    </div>
-                  </div>
-
-                  {/* Settings */}
-                  <button
-                    style={{
-                      width: "100%",
-                      padding: "10px 12px",
-                      background: "transparent",
-                      border: "none",
-                      borderRadius: "8px",
-                      color: "#e5e7eb",
-                      fontSize: "14px",
-                      textAlign: "left",
-                      cursor: "pointer",
-                      display: "flex",
-                      alignItems: "center",
-                      gap: "10px",
-                      transition: "background 0.2s",
-                    }}
-                    onMouseEnter={(e) =>
-                      (e.currentTarget.style.background = "rgba(255,255,255,0.05)")
-                    }
-                    onMouseLeave={(e) =>
-                      (e.currentTarget.style.background = "transparent")
-                    }
-                  >
-                    <span>⚙️</span> Settings
-                  </button>
-
-                  {/* Sign Out */}
-                  <button
-                    onClick={handleLogout}
-                    style={{
-                      width: "100%",
-                      padding: "10px 12px",
-                      background: "transparent",
-                      border: "none",
-                      borderRadius: "8px",
-                      color: "#f87171",
-                      fontSize: "14px",
-                      textAlign: "left",
-                      cursor: "pointer",
-                      display: "flex",
-                      alignItems: "center",
-                      gap: "10px",
-                      transition: "background 0.2s",
-                    }}
-                    onMouseEnter={(e) =>
-                      (e.currentTarget.style.background = "rgba(239,68,68,0.1)")
-                    }
-                    onMouseLeave={(e) =>
-                      (e.currentTarget.style.background = "transparent")
-                    }
-                  >
-                    <span>→</span> Sign out
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
+          <AccountMenu onSignOut={handleLogout} />
         </div>
       </header>
 
@@ -809,6 +645,30 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
             </button>
           </Panel>
         </ReactFlow>
+        {/* D7: canvas empty state (a project with no services). */}
+        {services.length === 0 && !isCreateModalOpen && (
+          <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", pointerEvents: "none", zIndex: 5 }}>
+            <section
+              aria-labelledby="canvas-empty-title"
+              style={{ pointerEvents: "auto", textAlign: "center", maxWidth: 380, padding: 32, background: color.surface, border: `1px solid ${color.border}`, borderRadius: radius.xl, fontFamily: font.sans }}
+            >
+              <h2 id="canvas-empty-title" style={{ margin: 0, fontSize: fontSize.lg, fontWeight: 600, color: color.text }}>Deploy your first service</h2>
+              <p style={{ margin: "8px 0 20px", fontSize: fontSize.md, color: color.textMuted, lineHeight: 1.5 }}>
+                Add an app from a GitHub repository or a managed database (Postgres, MySQL, Redis, MongoDB). Services in this project reach each other over a private network.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setAddAnchor(undefined);
+                  setIsCreateModalOpen(true);
+                }}
+                style={buttonStyle("primary")}
+              >
+                Add a service
+              </button>
+            </section>
+          </div>
+        )}
       </div>
 
       <SharedVariablesDialog projectId={projectId} open={sharedOpen} onClose={() => setSharedOpen(false)} />

@@ -21,7 +21,7 @@ func TestListDeploymentsIsOwnerScoped(t *testing.T) {
 	hs.st.CreateDeployment(context.Background(), other.ServiceID, "main")
 
 	list := decode[[]map[string]any](t, hs.do("GET", "/deployments?serviceId="+f.ServiceID, tok, nil))
-	if len(list) != 1 || list[0]["id"] != dep.ID || list[0]["status"] != "queued" || list[0]["stoppedAt"] != nil || len(list[0]) != 16 ||
+	if len(list) != 1 || list[0]["id"] != dep.ID || list[0]["status"] != "queued" || list[0]["stoppedAt"] != nil || len(list[0]) != 17 || list[0]["builtCommitSha"] != nil ||
 		list[0]["builder"] != nil || list[0]["buildInfo"] != nil || fmt.Sprint(list[0]["warnings"]) != "[]" {
 		t.Fatalf("list %v", list)
 	}

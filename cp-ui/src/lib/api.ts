@@ -23,6 +23,17 @@ export function setSession(token: string, refreshToken: string): void {
 export function clearSession(): void {
   localStorage.removeItem(ACCESS_KEY);
   localStorage.removeItem(REFRESH_KEY);
+  localStorage.removeItem(EMAIL_KEY);
+}
+
+// The signed-in user's email, shown in the account menu (D4). Display only:
+// it is not a credential and the API never reads it.
+const EMAIL_KEY = "cp_user_email";
+export function setUserEmail(email: string): void {
+  localStorage.setItem(EMAIL_KEY, email);
+}
+export function getUserEmail(): string {
+  return localStorage.getItem(EMAIL_KEY) ?? "";
 }
 
 const NOTICE_KEY = "cp_notice";

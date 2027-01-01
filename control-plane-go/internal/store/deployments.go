@@ -3,6 +3,9 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -10,7 +13,7 @@ import (
 	"github.com/lucsky/cuid"
 )
 
-const deploymentCols = `"id", "serviceId", "commitSha", "image", "status"::text, "containerId", "hostPort", "containerPort", "runtimeUrl", "volumePath", "createdAt", "updatedAt", "stoppedAt", "builder", "buildInfo", "warnings"`
+const deploymentCols = `"id", "serviceId", "commitSha", "image", "status"::text, "containerId", "hostPort", "containerPort", "runtimeUrl", "volumePath", "createdAt", "updatedAt", "stoppedAt", "builder", "buildInfo", "warnings", "builtCommitSha"`
 
 func scanDeployment(row pgx.Row) (Deployment, error) {
 	var d Deployment
@@ -18,7 +21,7 @@ func scanDeployment(row pgx.Row) (Deployment, error) {
 	var info []byte
 	err := row.Scan(&d.ID, &d.ServiceID, &d.CommitSha, &d.Image, &d.Status, &d.ContainerID,
 		&d.HostPort, &d.ContainerPort, &d.RuntimeURL, &d.VolumePath, &d.CreatedAt.Time, &d.UpdatedAt.Time, &stopped,
-		&d.Builder, &info, &d.Warnings)
+		&d.Builder, &info, &d.Warnings, &d.BuiltCommitSha)
 	if stopped != nil {
 		d.StoppedAt = &Timestamp{*stopped}
 	}
@@ -194,6 +197,22 @@ func (s *Store) MarkBuilt(ctx context.Context, id, image string, builder string,
 		        "status" = 'queued', "updatedAt" = now()
 		 WHERE "id" = $1`,
 		id, image, builder, infoArg)
+	return rowRequired(tag, err)
+}
+
+// builtCommitRe matches a full git object name (SHA-1 or SHA-256).
+var builtCommitRe = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+
+// SetBuiltCommitSha stores the commit a build checked out (PROD-3). sha is
+// lower-cased and must be a full hex object name; anything else is an error
+// and stores nothing. A missing deployment is ErrNotFound.
+func (s *Store) SetBuiltCommitSha(ctx context.Context, id, sha string) error {
+	sha = strings.ToLower(sha)
+	if !builtCommitRe.MatchString(sha) {
+		return fmt.Errorf("built commit is not a full hex commit id")
+	}
+	tag, err := s.db.Exec(ctx,
+		`UPDATE "Deployment" SET "builtCommitSha" = $2, "updatedAt" = now() WHERE "id" = $1`, id, sha)
 	return rowRequired(tag, err)
 }
 

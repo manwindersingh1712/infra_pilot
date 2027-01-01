@@ -402,7 +402,8 @@ func buildStep(ctx workflow.Context, job store.Job) (store.Job, error) {
 	if err := workflow.ExecuteActivity(buildCtx, a.BuildImage, in).Get(ctx, &out); err != nil {
 		return job, err
 	}
-	built := MarkBuiltInput{DeploymentID: job.DeploymentID, Image: out.Image, Builder: out.Builder, Info: out.Info}
+	built := MarkBuiltInput{DeploymentID: job.DeploymentID, Image: out.Image, Builder: out.Builder, Info: out.Info,
+		BuiltCommitSha: out.CommitSha}
 	if err := workflow.ExecuteActivity(short, a.MarkBuilt, built).Get(ctx, nil); err != nil {
 		return job, err
 	}

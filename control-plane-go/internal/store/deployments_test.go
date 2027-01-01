@@ -54,7 +54,7 @@ func TestCreateAndListDeployments(t *testing.T) {
 	b, _ := json.Marshal(first)
 	var m map[string]any
 	json.Unmarshal(b, &m)
-	if _, has := m["stoppedAt"]; !has || len(m) != 16 {
+	if _, has := m["builtCommitSha"]; !has || len(m) != 17 { // PROD-3 added builtCommitSha
 		t.Fatalf("JSON keys: %v", m)
 	}
 }
@@ -731,5 +731,39 @@ func TestRemoveDeploymentWarning(t *testing.T) {
 	}
 	if err := st.RemoveDeploymentWarning(ctx, "00000000-0000-0000-0000-000000000000", "a"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("missing row: %v", err)
+	}
+}
+
+// PROD-3 (migration 00007): the commit a build checked out is stored on the
+// deployment and read back; an empty or non-hex value stores nothing.
+func TestSetBuiltCommitSha(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	d, _ := st.CreateDeployment(ctx, f.ServiceID, "HEAD")
+	if d.BuiltCommitSha != nil {
+		t.Fatalf("new deployment builtCommitSha = %v, want nil", *d.BuiltCommitSha)
+	}
+	sha := "0123456789abcdef0123456789abcdef01234567"
+	if err := st.SetBuiltCommitSha(ctx, d.ID, strings.ToUpper(sha)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetDeployment(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.BuiltCommitSha == nil || *got.BuiltCommitSha != sha {
+		t.Fatalf("builtCommitSha = %v, want %s", got.BuiltCommitSha, sha)
+	}
+	for _, bad := range []string{"", "main", "xyz0123", "0123456789abcdef0123456789abcdef0123456789"} {
+		if err := st.SetBuiltCommitSha(ctx, d.ID, bad); err == nil {
+			t.Fatalf("SetBuiltCommitSha(%q) err = nil", bad)
+		}
+	}
+	if err := st.SetBuiltCommitSha(ctx, "missing", sha); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("missing err = %v", err)
+	}
+	list, err := st.ListDeployments(ctx, f.ServiceID)
+	if err != nil || len(list) != 1 || list[0].BuiltCommitSha == nil || *list[0].BuiltCommitSha != sha {
+		t.Fatalf("list = %+v, %v", list, err)
 	}
 }

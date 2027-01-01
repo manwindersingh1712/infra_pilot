@@ -53,6 +53,8 @@ const help: React.CSSProperties = { marginTop: 5, fontSize: fontSize.sm, color: 
 function NameSection({ serviceId, name, slug, onRenamed, onSlugChanged }: { serviceId: string; name: string; slug?: string; onRenamed?: (id: string, name: string) => void; onSlugChanged?: (slug: string) => void }) {
   const [draft, setDraft] = useState(name);
   const [saved, setSaved] = useState({ name, slug });
+  // PROD-8: the slug when the panel opened, i.e. what the running deployment uses.
+  const [runningSlug, setRunningSlug] = useState(slug);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ tone: "error" | "ok"; text: string } | null>(null);
   // PROD-6: the name check shows after blur or a Rename attempt, not on
@@ -61,6 +63,7 @@ function NameSection({ serviceId, name, slug, onRenamed, onSlugChanged }: { serv
   // The slug arrives with the service load (after the first render).
   useEffect(() => {
     setSaved((cur) => (cur.slug === undefined && slug !== undefined ? { ...cur, slug } : cur));
+    setRunningSlug((cur) => cur ?? slug);
   }, [slug]);
   const problem = draft.trim() === saved.name ? null : nameProblem(draft) ?? reservedProblem(draft, saved.slug);
   // PROD-R1-3: only the too-short message waits for blur; a reserved or
@@ -132,7 +135,7 @@ function NameSection({ serviceId, name, slug, onRenamed, onSlugChanged }: { serv
         </div>
       )}
       <div id="setting-name-help" style={help}>
-        <HelpText text={renameNote(saved.slug, draft, saved.name)} />
+        <HelpText text={renameNote(saved.slug, draft, saved.name, runningSlug ?? undefined)} />
       </div>
     </div>
   );

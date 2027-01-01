@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useDialogFocus } from "../hooks/useDialogFocus";
 import { apiFetch } from "../lib/api";
 import {
   PURGE_ARM_MS, beginDelete, cancelDelete, classifyDeleteError, deletePath, disarmPurge, failDelete, isManagedDb,
-  nextFocusIndex, openDelete, purgeButtonLabel,
+  openDelete, purgeButtonLabel,
   type ActivationInput, type DeleteChoice, type DeleteState,
 } from "../lib/serviceActions";
 
@@ -33,16 +34,11 @@ export function DeleteServiceDialog({ service, connectedNames, onDeleted, onCanc
   const mounted = useRef(true);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
-  // The element that opened the dialog gets the focus back when it closes.
-  const opener = useRef<Element | null>(document.activeElement);
 
   useEffect(() => {
     mounted.current = true;
-    cancelRef.current?.focus();
-    const from = opener.current;
     return () => {
       mounted.current = false;
-      if (from instanceof HTMLElement && document.contains(from)) from.focus();
     };
   }, []);
 
@@ -67,18 +63,6 @@ export function DeleteServiceDialog({ service, connectedNames, onDeleted, onCanc
     return () => clearTimeout(t);
   }, [armed]);
 
-  useEffect(() => {
-    function onTab(e: KeyboardEvent) {
-      if (e.key !== "Tab" || !dialogRef.current) return;
-      e.preventDefault();
-      const items = Array.from(dialogRef.current.querySelectorAll<HTMLElement>("button:not([disabled])"));
-      const i = nextFocusIndex(items.indexOf(document.activeElement as HTMLElement), items.length, e.shiftKey);
-      (i < 0 ? dialogRef.current : items[i]).focus();
-    }
-    document.addEventListener("keydown", onTab);
-    return () => document.removeEventListener("keydown", onTab);
-  }, []);
-
   const managed = isManagedDb(service.serviceType);
   const pending = state.phase === "pending";
 
@@ -87,15 +71,19 @@ export function DeleteServiceDialog({ service, connectedNames, onDeleted, onCanc
     if (next.phase === "closed") onCancel();
   }
 
-  useEffect(() => {
-    function onKey(e: KeyboardEvent) {
-      if (e.key !== "Escape") return;
-      const next = cancelDelete(stateRef.current);
-      if (next.phase === "closed") onCancel();
+  // D3: the shared dialog pattern (focus starts on Cancel via
+  // data-autofocus and returns to the opener on close; Tab stays inside;
+  // Escape dismisses unless a delete is pending). While pending every
+  // control is disabled and the dialog itself holds the focus, so Tab is
+  // swallowed.
+  const dialogKeys = useDialogFocus(dialogRef, true, dismiss);
+  function onDialogKeyDown(e: ReactKeyboardEvent<HTMLElement>) {
+    if (e.key === "Tab" && stateRef.current.phase === "pending") {
+      e.preventDefault();
+      return;
     }
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onCancel]);
+    dialogKeys(e);
+  }
 
   async function submit(choice: DeleteChoice | null, input?: ActivationInput) {
     const step = beginDelete(stateRef.current, service.serviceType, choice, input);
@@ -146,6 +134,7 @@ export function DeleteServiceDialog({ service, connectedNames, onDeleted, onCanc
         role="dialog"
         aria-modal="true"
         aria-labelledby="delete-service-title"
+        onKeyDown={onDialogKeyDown}
         onClick={(e) => e.stopPropagation()}
         style={{
           width: "440px",
@@ -247,6 +236,7 @@ export function DeleteServiceDialog({ service, connectedNames, onDeleted, onCanc
           )}
           <button
             ref={cancelRef}
+            data-autofocus
             data-testid="delete-cancel"
             disabled={pending}
             onClick={dismiss}

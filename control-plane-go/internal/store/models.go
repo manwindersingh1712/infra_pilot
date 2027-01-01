@@ -182,6 +182,9 @@ type Deployment struct {
 	BuildInfo json.RawMessage `json:"buildInfo"` // nil encodes as null
 	// Warnings is never nil when scanned (column default '[]'), so it encodes as [].
 	Warnings []string `json:"warnings"`
+	// BuiltCommitSha is the commit a repo build checked out (lower-case hex,
+	// migration 00007); nil without a build or before 00007.
+	BuiltCommitSha *string `json:"builtCommitSha"`
 }
 
 type ServiceConnection struct {

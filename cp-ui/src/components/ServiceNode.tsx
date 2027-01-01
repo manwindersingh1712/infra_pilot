@@ -2,6 +2,7 @@ import type { JSX } from "react";
 import { Handle, Position } from "@xyflow/react";
 import { TypeIcon } from "./TypeIcon";
 import { hasTypeIcon, type NodeStatus } from "../lib/serviceActions";
+import { StatusBadge } from "./StatusBadge";
 
 const serviceIcons: Record<string, string | JSX.Element> = {
   docker: (
@@ -71,7 +72,6 @@ interface ServiceNodeProps {
 export function ServiceNode({ data, selected }: ServiceNodeProps) {
   const icon = hasTypeIcon(data.serviceType) ? <TypeIcon type={data.serviceType} /> : serviceIcons[data.serviceType] || serviceIcons.nodejs;
   const status: NodeStatus = data.status ?? (data.deploymentCount > 0 ? "online" : "offline");
-  const hasDeployments = status === "online";
   const statusLabel = status === "online" ? "Online" : status === "deploying" ? "Deploying" : "Offline";
 
   return (
@@ -126,26 +126,7 @@ export function ServiceNode({ data, selected }: ServiceNodeProps) {
 
       {/* Status */}
       <div style={{ padding: "0 16px 16px" }}>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: "8px",
-            fontSize: "13px",
-            color: hasDeployments ? "#6ee7b7" : "#9ca3af",
-          }}
-        >
-          <span
-            style={{
-              width: "6px",
-              height: "6px",
-              borderRadius: "50%",
-              background: hasDeployments ? "#22c55e" : "#8b8b94",
-              boxShadow: hasDeployments ? "0 0 6px rgba(34, 197, 94, 0.5)" : "none",
-            }}
-          />
-          {statusLabel}
-        </div>
+        <StatusBadge variant="dot" tone={status === "online" ? "success" : status === "deploying" ? "pending" : "neutral"} label={statusLabel} />
       </div>
 
       {/* Bottom info section (if volume or additional info exists) */}

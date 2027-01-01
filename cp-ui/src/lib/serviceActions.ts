@@ -473,3 +473,10 @@ export const EMPTY_SERVICE_DEPLOY_HINT = "Add a repository in Settings to deploy
 export function canDeploy(serviceType: string, repoUrl: string | null | undefined): boolean {
   return !needsRepo(serviceType) || (repoUrl ?? "") !== "";
 }
+
+// revealByKeys (P2-6 RR-4): the API splits ?keys= on commas and trims each
+// name, so a Node-era key with a comma or outer spaces cannot be revealed on
+// its own; Show then fetches every value and keeps only that key.
+export function revealByKeys(key: string): boolean {
+  return key.length > 0 && !key.includes(",") && key.trim() === key;
+}

@@ -7,6 +7,7 @@ import { defaultImageName, imageProblem, parseImage, IMAGE_HOST_MESSAGE, IMAGE_S
 import { repoUrlProblem, REPO_URL_SSH_MESSAGE, REPO_URL_FILE_MESSAGE, REPO_URL_HINT, REPO_URL_HTTP_MESSAGE } from "../src/lib/repoUrl.ts";
 import { canvasNodeIdAt, freeSlotNear, newServiceOverlaps, NODE_HEIGHT, NODE_WIDTH } from "../src/lib/canvasLayout.ts";
 import { deploymentHeading } from "../src/lib/deploymentLabel.ts";
+import { revealByKeys } from "../src/lib/serviceActions.ts";
 import { buttonStyle, escapeClosesPanel, noticeStyle, tabKeyTarget } from "../src/lib/theme.ts";
 import { ApiError, codeOf, humanizeApiError, rateLimitMessage, parseErrorBody, parseErrorCode, parseRetryAfter, SESSION_EXPIRED_MESSAGE } from "../src/lib/errors.ts";
 import {
@@ -720,10 +721,23 @@ await check("deploymentHeading: branch and short commit, not HEAD (PROD-3)", () 
   assert.equal(deploymentHeading({ commitSha: "HEAD" }, "app"), "HEAD", "branch unknown yet: old title");
   assert.equal(deploymentHeading({ commitSha: "HEAD" }, "docker", "main"), "main", "legacy repo type");
   assert.equal(deploymentHeading({ commitSha: "latest" }, "postgres", "main"), "postgres:16");
+  // Backend PROD-3: the built commit wins over the requested ref.
+  assert.equal(deploymentHeading({ commitSha: "HEAD", builtCommitSha: "ABCDEF0123456789abcdef0123456789abcdef01" }, "app", "main"), "main · abcdef0");
+  assert.equal(deploymentHeading({ commitSha: "HEAD", builtCommitSha: "abcdef0123456789abcdef0123456789abcdef01" }, "app"), "abcdef0");
+  assert.equal(deploymentHeading({ commitSha: "HEAD", builtCommitSha: null }, "app", "main"), "main");
+  assert.equal(deploymentHeading({ commitSha: "HEAD", builtCommitSha: "not hex" }, "app", "main"), "main");
   assert.equal(deploymentHeading({ commitSha: "latest", image: "nginx:1.27" }, "image", "main"), deploymentHeading({ commitSha: "latest", image: "nginx:1.27" }, "image"));
 });
 
 // ---- serviceActions.ts
+await check("revealByKeys: comma or outer spaces fall back to the full reveal (RR-4)", () => {
+  assert.equal(revealByKeys("API_KEY"), true);
+  assert.equal(revealByKeys("A,B"), false);
+  assert.equal(revealByKeys(" KEY"), false);
+  assert.equal(revealByKeys("KEY "), false);
+  assert.equal(revealByKeys(""), false);
+});
+
 await check("pickConnectionDeployment: newest deployed and not stopped", () => {
   const d = (status: string, createdAt: string, stoppedAt: string | null = null) => ({ status, stoppedAt, hostPort: null, createdAt });
   assert.equal(pickConnectionDeployment([]), null);
@@ -1555,7 +1569,11 @@ await check("service rename: name rule, 409 text and the private-domain note", (
   assert.match(renameNote("web", "API", "web"), /Other services that use `\$\{\{web\.…\}\}` or `web\.internal` must be updated to `\$\{\{api\.…\}\}` and `api\.internal`.*only after it is redeployed/);
   assert.doesNotMatch(renameNote("web", "Web!", "web"), /must be updated/);
   assert.match(renameNote("web", "Web!", "web"), /stays `web\.internal`/);
-  assert.equal(renameNote("web", "web", "web"), "Other services in this project reach this one at `web.internal` and use its variables as `${{web.…}}`. Both follow the name: a rename changes the domain on the next deploy, and other services' references must then be updated by hand.");
+  // UI-4: the idle help does not claim every rename changes the domain.
+  assert.equal(renameNote("web", "web", "web"), "Other services in this project reach this one at `web.internal` and use its variables as `${{web.…}}`. Both follow the name: a rename that changes the domain takes effect on the next deploy, and other services' references must then be updated by hand.");
+  // PROD-8: after a slug-changing rename, until the next deploy.
+  assert.match(renameNote("api", "api", "api", "web"), /reach this one at `api\.internal`.*after the next deploy.*`web\.internal`/);
+  assert.equal(renameNote("web", "web", "web", "web"), renameNote("web", "web", "web"));
   assert.match(renameNote("web", "x", "web"), /Both follow the name/);
   assert.match(renameNote(undefined, "api"), /^Other services in this project reach this one at its private domain, which follows the name/);
   assert.match(renameNote("web", "日本語", "web"), /to `svc\.internal`.*no letters a-z or digits/);

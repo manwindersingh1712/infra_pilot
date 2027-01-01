@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { createService, deployService, humanizeApiError, updateSettings } from "../lib/api";
 import { ApiError } from "../lib/errors";
-import { githubCreateError } from "../lib/github";
+import { autoDeployOffFailed, githubCreateError } from "../lib/github";
 import { NAME_TOO_SHORT, nameTakenMessage, nameProblem as serviceNameProblem, reservedProblem, svcFallbackNote } from "../lib/serviceName";
 import { serviceTypeLabel } from "../lib/serviceActions";
 import { REPO_URL_GENERIC_MESSAGE, REPO_URL_HINT, repoUrlProblem } from "../lib/repoUrl";
@@ -19,6 +19,7 @@ import { TypeIcon } from "./TypeIcon";
 import { Button } from "./ui/Button";
 import { IconButton } from "./ui/IconButton";
 import { Input } from "./ui/Input";
+import { useToast } from "./ui/toast";
 import { DetectCard } from "./DetectCard";
 import { HelpText } from "./HelpText";
 import type { DetectResult } from "../lib/detect";
@@ -157,6 +158,7 @@ function SourceList({ onPick, inputRef, github }: { github: boolean; onPick: (st
 export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSettings, anchor, start, leave }: NewServiceMenuProps) {
   const [step, setStep] = useState<Step>(start?.step ?? "menu");
   const github = useGitHub();
+  const toast = useToast();
   const [picked, setPicked] = useState<PickedRepo | null>(null);
   const [repoUrl, setRepoUrl] = useState("");
   const [branch, setBranch] = useState("main");
@@ -233,7 +235,7 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
   const nameNote = typedName !== "" && nameCheck === null ? svcFallbackNote(name) : null;
   // createError: a 409 for a typed name names the private domain (ruling 4).
   const createError = (err: unknown) =>
-    err instanceof ApiError && err.code === "name_taken" && typedName ? nameTakenMessage(typedName) : githubCreateError(err) ?? humanizeApiError(err);
+    err instanceof ApiError && err.code === "name_taken" && typedName ? nameTakenMessage(typedName) : githubCreateError(err) ?? humanizeApiError(err, { github_access_revoked: "Infra Pilot can no longer read this repository on GitHub. Check the app's access there, or choose another repository." });
   const derivedRepo = repoUrl.trim() && repoCheck === null ? defaultServiceName(repoUrl) : null;
   const derivedImage = image.trim() && imageCheck === null ? defaultImageName(image) : null;
   const withName = typedName ? { name: typedName } : {};
@@ -254,22 +256,25 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
 
   // createThenDeploy: databases and images are deployed right away; a failed
   // deploy keeps the created service and lets Deploy retry only the deploy.
-  async function createThenDeploy(mine: number, body: () => Parameters<typeof createService>[0], what: string, serviceType: string, prepare?: (id: string) => Promise<unknown>) {
+  // autoDeployOff: the service is created with auto-deploy on; turning it off
+  // comes first, also when the menu was closed meanwhile.
+  async function createThenDeploy(mine: number, body: () => Parameters<typeof createService>[0], what: string, serviceType: string, autoDeployOff = false) {
     let id = createdId;
     if (id === null) {
       const svc = await createService(body());
       id = svc.id;
       onCreated(id);
+      if (generation.current === mine) setCreatedId(id);
+      if (autoDeployOff && !(await turnAutoDeployOff(mine, id))) return;
       if (generation.current !== mine) return;
-      setCreatedId(id);
       // The account was disconnected while the service was created.
       if (svc.github && !svc.github.connected) {
         setError("The service was created, but its GitHub account was disconnected meanwhile. Close this dialog and reconnect it in the service's Settings > Source.");
         return;
       }
-    }
+    } else if (autoDeployOff && !(await turnAutoDeployOff(mine, id))) return;
+    if (generation.current !== mine) return;
     try {
-      await prepare?.(id);
       await deployService(id, serviceType);
     } catch (err) {
       if (generation.current !== mine) return;
@@ -279,6 +284,21 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
     if (generation.current === mine) close();
   }
 
+  // turnAutoDeployOff is true when the server has stored it. A failure is
+  // said in the menu, or in a toast when the menu is closed.
+  async function turnAutoDeployOff(mine: number, id: string): Promise<boolean> {
+    try {
+      await updateSettings(id, { autoDeploy: false });
+      return true;
+    } catch (err) {
+      const open = generation.current === mine;
+      const text = autoDeployOffFailed(err, humanizeApiError(err), open);
+      if (open) setError(text);
+      else toast({ tone: "danger", title: "Auto-deploy is not turned off", detail: text, durationMs: 60_000 });
+      return false;
+    }
+  }
+
   // A repository of a connected account: auto-deploy starts on with the
   // service, so an unticked box turns it off before the first deploy.
   function submitGithub(c: RepoChoice) {
@@ -286,7 +306,7 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
     if (nameCheck) return;
     const { installationId, repoId, branch } = c;
     void run((mine) =>
-      createThenDeploy(mine, () => ({ projectId, github: { installationId, repoId, branch }, ...withName }), "service", "app", c.autoDeploy ? undefined : (id) => updateSettings(id, { autoDeploy: false })));
+      createThenDeploy(mine, () => ({ projectId, github: { installationId, repoId, branch }, ...withName }), "service", "app", !c.autoDeploy));
   }
 
   function submitRepo(e: FormEvent) {
@@ -405,7 +425,8 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
 
         {step === "menu" && (
           <SourceList
-            github={github.configured}
+            // Without an answer the row stays and its step offers Retry.
+            github={github.configured || github.failed}
             inputRef={searchInput}
             onPick={(to) => {
               if (to.database) setDatabase(to.database);

@@ -6,8 +6,8 @@ import { deploymentHeading } from "../../src/lib/deploymentLabel.ts";
 import { failedOutcome } from "../../src/lib/detect.ts";
 import { ApiError, codeMessage, humanizeApiError } from "../../src/lib/errors.ts";
 import {
-  accountTypeLabel, branchChoices, callbackView, commitByline, connectLines, githubCreateError, githubLinkUrl, githubRepoName, lastPushText,
-  matchingInstallation, readCallbackParams, relativePushed, safeReturnPath, shortSha, sourceCardState, unlinkedNotice,
+  accountTypeLabel, autoDeployOffFailed, branchChoices, callbackView, commitByline, connectLines, findRepo, githubCreateError, githubLinkUrl, githubRepoName, lastPushText,
+  matchingInstallation, readCallbackParams, readReconnect, reconnectValue, relativePushed, safeReturnPath, shortSha, sourceCardState, unlinkedNotice,
   type GitHubInstallation, type ServiceGithub,
 } from "../../src/lib/github.ts";
 import { formFromService, rebaseForm, settingsDiff, type ServiceJSON } from "../../src/lib/settings.ts";
@@ -35,6 +35,57 @@ await check("safeReturnPath accepts same-origin paths only", () => {
   ]) assert.equal(safeReturnPath(bad), "/projects", String(bad));
 });
 
+await check("the account to connect again is a positive integer of the same user", () => {
+  const raw = reconnectValue(77, "a@x.dev");
+  assert.equal(readReconnect(raw, "a@x.dev"), 77);
+  assert.equal(readReconnect(raw, "b@x.dev"), null);
+  assert.equal(readReconnect(raw, ""), null);
+  for (const bad of [0, -1, 1.5, NaN, 2 ** 53, null, undefined]) assert.equal(reconnectValue(bad, "a@x.dev"), null, String(bad));
+  for (const bad of [null, "", "77", "null", "{", "[]", '{"id":77}', '{"id":"77","user":"a@x.dev"}', '{"id":-7,"user":"a@x.dev"}', '{"id":1e99,"user":"a@x.dev"}'])
+    assert.equal(readReconnect(bad, "a@x.dev"), null, String(bad));
+});
+
+await check("connectLines names the accounts that can be connected again", () => {
+  const r = {
+    configured: true as const, installUrl: "", authorizeUrl: "", installations: [], linked: [],
+    skipped: [{ installationId: 77, accountLogin: "acme", reason: "disconnected" }, { installationId: 78, accountLogin: "globex", reason: "linked_elsewhere" }, { installationId: 0, accountLogin: "bad", reason: "disconnected" }],
+  };
+  assert.deepEqual(connectLines(r).again.map((a) => a.installationId), [77]);
+  assert.match(connectLines(r).skipped[0], /^@acme was disconnected here\. Connect it again/);
+});
+
+await check("only access_denied is a cancellation", () => {
+  assert.equal(callbackView(readCallbackParams("?error=access_denied&state=s")), "denied");
+  for (const e of ["application_suspended", "redirect_uri_mismatch", "<b>"]) assert.equal(callbackView(readCallbackParams(`?error=${encodeURIComponent(e)}&code=c&state=s`)), "failed");
+});
+
+await check("findRepo reads on to the exact name", async () => {
+  const repo = (id: number, fullName: string) => ({ id, fullName, private: false, defaultBranch: "main", pushedAt: null, archived: false, empty: false });
+  const near = Array.from({ length: 100 }, (_, i) => repo(i + 1, `acme/api-${i}`));
+  const asked: number[] = [];
+  const pages = (last: number, truncated: boolean, hit?: number) => (q: string, page: number) => {
+    assert.equal(q, "acme/api");
+    asked.push(page);
+    return Promise.resolve({ repos: page === hit ? [...near, repo(999, "Acme/API")] : near, hasNext: page < last, truncated });
+  };
+  const found = await findRepo("acme/api", pages(3, true, 2));
+  assert.equal(typeof found === "string" ? found : found.id, 999);
+  assert.deepEqual(asked, [1, 2]);
+  assert.equal(await findRepo("acme/api", pages(2, false)), "none");
+  assert.equal(await findRepo("acme/api", pages(2, true)), "cut");
+  asked.length = 0;
+  assert.equal(await findRepo("acme/api", pages(Infinity, false)), "cut");
+  assert.equal(asked.length, 10);
+});
+
+await check("a failed auto-deploy change says what is on and where to turn it off", () => {
+  const err = new ApiError(500, "internal_error");
+  const open = autoDeployOffFailed(err, "Why.", true);
+  assert.match(open, /service was created.*is still on\. Nothing was deployed\. Why\. Select Deploy to try again, or turn it off in the service's Settings > Source\.$/);
+  assert.doesNotMatch(autoDeployOffFailed(err, "Why.", false), /Select Deploy/);
+  assert.match(autoDeployOffFailed(new ApiError(0, "timeout"), "Why.", false), /may still be on/);
+});
+
 await check("relativePushed", () => {
   const now = Date.parse("2027-01-02T12:00:00Z");
   const at = (ms: number) => new Date(now - ms).toISOString();
@@ -57,7 +108,7 @@ await check("lastPushText: every outcome, and the deployment's own state when it
   assert.equal(st("failed"), "Last push a1b2c3d: the deployment failed.");
   assert.equal(st("failed", ["Superseded by a newer push (b1b2c3d)."]), "Last push a1b2c3d: not deployed, a newer deployment replaced it.");
   assert.equal(lastPushText(lp("skipped_ci")), "Last push a1b2c3d: not deployed, its commit message asks to skip it (for example [skip ci]).");
-  assert.equal(lastPushText(lp("duplicate_commit")), "Last push a1b2c3d: not deployed again, an earlier push already deployed this commit. Select Deploy to go back to it.");
+  assert.equal(lastPushText(lp("duplicate_commit")), "Last push a1b2c3d: not deployed again, this commit already had a deployment from an earlier push. Select Deploy to deploy it.");
   assert.equal(lastPushText(lp("rate_limited")), "Last push a1b2c3d: not deployed, too many pushes in 10 minutes. Select Deploy to deploy it.");
   assert.equal(lastPushText(lp("auto_deploy_off")), "Last push a1b2c3d: not deployed, auto-deploy was off.");
   assert.equal(lastPushText(lp("something_new")), "Last push a1b2c3d: not deployed.");
@@ -86,12 +137,12 @@ await check("githubLinkUrl: only https://github.com is opened", () => {
 await check("connectLines: linked, one sentence per skip reason, and nothing found", () => {
   const base = { configured: true as const, installUrl: "", authorizeUrl: "", installations: [inst(), inst({ installationId: 78, accountLogin: "octocat", accountType: "User" })] };
   const skip = (reason: string) => ({ installationId: 9, accountLogin: "x", reason });
-  assert.deepEqual(connectLines({ ...base, linked: [77, 78], skipped: [] }), { connected: "Connected @acme, @octocat.", accounts: "@acme, @octocat", skipped: [], nothing: false });
+  assert.deepEqual(connectLines({ ...base, linked: [77, 78], skipped: [] }), { connected: "Connected @acme, @octocat.", accounts: "@acme, @octocat", skipped: [], again: [], nothing: false });
   const r = connectLines({ ...base, linked: [77], skipped: ["linked_elsewhere", "disconnected", "not_account_owner", "unsupported_account", "new_reason"].map(skip) });
   assert.equal(r.connected, "Connected @acme.");
   assert.deepEqual(r.skipped, [
     "@x is connected to another Infra Pilot account.",
-    "@x was disconnected here. Connect it from GitHub's install page to bring it back.",
+    "@x was disconnected here. Connect it again to use its repositories.",
     "@x is not your account. Only its owner can connect it.",
     "@x is a type of GitHub account Infra Pilot cannot use.",
     "@x could not be connected.",

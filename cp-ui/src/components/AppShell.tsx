@@ -81,13 +81,15 @@ export function AppShell({ crumbs, railItems, status, commands = [], leave = (go
 
   // Nothing about GitHub shows while the server has no GitHub App.
   const accounts = github.installations;
+  const goToGitHub = (kind: "install" | "authorize") => void openGitHub(kind, leave, window.location.pathname).catch((err) => toast({ tone: "danger", title: "Could not open GitHub", detail: humanizeApiError(err) }));
   const githubItems: MenuItem[] = !github.configured
     ? []
     : accounts.length === 0
-      ? [{
-          id: "github", label: "Connect GitHub", icon: <GitHubMark size={16} />, testId: "account-github",
-          onSelect: () => void openGitHub("install", leave, window.location.pathname).catch((err) => toast({ tone: "danger", title: "Could not open GitHub", detail: humanizeApiError(err) })),
-        }]
+      ? [
+          { id: "github", label: "Connect GitHub", icon: <GitHubMark size={16} />, testId: "account-github", onSelect: () => goToGitHub("install") },
+          // For an app that is installed already: see FinishConnecting.
+          { id: "github-finish", label: "Finish connecting GitHub", icon: <GitHubMark size={16} />, testId: "account-github-finish", onSelect: () => goToGitHub("authorize") },
+        ]
       : [{ id: "github", label: "GitHub accounts", hint: accounts.length === 1 ? `@${accounts[0].accountLogin}` : String(accounts.length), icon: <GitHubMark size={16} />, testId: "account-github", onSelect: () => setAccountsOpen(true) }];
 
   return (

@@ -4,14 +4,14 @@ import { moveIndex } from "../../lib/commands";
 import { accountTypeLabel, branchChoices, relativePushed, type GitHubInstallation, type GitHubRepo } from "../../lib/github";
 import { isImeKey } from "../../lib/ime";
 import { color, font, fontSize, helpStyle, labelStyle, noticeStyle, radius, space, weight } from "../../lib/theme";
-import { useGitHub } from "../../hooks/useGitHub";
+import { useGitHub, useGitHubReturns } from "../../hooks/useGitHub";
 import { ChevronRightIcon, GitHubMark, LockIcon, SearchIcon } from "../brand/icons";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { Input, Select } from "../ui/Input";
 import { Skeleton, SkeletonGroup } from "../ui/Skeleton";
 import { EmptyState } from "../ui/states";
-import { ConnectGitHubButton, ManageOnGitHub, type LeaveGuard } from "./ConnectGitHub";
+import { ConnectGitHubButton, FinishConnecting, GitHubUnknown, ManageOnGitHub, type LeaveGuard } from "./ConnectGitHub";
 
 export interface PickedRepo {
   installationId: number;
@@ -49,13 +49,15 @@ export function GitHubRepoPicker({ picked, onPick, leave, children, submit, auto
   // The service exists already: its repository and branch are settled.
   locked?: boolean;
 }) {
-  const { installations } = useGitHub();
+  const { configured, failed, installations } = useGitHub();
   const [accountId, setAccountId] = useState<number | null>(null);
   const account = installations.find((i) => i.installationId === accountId) ?? installations.find((i) => !i.suspended) ?? installations[0];
 
   if (picked) {
     return <RepoForm key={picked.repo.id} picked={picked} onChange={() => onPick(null)} submit={submit} autoDeployDefault={autoDeployDefault} onSubmit={onSubmit} busy={busy} locked={locked}>{children}</RepoForm>;
   }
+  if (failed) return <div style={{ padding: space.xl }}><GitHubUnknown /></div>;
+  if (!configured) return <p role="status" style={{ margin: 0, padding: space.xl, color: color.textMuted }}>GitHub is not set up on this server. Go back and choose Public Git URL.</p>;
   if (!account) {
     return (
       <div style={{ padding: space.xl }}>
@@ -65,7 +67,7 @@ export function GitHubRepoPicker({ picked, onPick, leave, children, submit, auto
           testId="github-empty"
           title="Connect GitHub"
           detail="Deploy private repositories, and deploy on every push."
-          action={<ConnectGitHubButton variant="primary" leave={leave} testId="github-connect" autoFocus>Connect GitHub</ConnectGitHubButton>}
+          action={<div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: space.md }}><ConnectGitHubButton variant="primary" leave={leave} testId="github-connect" autoFocus>Connect GitHub</ConnectGitHubButton><FinishConnecting leave={leave} /></div>}
         />
       </div>
     );
@@ -82,6 +84,7 @@ export function GitHubRepoPicker({ picked, onPick, leave, children, submit, auto
         )}
         <ConnectGitHubButton leave={leave} testId="github-add-account">Add account</ConnectGitHubButton>
       </div>
+      <div style={{ padding: `6px ${space.md}px 0`, textAlign: "right" }}><FinishConnecting leave={leave} /></div>
       {account.suspended ? (
         <div role="note" data-testid="github-suspended" style={{ ...noticeStyle("warning"), margin: space.md }}>
           Access to @{account.accountLogin} is suspended on GitHub. Unsuspend the Infra Pilot app there to see its repositories. <ManageOnGitHub href={account.manageUrl} />
@@ -112,6 +115,8 @@ function RepoList({ account, onPick }: { account: GitHubInstallation; onPick: (r
   const box = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const statusId = useId();
+  // Back from GitHub the list is read again.
+  const returns = useGitHubReturns();
   // Answers of an older search are dropped.
   const generation = useRef(0);
 
@@ -146,7 +151,7 @@ function RepoList({ account, onPick }: { account: GitHubInstallation; onPick: (r
     return () => {
       gen.current++;
     };
-  }, [account.installationId, asked]);
+  }, [account.installationId, asked, returns]);
 
   // "Load more" was disabled meanwhile: the focus goes on to the new rows.
   const focusRepo = useRef<number | null>(null);

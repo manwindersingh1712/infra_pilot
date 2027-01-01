@@ -127,7 +127,7 @@ export function lastPushText(lp: LastPush | null | undefined, deployment?: { sta
     case "skipped_ci":
       return `${head}not deployed, its commit message asks to skip it (for example [skip ci]).`;
     case "duplicate_commit":
-      return `${head}not deployed again, an earlier push already deployed this commit. Select Deploy to go back to it.`;
+      return `${head}not deployed again, this commit already had a deployment from an earlier push. Select Deploy to deploy it.`;
     case "rate_limited":
       return `${head}not deployed, too many pushes in 10 minutes. Select Deploy to deploy it.`;
     case "auto_deploy_off":
@@ -168,32 +168,54 @@ export function readCallbackParams(search: string): CallbackParams {
   return { code: q.get("code") ?? "", state: q.get("state") ?? "", installationId: id, setupAction: q.get("setup_action") ?? "", error: q.get("error") ?? "" };
 }
 
+// An account to connect again after a disconnect is named by its installation
+// id: the API brings a disconnected account back only when it is named. The
+// id waits in sessionStorage while the browser is at GitHub, with the user it
+// belongs to. reconnectValue is what is stored, null when nothing may be.
+const validId = (id: unknown): id is number => typeof id === "number" && Number.isSafeInteger(id) && id > 0;
+
+export function reconnectValue(installationId: number | null | undefined, user: string): string | null {
+  return validId(installationId) ? JSON.stringify({ id: installationId, user }) : null;
+}
+
+// readReconnect is the stored id when it is one and belongs to user.
+export function readReconnect(raw: string | null, user: string): number | null {
+  try {
+    const v = JSON.parse(raw ?? "null") as { id?: unknown; user?: unknown } | null;
+    return v && v.user === user && validId(v.id) ? v.id : null;
+  } catch {
+    return null;
+  }
+}
+
 // callbackView: "connect" posts the code; "finish" offers the authorize link,
 // because a code without a state (an install that began on GitHub) is never
 // posted (Q4); "request" waits for an organisation owner; "denied" was
-// cancelled on GitHub.
-export function callbackView(p: CallbackParams): "connect" | "finish" | "request" | "denied" {
+// cancelled on GitHub; "failed" is every other error GitHub names.
+export function callbackView(p: CallbackParams): "connect" | "finish" | "request" | "denied" | "failed" {
   if (p.setupAction === "request") return "request";
-  if (p.error) return "denied";
+  if (p.error) return p.error === "access_denied" ? "denied" : "failed";
   return p.code && p.state ? "connect" : "finish";
 }
 
 const SKIP_TEXTS: Record<string, string> = {
   linked_elsewhere: "is connected to another Infra Pilot account.",
-  disconnected: "was disconnected here. Connect it from GitHub's install page to bring it back.",
+  disconnected: "was disconnected here. Connect it again to use its repositories.",
   not_account_owner: "is not your account. Only its owner can connect it.",
   unsupported_account: "is a type of GitHub account Infra Pilot cannot use.",
 };
 
 // connectLines is a connect's answer in words: nothing is true when GitHub
-// showed no installation at all.
-export function connectLines(r: GitHubConnectResult): { connected: string | null; accounts: string; skipped: string[]; nothing: boolean } {
+// showed no installation at all, again the accounts that come back when they
+// are connected by name.
+export function connectLines(r: GitHubConnectResult): { connected: string | null; accounts: string; skipped: string[]; again: { installationId: number; accountLogin: string }[]; nothing: boolean } {
   const logins = r.linked.map((id) => r.installations.find((i) => i.installationId === id)?.accountLogin).filter((l): l is string => !!l);
   const accounts = logins.map((l) => `@${l}`).join(", ");
   return {
     connected: accounts ? `Connected ${accounts}.` : null,
     accounts,
     skipped: r.skipped.map((s) => `@${s.accountLogin} ${SKIP_TEXTS[s.reason] ?? "could not be connected."}`),
+    again: r.skipped.filter((s) => s.reason === "disconnected" && validId(s.installationId)),
     nothing: r.linked.length === 0 && r.skipped.length === 0,
   };
 }
@@ -220,6 +242,24 @@ export function githubRepoName(repoUrl: string | null | undefined): string | nul
   if (/\/\.\.?(\/|$)/.test(repoUrl ?? "")) return null;
   const name = u.pathname.replace(/^\//, "").replace(/\/+$/, "").replace(/(.)\.git$/i, "$1");
   return /^[A-Za-z0-9_-]+\/[A-Za-z0-9._-]+$/.test(name) ? name : null;
+}
+
+// The API reads at most this many pages (1,000 repositories).
+const MAX_REPO_PAGES = 10;
+
+// findRepo looks for the repository called exactly name (GitHub ignores the
+// letter case). The list is a substring search, newest push first, so it may
+// be on a later page. "cut": it was not found, but GitHub has more
+// repositories than the API reads.
+export async function findRepo(name: string, list: (q: string, page: number) => Promise<GitHubRepoPage>): Promise<GitHubRepo | "none" | "cut"> {
+  const want = name.toLowerCase();
+  for (let page = 1; ; page++) {
+    const p = await list(name, page);
+    const repo = p.repos.find((r) => r.fullName.toLowerCase() === want);
+    if (repo) return repo;
+    if (!p.hasNext) return p.truncated ? "cut" : "none";
+    if (page === MAX_REPO_PAGES) return "cut";
+  }
 }
 
 // matchingInstallation is the connected account that owns the repository.
@@ -266,6 +306,16 @@ export function unlinkedNotice(
 ): string | null {
   if (!before.github || after.github || patch.repoUrl === undefined) return null;
   return `Saved. The new repository is not connected through GitHub${before.autoDeploy ? ", so auto-deploy is off" : ""}. Changes apply to the next deployment.`;
+}
+
+// autoDeployOffFailed is the message when a new service's auto-deploy could
+// not be turned off; nothing was deployed then. menuOpen: the New menu still
+// shows the service, so its Deploy button tries again. Without an answer
+// (status 0) the server may have turned it off all the same.
+export function autoDeployOffFailed(err: unknown, reason: string, menuOpen: boolean): string {
+  const on = err instanceof ApiError && err.status === 0 ? "may still be on" : "is still on";
+  const next = menuOpen ? "Select Deploy to try again, or turn it off in the service's Settings > Source." : "Turn it off in the service's Settings > Source.";
+  return `The service was created, but auto-deploy could not be turned off and ${on}. Nothing was deployed. ${reason} ${next}`;
 }
 
 // githubCreateError is the message for a branch the API refused; the create

@@ -10,7 +10,7 @@ import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { useToast } from "../ui/toast";
-import { ConnectGitHubButton, ManageOnGitHub, type LeaveGuard } from "./ConnectGitHub";
+import { ConnectGitHubButton, FinishConnecting, ManageOnGitHub, type LeaveGuard } from "./ConnectGitHub";
 
 // GitHubAccountsDialog lists the connected GitHub accounts; it opens from the
 // account menu.
@@ -25,7 +25,7 @@ export function GitHubAccountsDialog({ open, onClose, leave }: { open: boolean; 
     setBusyId(i.installationId);
     try {
       await disconnectGitHub(i.installationId);
-      toast({ tone: "success", title: `@${i.accountLogin} disconnected`, detail: "The app stays installed on GitHub until you remove it there." });
+      toast({ tone: "success", title: `@${i.accountLogin} disconnected`, detail: "The app stays installed on GitHub until you remove it there. To connect it again, select Finish connecting." });
     } catch (err) {
       // Already gone is what the user asked for.
       if (!(err instanceof ApiError && err.code === "github_installation_not_found")) toast({ tone: "danger", title: `Could not disconnect @${i.accountLogin}`, detail: humanizeApiError(err) });
@@ -37,7 +37,7 @@ export function GitHubAccountsDialog({ open, onClose, leave }: { open: boolean; 
 
   return (
     <>
-      <Dialog open={open} busy={busyId !== null} onClose={() => busyId === null && onClose()} title="GitHub accounts" width={560} testId="github-accounts" footer={<ConnectGitHubButton leave={leave} testId="github-add-account">{installations.length > 0 ? "Add account" : "Connect GitHub"}</ConnectGitHubButton>}>
+      <Dialog open={open} busy={busyId !== null} onClose={() => busyId === null && onClose()} title="GitHub accounts" width={560} testId="github-accounts" footer={<><span style={{ marginRight: "auto", alignSelf: "center" }}><FinishConnecting leave={leave} /></span><ConnectGitHubButton leave={leave} testId="github-add-account">{installations.length > 0 ? "Add account" : "Connect GitHub"}</ConnectGitHubButton></>}>
         {installations.length === 0 ? (
           <p style={{ margin: 0, color: color.textMuted }}>No GitHub account is connected.</p>
         ) : (

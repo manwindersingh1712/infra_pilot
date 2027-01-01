@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ConnectGitHubButton } from "../components/github/ConnectGitHub";
+import { ConnectGitHubButton, FinishConnecting } from "../components/github/ConnectGitHub";
 import { Logo } from "../components/brand/Logo";
 import { Spinner } from "../components/ui/Button";
 import { buttonLinkProps } from "../components/ui/buttonLink";
@@ -50,15 +50,15 @@ export function GitHubCallback() {
   }, [view, returnTo, navigate, toast]);
 
   const back = <Link key="back" to={returnTo} replace onClick={clearReturnPath} data-testid="github-back" {...buttonLinkProps("secondary", "lg")}>Back to Infra Pilot</Link>;
-  const button = (kind: "install" | "authorize", label: string) => (
-    <ConnectGitHubButton key={kind} kind={kind} returnTo={returnTo} variant="primary" size="lg" testId={`github-${kind}`}>{label}</ConnectGitHubButton>
+  const button = (kind: "install" | "authorize", label: string, reconnect: number | null = null) => (
+    <ConnectGitHubButton key={kind} kind={kind} reconnect={reconnect} returnTo={returnTo} variant="primary" size="lg" testId={`github-${kind}`}>{label}</ConnectGitHubButton>
   );
 
   if (view === "request") {
-    return <Frame title="Waiting for approval" actions={back}>Your organization's owner must approve the Infra Pilot app on GitHub. After that, connect GitHub again.</Frame>;
+    return <Frame title="Waiting for approval" actions={back}>Your organization's owner must approve the Infra Pilot app on GitHub. After that, open the account menu here and finish connecting GitHub.</Frame>;
   }
-  if (view === "denied") {
-    return <Frame title="GitHub was not connected" actions={[back, button("install", "Connect GitHub")]}>The request was cancelled on GitHub.</Frame>;
+  if (view === "denied" || view === "failed") {
+    return <Frame title="GitHub was not connected" actions={[back, button("install", "Connect GitHub")]}>{view === "denied" ? "The request was cancelled on GitHub." : "GitHub did not complete the request. Try again. If it happens again, tell the operator of this server."}<div style={{ marginTop: 12 }}><FinishConnecting returnTo={returnTo} /></div></Frame>;
   }
   if (view === "finish") {
     return <Frame title="Finish connecting GitHub" actions={[back, button("authorize", "Finish connecting GitHub")]}>GitHub asks you once to confirm your account. Then you come back here.</Frame>;
@@ -68,13 +68,20 @@ export function GitHubCallback() {
   }
   if ("error" in outcome) {
     const code = outcome.error instanceof ApiError ? outcome.error.code : "";
-    // The code is used up, so a new try starts at GitHub.
-    const again = code === "github_not_configured" ? null : button("authorize", code === "github_state_invalid" ? "Finish connecting GitHub" : "Try again");
+    // The code is used up, so a new try starts at GitHub. It names the same
+    // account, unless that account is what was refused.
+    const named = code === "github_installation_forbidden" || code === "github_installation_linked" ? null : callbackParams().installationId;
+    const again = code === "github_not_configured" ? null : button("authorize", code === "github_state_invalid" ? "Finish connecting GitHub" : "Try again", named);
     return <Frame title="GitHub was not connected" alert actions={[back, again]}>{humanizeApiError(outcome.error, { github_access_revoked: "GitHub did not accept this connection. Try again." })}</Frame>;
   }
   const lines = connectLines(outcome.result);
+  const again = lines.again.map((a) => (
+    <ConnectGitHubButton key={a.installationId} kind="authorize" reconnect={a.installationId} returnTo={returnTo} variant={lines.connected ? "secondary" : "primary"} size="lg" testId="github-again">Connect @{a.accountLogin} again</ConnectGitHubButton>
+  ));
+  // GitHub's install page helps with the other skipped accounts only.
+  const installHelps = outcome.result.skipped.length > lines.again.length;
   return (
-    <Frame title={lines.connected ? "GitHub connected" : lines.nothing ? "No GitHub account found" : "GitHub was not connected"} actions={lines.connected ? back : [back, button("install", lines.nothing ? "Install on GitHub" : "Open GitHub's install page")]}>
+    <Frame title={lines.connected ? "GitHub connected" : lines.nothing ? "No GitHub account found" : "GitHub was not connected"} actions={[back, ...again, !lines.connected && (lines.nothing || installHelps) && button("install", lines.nothing ? "Install on GitHub" : "Open GitHub's install page")]}>
       {lines.connected && <div data-testid="github-linked">{lines.connected}</div>}
       {lines.nothing && <div data-testid="github-nothing">{NOTHING_FOUND}</div>}
       {lines.skipped.length > 0 && (
@@ -82,7 +89,7 @@ export function GitHubCallback() {
           {lines.skipped.map((s) => <li key={s} style={{ marginTop: 4 }}>{s}</li>)}
         </ul>
       )}
-      {lines.connected && lines.skipped.length > 0 && <div style={{ marginTop: 16 }}><ConnectGitHubButton returnTo={returnTo} size="sm" testId="github-install">Open GitHub's install page</ConnectGitHubButton></div>}
+      {lines.connected && installHelps && <div style={{ marginTop: 16 }}><ConnectGitHubButton returnTo={returnTo} size="sm" testId="github-install">Open GitHub's install page</ConnectGitHubButton></div>}
     </Frame>
   );
 }

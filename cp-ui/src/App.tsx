@@ -117,7 +117,7 @@ function AppRoutes() {
         <Route
           path="/github/callback"
           element={
-            <ProtectedRoute notice="Sign in first, then connect GitHub again.">
+            <ProtectedRoute notice="Sign in first. Then open the account menu and finish connecting GitHub.">
               <GitHubCallback />
             </ProtectedRoute>
           }

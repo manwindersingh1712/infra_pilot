@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { humanizeApiError, listGitHubRepos, updateSettings } from "../../lib/api";
-import { githubCreateError, githubRepoName, lastPushText, matchingInstallation, sourceCardState } from "../../lib/github";
+import { getService, humanizeApiError, listGitHubRepos, updateSettings } from "../../lib/api";
+import { findRepo, githubCreateError, githubRepoName, lastPushText, matchingInstallation, sourceCardState } from "../../lib/github";
 import { settingsError, type GithubPatch, type ServiceJSON } from "../../lib/settings";
 import { color, fontSize, helpStyle, noticeStyle, radius, weight } from "../../lib/theme";
-import { useGitHub } from "../../hooks/useGitHub";
+import { useGitHub, useGitHubReturns } from "../../hooks/useGitHub";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { GitHubMark } from "../brand/icons";
 import type { Deployment } from "../deployments/types";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
-import { ConnectGitHubButton, ManageOnGitHub, type LeaveGuard } from "./ConnectGitHub";
+import { ConnectGitHubButton, FinishConnecting, GitHubUnknown, ManageOnGitHub, type LeaveGuard } from "./ConnectGitHub";
 import { AutoDeployCheckbox, GitHubRepoPicker, type PickedRepo, type RepoChoice } from "./GitHubRepoPicker";
 
 const UNSAVED = "Save or discard your changes to the repository first.";
@@ -27,7 +27,7 @@ export function GitHubSourceCard({ service, deployments, sourceDirty, leave, onC
   onChanged: (svc: ServiceJSON, sourceChanged: boolean) => void;
   onSaving?: (saving: boolean) => void;
 }) {
-  const { configured, installations } = useGitHub();
+  const { configured, failed, installations } = useGitHub();
   const [busy, setBusy] = useState<"auto" | "link" | "unlink" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
@@ -41,6 +41,29 @@ export function GitHubSourceCard({ service, deployments, sourceDirty, leave, onC
       alive.current = false;
     };
   }, []);
+  // Back from GitHub: whether the repository can be read may have changed.
+  // Only that is taken over, and only for the same repository: the answer may
+  // be older than a save.
+  const returns = useGitHubReturns();
+  const seen = useRef(returns);
+  const latest = useRef({ service, onChanged });
+  useEffect(() => {
+    latest.current = { service, onChanged };
+  });
+  useEffect(() => {
+    if (seen.current === returns) return;
+    seen.current = returns;
+    setError(null);
+    const before = latest.current.service;
+    void getService(before.id).then(
+      (fresh) => {
+        const { service: cur, onChanged: changed } = latest.current;
+        if (!alive.current || !fresh?.github || cur.github !== before.github || cur.github?.repoId !== fresh.github.repoId) return;
+        if (JSON.stringify(cur.github) !== JSON.stringify(fresh.github)) changed({ ...cur, github: fresh.github }, false);
+      },
+      () => undefined,
+    );
+  }, [returns]);
   // A finished action may have removed the control that had the focus.
   const wasBusy = useRef(false);
   useEffect(() => {
@@ -48,9 +71,10 @@ export function GitHubSourceCard({ service, deployments, sourceDirty, leave, onC
     wasBusy.current = busy !== null;
   }, [busy]);
 
-  if (!configured) return null;
   const state = sourceCardState(service, installations);
   if (state === "none") return null;
+  if (failed) return <GitHubUnknown />;
+  if (!configured) return null;
 
   // patch sends one GitHub change; true when it was stored.
   async function patch(kind: "auto" | "link" | "unlink", build: () => Promise<GithubPatch | null>): Promise<boolean> {
@@ -77,16 +101,16 @@ export function GitHubSourceCard({ service, deployments, sourceDirty, leave, onC
   const owner = name.split("/")[0];
   const match = matchingInstallation(service.repoUrl, installations);
   const noAccess = `Infra Pilot has no access to ${name || "this repository"}. Add it to the app on GitHub, then try again.`;
+  const notInFirst = `${name} could not be found in the first 1,000 repositories of @${match?.accountLogin}. On GitHub, limit the app to the repositories you need, this one included, then try again.`;
   const isApp = service.serviceType === "app";
 
   // linkByName finds the repository's id first: the API links by id only.
   const linkByName = () =>
     patch("link", async () => {
       if (!match) return null;
-      const page = await listGitHubRepos(match.installationId, name, 1);
-      const repo = page.repos.find((r) => r.fullName.toLowerCase() === name.toLowerCase());
-      if (!repo) {
-        setError(noAccess);
+      const repo = await findRepo(name, (q, page) => listGitHubRepos(match.installationId, q, page));
+      if (typeof repo === "string") {
+        if (alive.current) setError(repo === "cut" ? notInFirst : noAccess);
         return null;
       }
       return { github: { installationId: match.installationId, repoId: repo.id } };
@@ -101,7 +125,7 @@ export function GitHubSourceCard({ service, deployments, sourceDirty, leave, onC
     setError(null);
   }
 
-  const problem = error && !choosing && <div role="alert" data-testid="github-source-error" style={{ ...helpStyle, color: color.dangerText }}>{error}{match && error === noAccess && <> <ManageOnGitHub href={match.manageUrl} /></>}</div>;
+  const problem = error && !choosing && <div role="alert" data-testid="github-source-error" style={{ ...helpStyle, color: color.dangerText }}>{error}{match && (error === noAccess || error === notInFirst) && <> <ManageOnGitHub href={match.manageUrl} /></>}</div>;
   const card = { border: `1px solid ${color.border}`, borderRadius: radius.card, background: color.surfaceRaised, padding: 16, display: "flex", flexDirection: "column", gap: 12, outline: "none" } as const;
 
   if (!github) {
@@ -111,12 +135,13 @@ export function GitHubSourceCard({ service, deployments, sourceDirty, leave, onC
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 12 }}>
           <GitHubMark size={20} />
           <div style={{ flex: "1 1 220px", minWidth: 0, fontSize: fontSize.md, color: color.textMuted }}>
-            {state === "choose" ? "Use a repository of a connected GitHub account." : state === "linkable" ? `@${match?.accountLogin} is connected. Connect this repository to deploy on push.` : owner ? `Connect @${owner} on GitHub to build private repositories and deploy on push.` : "Connect GitHub to build private repositories and deploy on push."}
+            {state === "choose" ? "Use a repository of a connected GitHub account." : state === "linkable" ? `@${match?.accountLogin} is connected. Connect this repository to deploy on push.` : owner ? `If @${owner} is your account or organization, connect GitHub to build private repositories and deploy on push. Otherwise its owner must install the Infra Pilot app, or the repository must be public.` : "Connect GitHub to build private repositories and deploy on push."}
           </div>
           {state === "choose" && <Button size="sm" data-testid="github-choose" disabled={blocked} onClick={() => setChoosing(true)}>Choose repository</Button>}
           {state === "linkable" && (match?.suspended ? <ManageOnGitHub look="button" href={match.manageUrl} /> : <Button size="sm" data-testid="github-link" loading={busy === "link"} disabled={blocked} onClick={() => void linkByName()}>{busy === "link" ? "Connecting…" : "Connect repository"}</Button>)}
           {state === "connect" && <ConnectGitHubButton size="sm" leave={leave} testId="github-connect">Connect GitHub</ConnectGitHubButton>}
         </div>
+        {state === "connect" && <FinishConnecting leave={leave} />}
         {blocked && <div style={{ ...helpStyle, marginTop: 0 }}>{UNSAVED}</div>}
         {state === "linkable" && match?.suspended && <div style={{ ...helpStyle, marginTop: 0 }}>Access to @{match.accountLogin} is suspended on GitHub.</div>}
         {problem}
@@ -171,6 +196,7 @@ export function GitHubSourceCard({ service, deployments, sourceDirty, leave, onC
           {state === "lost" && (match && !match.suspended
             ? <Button size="sm" data-testid="github-relink" loading={busy === "link"} disabled={busy !== null} onClick={() => void patch("link", () => Promise.resolve({ github: { installationId: match.installationId, repoId: github.repoId } }))}>{busy === "link" ? "Reconnecting…" : "Reconnect repository"}</Button>
             : !match && <ConnectGitHubButton size="sm" leave={leave} testId="github-connect">Connect GitHub</ConnectGitHubButton>)}
+          {state === "lost" && !match && <FinishConnecting leave={leave} />}
         </div>
       )}
       <AutoDeployCheckbox

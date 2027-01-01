@@ -54,6 +54,21 @@ export const inputStyle: CSSProperties = {
   boxSizing: "border-box",
 };
 
+// Attributes of every input or textarea that can hold a secret (BB-1): a
+// browser's enhanced spell check sends the field's text to its vendor, and
+// autofill may offer to store it. scripts/check-api-logic.ts checks that the
+// variable editors spread it.
+export const SECRET_INPUT_PROPS = { autoComplete: "off", autoCorrect: "off", autoCapitalize: "off", spellCheck: false } as const;
+
+// A one-line value that may be cut off (walk PROD-4). Non-secret: an ellipsis,
+// with the whole value in the element's title. Secret: no title may hold it,
+// so the revealed value scrolls sideways instead.
+export function clippedValue(secret: boolean): CSSProperties {
+  return secret
+    ? { whiteSpace: "nowrap", overflowX: "auto", minWidth: 0 }
+    : { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 };
+}
+
 export const labelStyle: CSSProperties = {
   display: "block",
   fontSize: fontSize.md,

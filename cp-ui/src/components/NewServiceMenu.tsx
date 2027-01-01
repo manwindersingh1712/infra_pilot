@@ -2,10 +2,11 @@ import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type R
 import { createService, deployService, humanizeApiError } from "../lib/api";
 import { ApiError } from "../lib/errors";
 import { NAME_TOO_SHORT, nameTakenMessage, nameProblem as serviceNameProblem, reservedProblem, svcFallbackNote } from "../lib/serviceName";
+import { serviceTypeLabel } from "../lib/serviceActions";
 import { REPO_URL_GENERIC_MESSAGE, REPO_URL_HINT, repoUrlProblem } from "../lib/repoUrl";
 import { IMAGE_HINT, defaultImageName, imageProblem } from "../lib/imageRef";
 import { HELP_BRANCH, defaultServiceName } from "../lib/settings";
-import { buttonStyle, color, font, fontSize, inputStyle, labelStyle, noticeStyle, radius, space } from "../lib/theme";
+import { SECRET_INPUT_PROPS, buttonStyle, color, font, fontSize, inputStyle, labelStyle, noticeStyle, radius, space } from "../lib/theme";
 import { useDialogFocus } from "../hooks/useDialogFocus";
 import { DetectCard } from "./DetectCard";
 import { HelpText } from "./HelpText";
@@ -34,12 +35,7 @@ interface NewServiceMenuProps {
   anchor?: { top: number; right: number };
 }
 
-const DATABASES: { id: Database; label: string }[] = [
-  { id: "postgres", label: "PostgreSQL" },
-  { id: "mysql", label: "MySQL" },
-  { id: "redis", label: "Redis" },
-  { id: "mongodb", label: "MongoDB" },
-];
+const DATABASES = (["postgres", "mysql", "redis", "mongodb"] as const satisfies readonly Database[]).map((id) => ({ id, label: serviceTypeLabel(id) }));
 
 const TITLES: Record<Step, string | null> = {
   menu: null,
@@ -365,6 +361,7 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
                 ref={firstInput}
                 data-testid="repo-url"
                 type="text"
+                {...SECRET_INPUT_PROPS}
                 value={repoUrl}
                 onChange={(e) => setRepoUrl(e.target.value)}
                 onBlur={() => setRepoTouched(true)}

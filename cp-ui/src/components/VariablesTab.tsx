@@ -10,7 +10,7 @@ import {
   checkRefs, diffSummary, diffVars, ENV_CHANGED_EVENT, findRefs, generatedPasswordKey, hasMalformedRef, isGeneratedPassword, keyProblem,
   MALFORMED_REF_TEXT, parseDotenv, parseRefData, refCheckText, savedRowChecks, serializeDotenv, type RefCheck, type RefData,
 } from "../lib/references";
-import { buttonStyle, color, font, fontSize, inputStyle, noticeStyle, radius, space } from "../lib/theme";
+import { SECRET_INPUT_PROPS, buttonStyle, clippedValue, color, font, fontSize, inputStyle, noticeStyle, radius, space } from "../lib/theme";
 import { revealByKeys } from "../lib/serviceActions";
 import { HelpText } from "./HelpText";
 import { ReferenceInput } from "./ReferenceInput";
@@ -132,6 +132,23 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
   const [saving, setSaving] = useState(false);
   // PROD-7: the row being edited in place (POST of the same key overwrites).
   const [editing, setEditing] = useState<{ key: string; value: string } | null>(null);
+  // PROD-2: the row whose Edit button takes the focus back once its inline
+  // form is gone (Save, Cancel, Escape), unless the user moved on meanwhile.
+  const refocusKey = useRef<string | null>(null);
+  const tableRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const key = refocusKey.current;
+    if (editing !== null || key === null) return;
+    refocusKey.current = null;
+    if (document.activeElement !== document.body) return;
+    const buttons = Array.from(tableRef.current?.querySelectorAll<HTMLElement>("[data-edit-key]") ?? []);
+    buttons.find((b) => b.dataset.editKey === key)?.focus();
+  }, [editing]);
+
+  function closeEdit(key: string) {
+    refocusKey.current = key;
+    setEditing(null);
+  }
 
   // Responses for a service the panel no longer shows must be dropped.
   const currentService = useRef(serviceId);
@@ -235,7 +252,7 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
     try {
       await apiFetch(`/services/${serviceId}/env`, { method: "POST", body: JSON.stringify(editing) });
       const key = editing.key;
-      setEditing(null);
+      closeEdit(key);
       setRevealed((prev) => (prev ? { ...prev, [key]: editing.value } : prev));
       setNotice(`Saved ${key}. Redeploy to apply it.`);
       await loadEnvVars();
@@ -348,7 +365,6 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
   return (
     <div style={{ padding: space.xl, color: color.text }}>
       {error && <div role="alert" style={{ ...noticeStyle("error"), marginBottom: space.lg }}>{error}</div>}
-      {notice && <div role="status" style={{ ...noticeStyle("info"), marginBottom: space.lg }}>{notice}</div>}
 
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: space.md }}>
         <div>
@@ -363,6 +379,16 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
           <button type="button" onClick={closeRaw} style={buttonStyle("secondary")}>Table view</button>
         )}
       </div>
+      {/* PROD-2: the notice has its own line, always there, so showing or
+          clearing it never moves the table under the pointer. */}
+      <div
+        role="status"
+        data-testid="variables-notice"
+        title={notice ?? undefined}
+        style={{ minHeight: 20, lineHeight: "20px", marginBottom: space.sm, fontSize: fontSize.sm, color: color.infoText, ...(raw === null ? clippedValue(false) : {}) }}
+      >
+        {notice}
+      </div>
       <VariablesHelp serviceType={serviceType} />
 
       {raw !== null && parsed && diff ? (
@@ -376,7 +402,7 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
             data-autofocus
             value={raw}
             onChange={(e) => setRaw(e.target.value)}
-            spellCheck={false}
+            {...SECRET_INPUT_PROPS}
             rows={Math.min(Math.max(raw.split("\n").length + 2, 8), 24)}
             style={{ ...inputStyle, ...mono, lineHeight: 1.6, resize: "vertical", whiteSpace: "pre", overflowX: "auto" }}
           />
@@ -410,8 +436,7 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
                 type="text"
                 aria-label="Name"
                 placeholder="NAME"
-                autoComplete="off"
-                spellCheck={false}
+                {...SECRET_INPUT_PROPS}
                 value={newKey}
                 onChange={(e) => setNewKey(e.target.value)}
                 style={{ ...inputStyle, ...mono, flex: 1 }}
@@ -432,7 +457,8 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
             <RefHints checks={newChecks} warnings={hasMalformedRef(newValue) ? [MALFORMED_REF_TEXT] : []} />
           </form>
 
-          {loading ? (
+          {/* A refresh after a save keeps the table in place (PROD-2). */}
+          {loading && envVars.length === 0 ? (
             <div style={{ textAlign: "center", padding: space.xxl, color: color.textMuted }}>Loading…</div>
           ) : envVars.length === 0 ? (
             <div style={{ textAlign: "center", padding: space.xxl, color: color.textMuted, background: color.surface, borderRadius: radius.lg, border: `1px dashed ${color.border}` }}>
@@ -440,7 +466,7 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
               <div style={{ fontSize: fontSize.sm, marginTop: space.xs }}>Add one above, or paste a .env file in the Raw editor.</div>
             </div>
           ) : (
-            <div role="table" aria-label="Variables" style={{ border: `1px solid ${color.border}`, borderRadius: radius.lg, overflow: "hidden" }}>
+            <div ref={tableRef} role="table" aria-label="Variables" style={{ border: `1px solid ${color.border}`, borderRadius: radius.lg, overflow: "hidden" }}>
               <div role="row" style={{ display: "grid", gridTemplateColumns: "minmax(120px, 0.8fr) 1.6fr auto", gap: space.md, padding: "8px 12px", background: color.surface, borderBottom: `1px solid ${color.border}`, fontSize: fontSize.xs, color: color.textSubtle, textTransform: "uppercase", letterSpacing: "0.04em" }}>
                 <span role="columnheader">Name</span>
                 <span role="columnheader">Value</span>
@@ -467,24 +493,26 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
                         <form onSubmit={saveEdit} style={{ display: "flex", gap: space.xs }}>
                           <input
                             autoFocus
+                            {...SECRET_INPUT_PROPS}
                             aria-label={`New value for ${v.key}`}
                             value={editing.value}
                             onChange={(e) => setEditing({ key: v.key, value: e.target.value })}
                             onKeyDown={(e) => {
                               if (e.key === "Escape") {
                                 e.stopPropagation();
-                                setEditing(null);
+                                closeEdit(v.key);
                               }
                             }}
                             style={{ ...inputStyle, ...mono, flex: 1, minWidth: 0, padding: "4px 8px" }}
                           />
                           <button type="submit" style={{ ...buttonStyle("primary"), padding: "4px 10px", fontSize: fontSize.sm }}>Save</button>
-                          <button type="button" onClick={() => setEditing(null)} style={iconButton}>Cancel</button>
+                          <button type="button" onClick={() => closeEdit(v.key)} style={iconButton}>Cancel</button>
                         </form>
                       ) : (
                       <span
-                        title={shown ? plain : undefined}
-                        style={{ ...mono, display: "block", color: shown ? color.text : color.textSubtle, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", userSelect: shown ? "text" : "none" }}
+                        // Only a pure reference may be a title: a revealed value is a secret (PROD-4).
+                        title={pure ? plain : undefined}
+                        style={{ ...mono, ...clippedValue(!pure), display: "block", color: shown ? color.text : color.textSubtle, userSelect: shown ? "text" : "none" }}
                       >
                         {shown ? (plain === undefined ? "…" : <RefValue value={plain} />) : MASK}
                       </span>
@@ -498,7 +526,7 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
                         </button>
                       )}
                       {!isGeneratedPassword(serviceType, v.key) && editing?.key !== v.key && (
-                        <button type="button" onClick={() => startEdit(v)} style={iconButton} aria-label={`Edit ${v.key}`}>
+                        <button type="button" data-edit-key={v.key} onClick={() => startEdit(v)} style={iconButton} aria-label={`Edit ${v.key}`}>
                           Edit
                         </button>
                       )}

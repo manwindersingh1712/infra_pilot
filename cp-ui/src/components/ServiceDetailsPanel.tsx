@@ -11,13 +11,14 @@ import { apiFetch, getService, humanizeApiError, updateSettings } from "../lib/a
 import { codeMessage } from "../lib/errors";
 import {
   canDeploy, deployRequestBody, deploymentBadge, deploymentsOf, hasTypeIcon, isManagedDb,
-  isLegacyBuildType, isRemovedBuilderType, needsRepo, pickConnectionDeployment, shouldClosePanel, EMPTY_SERVICE_DEPLOY_HINT,
+  isLegacyBuildType, isRemovedBuilderType, needsRepo, pickConnectionDeployment, serviceTypeLabel, shouldClosePanel, EMPTY_SERVICE_DEPLOY_HINT,
 } from "../lib/serviceActions";
 import { ConnectTab } from "./ConnectTab";
 import { VariablesTab } from "./VariablesTab";
 import { settingsError } from "../lib/settings";
 import { deploymentHeading } from "../lib/deploymentLabel";
 import { canvasNodeIdAt } from "../lib/canvasLayout";
+import { noteRename, pendingRunningSlug, type PendingRename } from "../lib/serviceName";
 
 // nodeUnderBackdrop looks through the backdrop for a canvas node at the
 // click point (the backdrop covers the canvas, so the node never gets it).
@@ -111,6 +112,9 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService,
   // read with GET /services/:id when the Deployments tab shows (Settings may
   // have added one since). Unknown (no entry) counts as deployable.
   const [repoState, setRepoState] = useState<{ id: string; hasRepo: boolean; branch?: string } | null>(null);
+  // Slug-changing renames made in this session, by service id, until a later
+  // deployment is live (BB-2).
+  const [renames, setRenames] = useState<Record<string, PendingRename>>({});
   // Responses for a service the panel no longer shows are dropped.
   const shownServiceId = useRef<string | undefined>(undefined);
   shownServiceId.current = isOpen ? service?.id : undefined;
@@ -371,10 +375,9 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService,
                   margin: "2px 0 0 0",
                   fontSize: "13px",
                   color: "#9ca3af",
-                  textTransform: "capitalize"
                 }}
               >
-                {service.serviceType}
+                {serviceTypeLabel(service.serviceType)}
               </p>
             </div>
           </div>
@@ -636,6 +639,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService,
                     <DeploymentStageTracker
                       key={deployments[1].id}
                       deployment={deployments[1]}
+                      branch={repoBranch}
                       isExpanded={expandedDeploymentIds.has(deployments[1].id)}
                       onToggle={() => {
                         setExpandedDeploymentIds(prev => {
@@ -743,6 +747,8 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService,
               publicUrl={liveDeployment?.runtimeUrl ?? null}
               initialPreview={presetDetect ?? null}
               onRenamed={onRenamed}
+              runningSlug={pendingRunningSlug(renames[service.id], deploymentsOf(service.id, deployments))}
+              onSlugRenamed={(oldSlug) => setRenames((prev) => ({ ...prev, [service.id]: noteRename(prev[service.id], oldSlug, deploymentsOf(service.id, deployments)) }))}
             />
           ) : activeTab === "connection" ? (
             <ConnectTab

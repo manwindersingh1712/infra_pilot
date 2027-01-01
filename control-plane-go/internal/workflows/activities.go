@@ -689,7 +689,7 @@ func (a *Activities) MarkBuilt(ctx context.Context, in MarkBuiltInput) error {
 		if ctx.Err() != nil {
 			return err
 		}
-		a.Log.Warn("built commit not stored", "deploymentId", in.DeploymentID, "err", err)
+		a.Log.Warn("built commit not stored", "deploymentId", in.DeploymentID, "error", err)
 	}
 	return nil
 }

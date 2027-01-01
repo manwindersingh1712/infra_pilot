@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { apiFetch, humanizeApiError } from "../lib/api";
 import { keyProblem, refExpr, sharedDeletedNotice, SHARED_NAMESPACE } from "../lib/references";
-import { buttonStyle, color, font, fontSize, inputStyle, noticeStyle, radius, space } from "../lib/theme";
+import { SECRET_INPUT_PROPS, buttonStyle, clippedValue, color, font, fontSize, inputStyle, noticeStyle, radius, space } from "../lib/theme";
 import { refocusInside, useDialogFocus } from "../hooks/useDialogFocus";
 import { ConfirmDialog } from "./ConfirmDialog";
 
@@ -186,8 +186,7 @@ export function SharedVariablesDialog({ projectId, open, onClose }: { projectId:
                 data-autofocus
                 aria-label="Name"
                 placeholder="NAME"
-                autoComplete="off"
-                spellCheck={false}
+                {...SECRET_INPUT_PROPS}
                 value={newKey}
                 onChange={(e) => setNewKey(e.target.value)}
                 style={{ ...inputStyle, ...mono, flex: 1 }}
@@ -195,8 +194,7 @@ export function SharedVariablesDialog({ projectId, open, onClose }: { projectId:
               <input
                 aria-label="Value"
                 placeholder="value"
-                autoComplete="off"
-                spellCheck={false}
+                {...SECRET_INPUT_PROPS}
                 value={newValue}
                 onChange={(e) => setNewValue(e.target.value)}
                 style={{ ...inputStyle, ...mono, flex: 1.5 }}
@@ -223,7 +221,7 @@ export function SharedVariablesDialog({ projectId, open, onClose }: { projectId:
                 return (
                   <div role="row" key={v.key} style={{ display: "grid", gridTemplateColumns: "minmax(120px, 0.8fr) 1.4fr auto", gap: space.md, alignItems: "center", padding: "10px 12px", borderTop: i === 0 ? "none" : `1px solid ${color.border}` }}>
                     <span role="cell" title={v.key} style={{ ...mono, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{v.key}</span>
-                    <span role="cell" title={shown ? revealed?.[v.key] : undefined} style={{ ...mono, color: shown ? color.text : color.textSubtle, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", userSelect: shown ? "text" : "none" }}>
+                    <span role="cell" style={{ ...mono, ...clippedValue(true), color: shown ? color.text : color.textSubtle, userSelect: shown ? "text" : "none" }}>
                       {shown ? (revealed?.[v.key] ?? "…") : "••••••••"}
                     </span>
                     <span role="cell" style={{ display: "flex", gap: space.xs }}>

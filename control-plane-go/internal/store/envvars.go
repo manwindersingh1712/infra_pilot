@@ -124,10 +124,12 @@ func (s *Store) ProjectEnvKeys(ctx context.Context, projectID string) (map[strin
 // (GATE-STAFF-1).
 func (s *Store) ScanProjectEnvValues(ctx context.Context, projectID, exceptID string, maxRows, maxBytes int,
 	fn func(serviceID, key, value string) bool) (complete bool, err error) {
+	// One row past the cap tells "cut off" from "exactly maxRows"; without the
+	// LIMIT, Close would still read the rest of the project (BB-3).
 	rows, err := s.db.Query(ctx,
 		`SELECT e."serviceId", e."key", e."value" FROM "EnvVar" e JOIN "Service" s ON s."id" = e."serviceId"
 		 WHERE s."projectId" = $1 AND s."deletedAt" IS NULL AND e."serviceId" <> $2
-		 ORDER BY e."serviceId", e."key"`, projectID, exceptID)
+		 ORDER BY e."serviceId", e."key" LIMIT $3`, projectID, exceptID, int64(maxRows)+1)
 	if err != nil {
 		return false, err
 	}

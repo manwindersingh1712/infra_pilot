@@ -1,7 +1,7 @@
 import type { JSX } from "react";
 import { Handle, Position } from "@xyflow/react";
 import { TypeIcon } from "./TypeIcon";
-import { hasTypeIcon, type NodeStatus } from "../lib/serviceActions";
+import { hasTypeIcon, serviceTypeLabel, type NodeStatus } from "../lib/serviceActions";
 import { StatusBadge } from "./StatusBadge";
 
 const serviceIcons: Record<string, string | JSX.Element> = {
@@ -103,7 +103,8 @@ export function ServiceNode({ data, selected }: ServiceNodeProps) {
 
       {/* Header */}
       <div style={{ padding: "16px 16px 12px", display: "flex", alignItems: "center", gap: "12px" }}>
-        <div style={{ width: "32px", height: "32px", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
+        {/* PROD-6: every type is announced, whichever icon it has. */}
+        <div role="img" aria-label={serviceTypeLabel(data.serviceType)} style={{ width: "32px", height: "32px", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
           {icon}
         </div>
         <div style={{ minWidth: 0, flex: 1 }}>

@@ -3,7 +3,7 @@ import { useDialogFocus } from "../hooks/useDialogFocus";
 import { apiFetch } from "../lib/api";
 import {
   PURGE_ARM_MS, beginDelete, cancelDelete, classifyDeleteError, deletePath, disarmPurge, failDelete, isManagedDb,
-  openDelete, purgeButtonLabel,
+  openDelete, purgeButtonLabel, purgeDetail,
   type ActivationInput, type DeleteChoice, type DeleteState,
 } from "../lib/serviceActions";
 
@@ -43,14 +43,16 @@ export function DeleteServiceDialog({ service, connectedNames, onDeleted, onCanc
   }, []);
 
   // Keep the focus inside the dialog: while pending every button is disabled,
-  // so the dialog itself holds it; after an error it returns to Cancel.
+  // so the dialog itself holds it; after an error it returns to Cancel. (Not
+  // on open: that focus is useDialogFocus's, which first notes the opener.)
+  const failed = state.phase === "confirm" && state.error !== null;
   useEffect(() => {
     if (state.phase === "pending") {
       dialogRef.current?.focus();
-    } else if (document.activeElement === document.body || document.activeElement === dialogRef.current) {
+    } else if (failed && (document.activeElement === document.body || document.activeElement === dialogRef.current)) {
       cancelRef.current?.focus();
     }
-  }, [state.phase]);
+  }, [state.phase, failed]);
 
   const armed = state.phase === "confirm" && state.armed;
   useEffect(() => {
@@ -208,7 +210,7 @@ export function DeleteServiceDialog({ service, connectedNames, onDeleted, onCanc
               >
                 {purgeButtonLabel(state)}
                 <span style={{ display: "block", marginTop: "4px", fontSize: "12px", fontWeight: 400, color: "#9ca3af" }}>
-                  The data is erased for good, including data migrated from the earlier Infra Pilot version.
+                  {purgeDetail(service.serviceType)}
                 </span>
               </button>
               <button

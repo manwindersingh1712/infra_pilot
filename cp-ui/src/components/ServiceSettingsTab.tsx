@@ -11,7 +11,7 @@ import {
   type FieldName, type ServiceJSON, type SettingsForm,
 } from "../lib/settings";
 import { imageProblem } from "../lib/imageRef";
-import { color, font, fontSize, inputStyle as tokenInput, noticeStyle, radius, space, buttonStyle } from "../lib/theme";
+import { SECRET_INPUT_PROPS, color, font, fontSize, inputStyle as tokenInput, noticeStyle, radius, space, buttonStyle } from "../lib/theme";
 import { AmberList, DetectCard } from "./DetectCard";
 import { HelpText } from "./HelpText";
 
@@ -32,6 +32,11 @@ interface ServiceSettingsTabProps {
   initialPreview?: DetectResult | null;
   // The service was renamed (Plan 4 P2-1); the page updates its copy.
   onRenamed?: (id: string, name: string) => void;
+  // The slug the running deployment still answers at after a rename
+  // (pendingRunningSlug), and the report of a rename that changed the slug.
+  // The panel keeps them: it sees the deployments (BB-2).
+  runningSlug?: string;
+  onSlugRenamed?: (oldSlug: string) => void;
 }
 
 // Design tokens (lib/theme.ts, UI polish next step 1).
@@ -50,20 +55,20 @@ const help: React.CSSProperties = { marginTop: 5, fontSize: fontSize.sm, color: 
 
 // NameSection renames the service (PATCH /services/:id, Plan 4 P2-1). It has
 // its own Rename button: a name is not a build setting and has its own 409.
-function NameSection({ serviceId, name, slug, onRenamed, onSlugChanged }: { serviceId: string; name: string; slug?: string; onRenamed?: (id: string, name: string) => void; onSlugChanged?: (slug: string) => void }) {
+function NameSection({ serviceId, name, slug, runningSlug, onRenamed, onSlugChanged }: { serviceId: string; name: string; slug?: string; runningSlug?: string; onRenamed?: (id: string, name: string) => void; onSlugChanged?: (slug: string, oldSlug?: string) => void }) {
   const [draft, setDraft] = useState(name);
   const [saved, setSaved] = useState({ name, slug });
-  // PROD-8: the slug when the panel opened, i.e. what the running deployment uses.
-  const [runningSlug, setRunningSlug] = useState(slug);
   const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<{ tone: "error" | "ok"; text: string } | null>(null);
+  // untilDeploy: the text describes the wait for the next deploy and goes
+  // once that deploy is live (BB-2).
+  const [msgState, setMsg] = useState<{ tone: "error" | "ok"; text: string; untilDeploy?: boolean } | null>(null);
+  const msg = msgState?.untilDeploy && runningSlug === undefined ? null : msgState;
   // PROD-6: the name check shows after blur or a Rename attempt, not on
   // every keystroke.
   const [touched, setTouched] = useState(false);
   // The slug arrives with the service load (after the first render).
   useEffect(() => {
     setSaved((cur) => (cur.slug === undefined && slug !== undefined ? { ...cur, slug } : cur));
-    setRunningSlug((cur) => cur ?? slug);
   }, [slug]);
   const problem = draft.trim() === saved.name ? null : nameProblem(draft) ?? reservedProblem(draft, saved.slug);
   // PROD-R1-3: only the too-short message waits for blur; a reserved or
@@ -82,9 +87,9 @@ function NameSection({ serviceId, name, slug, onRenamed, onSlugChanged }: { serv
       setSaved({ name: updated.name, slug: updated.slug });
       setDraft(updated.name);
       setTouched(false);
-      setMsg({ tone: "ok", text: updated.slug ? renamedMessage(oldSlug, updated.slug, updated.referencedBy) : "Renamed." });
+      setMsg({ tone: "ok", text: updated.slug ? renamedMessage(oldSlug, updated.slug, updated.referencedBy) : "Renamed.", untilDeploy: !!oldSlug && !!updated.slug && oldSlug !== updated.slug });
       onRenamed?.(serviceId, updated.name);
-      if (updated.slug) onSlugChanged?.(updated.slug);
+      if (updated.slug) onSlugChanged?.(updated.slug, oldSlug);
     } catch (err) {
       setMsg({ tone: "error", text: err instanceof ApiError && err.code === "name_taken" ? nameTakenMessage(draft) : humanizeApiError(err) });
     } finally {
@@ -135,13 +140,13 @@ function NameSection({ serviceId, name, slug, onRenamed, onSlugChanged }: { serv
         </div>
       )}
       <div id="setting-name-help" style={help}>
-        <HelpText text={renameNote(saved.slug, draft, saved.name, runningSlug ?? undefined)} />
+        <HelpText text={renameNote(saved.slug, draft, saved.name, runningSlug)} />
       </div>
     </div>
   );
 }
 
-export function ServiceSettingsTab({ projectId, service, latestBuildInfo, publicUrl, initialPreview, onRenamed }: ServiceSettingsTabProps) {
+export function ServiceSettingsTab({ projectId, service, latestBuildInfo, publicUrl, initialPreview, onRenamed, runningSlug, onSlugRenamed }: ServiceSettingsTabProps) {
   const [loaded, setLoaded] = useState<ServiceJSON | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [form, setForm] = useState<SettingsForm | null>(null);
@@ -197,8 +202,11 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
   // serviceType: a conversion (Plan 4 Task 13) changed the stored settings.
   }, [projectId, service.id, service.serviceType]);
 
-  const nameSection = <NameSection key={service.id} serviceId={service.id} name={service.name} slug={loaded?.slug} onRenamed={onRenamed}
-    onSlugChanged={(slug) => setLoaded((cur) => (cur ? { ...cur, slug } : cur))} />;
+  const nameSection = <NameSection key={service.id} serviceId={service.id} name={service.name} slug={loaded?.slug} runningSlug={runningSlug} onRenamed={onRenamed}
+    onSlugChanged={(slug, oldSlug) => {
+      setLoaded((cur) => (cur ? { ...cur, slug } : cur));
+      if (oldSlug && oldSlug !== slug) onSlugRenamed?.(oldSlug);
+    }} />;
 
   // Origins and notes: a fresh preview wins over the last build.
   const lastBuild = useMemo(() => parseDetectResult(latestBuildInfo), [latestBuildInfo]);
@@ -304,9 +312,9 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
             ))}
           </select>
         ) : opts.multiline ? (
-          <textarea {...common} rows={2} value={value} placeholder={opts.placeholder} onChange={(e) => set(k, e.target.value)} />
+          <textarea {...common} {...SECRET_INPUT_PROPS} rows={2} value={value} placeholder={opts.placeholder} onChange={(e) => set(k, e.target.value)} />
         ) : (
-          <input {...common} type="text" value={value} placeholder={opts.placeholder} onChange={(e) => set(k, e.target.value)} />
+          <input {...common} {...SECRET_INPUT_PROPS} type="text" value={value} placeholder={opts.placeholder} onChange={(e) => set(k, e.target.value)} />
         )}
         {err && (
           <div id={`setting-${k}-error`} role={opts.problem ? undefined : "alert"} data-testid={`setting-${k}-error`} style={{ marginTop: 5, fontSize: 12, color: color.dangerText }}>

@@ -269,6 +269,34 @@ export function isManagedDb(serviceType: string): boolean {
   return (MANAGED_DB_TYPES as readonly string[]).includes(serviceType);
 }
 
+const TYPE_LABELS: Readonly<Record<string, string>> = {
+  app: "App",
+  image: "Image",
+  postgres: "PostgreSQL",
+  mysql: "MySQL",
+  redis: "Redis",
+  mongodb: "MongoDB",
+  docker: "Docker",
+  nodejs: "Node.js",
+  nextjs: "Next.js",
+  react: "React",
+};
+
+// serviceTypeLabel is the display name of a service type, for every place
+// that shows or announces one (walk PROD-3, PROD-6).
+export function serviceTypeLabel(serviceType: string): string {
+  return TYPE_LABELS[serviceType] ?? serviceType;
+}
+
+// purgeDetail is the line under the erase-data choice. Only Redis data was
+// ever copied from the Node-era host directory (the worker's EnsureVolume),
+// so only Redis mentions it (walk PROD-5).
+export function purgeDetail(serviceType: string): string {
+  return serviceType === "redis"
+    ? "The data is erased for good, including any data migrated from an earlier Infra Pilot version."
+    : "The data is erased for good.";
+}
+
 // isLegacyBuildType: the Node-era types, converted to app by Task 13. A
 // legacy docker service still builds (through Detect with its Dockerfile)
 // with the old port rules; nodejs/nextjs/react no longer build at all

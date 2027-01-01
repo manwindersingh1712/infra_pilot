@@ -312,15 +312,27 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
     []
   );
 
-  // Handle node click to open panel
-  const onNodeClick = useCallback((_event: React.MouseEvent, node: Node) => {
-    const service = services.find(s => s.id === node.id);
-    if (service) {
-      setPanelTab(undefined);
-      setSelectedService(service);
-      setIsPanelOpen(true);
+  function closePanel() {
+    setIsPanelOpen(false);
+    setSelectedService(null);
+    setPanelTab(undefined);
+  }
+
+  // openServicePanel opens (or switches to) the panel of a clicked node. A
+  // node that is not in the list (the list is reloading, or the service was
+  // just deleted) closes the shown panel and reloads the canvas: the panel
+  // opens if the service exists, else its node is gone (BB-6).
+  async function openServicePanel(serviceId: string) {
+    let found = services.find((s) => s.id === serviceId);
+    if (!found) {
+      closePanel();
+      found = (await loadCanvasData(true))?.find((s) => s.id === serviceId);
+      if (!found) return;
     }
-  }, [services]);
+    setPanelTab(undefined);
+    setSelectedService(found);
+    setIsPanelOpen(true);
+  }
 
   // Create connection between services
   const onConnect = useCallback(
@@ -528,7 +540,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
           onNodeDragStop={onNodeDragStop}
           onConnect={onConnect}
           onEdgesDelete={onEdgesDelete}
-          onNodeClick={onNodeClick}
+          onNodeClick={(_event, node) => void openServicePanel(node.id)}
           nodeTypes={nodeTypes}
           fitView
           fitViewOptions={{ padding: 0.2, minZoom: CANVAS_MIN_ZOOM }}
@@ -654,7 +666,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
             >
               <h2 id="canvas-empty-title" style={{ margin: 0, fontSize: fontSize.lg, fontWeight: 600, color: color.text }}>Deploy your first service</h2>
               <p style={{ margin: "8px 0 20px", fontSize: fontSize.md, color: color.textMuted, lineHeight: 1.5 }}>
-                Add an app from a GitHub repository or a managed database (Postgres, MySQL, Redis, MongoDB). Services in this project reach each other over a private network.
+                Add an app from a GitHub repository, a Docker image, or a managed database (PostgreSQL, MySQL, Redis, MongoDB). Services in this project reach each other over a private network.
               </p>
               <button
                 type="button"
@@ -730,21 +742,12 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
       <ServiceDetailsPanel
         service={selectedService}
         isOpen={isPanelOpen}
-        onSwitchService={(id) => {
-          const next = services.find((s) => s.id === id);
-          if (!next) return;
-          setPanelTab(undefined);
-          setSelectedService(next);
-        }}
+        onSwitchService={(id) => void openServicePanel(id)}
         projectId={projectId}
         initialTab={panelTab}
         presetDetect={presetDetect && presetDetect.serviceId === selectedService?.id ? presetDetect.result : null}
         onDeploymentsChanged={() => void loadRecentDeployments()}
-        onClose={() => {
-          setIsPanelOpen(false);
-          setSelectedService(null);
-          setPanelTab(undefined);
-        }}
+        onClose={closePanel}
         connectedNames={selectedService ? connectedServiceNames(selectedService.id, services, connections) : []}
         onDeleted={(gone) => {
           // Hide the node and its edges at once; the refresh below confirms.

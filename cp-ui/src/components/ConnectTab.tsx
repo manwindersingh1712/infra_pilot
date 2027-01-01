@@ -4,7 +4,7 @@ import {
   cliCommand, cliHint, connectPath, connectReference, connectReferenceHint, connectRows, connectionPanelState, copyButtonLabel, localUrlRow, noPasswordNotice, parseConnectInfo,
   type ConnectInfo, type CopyResult, type DeploymentLike,
 } from "../lib/serviceActions";
-import { buttonStyle, color, font, fontSize, noticeStyle, radius, space } from "../lib/theme";
+import { buttonStyle, clippedValue, color, font, fontSize, noticeStyle, radius, space } from "../lib/theme";
 
 // The Connect tab of a managed database (Plan 4 P2-5): the variables it
 // publishes to the project's other services (GET /services/:id/connect),
@@ -39,10 +39,12 @@ const card: CSSProperties = {
 
 const mono: CSSProperties = { fontFamily: font.mono, fontSize: fontSize.md, color: color.text };
 
-// A value (URL, address, command) stays on one line and scrolls sideways
-// when it does not fit, so it never wraps inside a token such as the port
-// (P2-5 PROD-1). minWidth 0 lets it shrink in a flex or grid cell.
-const monoValue: CSSProperties = { ...mono, whiteSpace: "nowrap", overflowX: "auto", minWidth: 0 };
+// A value (URL, address, command) stays on one line, so it never wraps inside
+// a token such as the port (P2-5 PROD-1). When it does not fit, a non-secret
+// one ends in an ellipsis and has the whole value as its title; a secret one
+// scrolls sideways and never gets a title (walk PROD-4).
+const monoValue: CSSProperties = { ...mono, ...clippedValue(false) };
+const secretValue: CSSProperties = { ...mono, ...clippedValue(true) };
 
 const smallButton = (disabled = false): CSSProperties => ({
   ...buttonStyle("secondary", disabled),
@@ -256,7 +258,7 @@ export function ConnectTab({
             {localUrl && (
               <div style={{ display: "flex", alignItems: "center", gap: space.md }} data-field={localUrl.field}>
                 <span style={{ fontSize: fontSize.sm, color: color.textMuted, minWidth: 96 }}>{localUrl.label}</span>
-                <span style={{ ...monoValue, flex: 1 }} title={localUrl.secret ? undefined : localUrl.value}>{localUrl.value}</span>
+                <span style={{ ...(localUrl.secret ? secretValue : monoValue), flex: 1 }} title={localUrl.secret ? undefined : localUrl.value}>{localUrl.value}</span>
                 {copyButton(localUrl.field, localUrl.copyValue, localUrl.secret)}
               </div>
             )}
@@ -303,7 +305,7 @@ export function ConnectTab({
               {row.label}
             </span>
             {/* P2-5 re-review RR-3: a cut-off value shows in full on hover (never a secret). */}
-            <span role="cell" style={monoValue} title={row.secret ? undefined : row.value}>
+            <span role="cell" style={row.secret ? secretValue : monoValue} title={row.secret ? undefined : row.value}>
               {row.value}
             </span>
             <span role="cell">
@@ -326,6 +328,7 @@ export function ConnectTab({
             <div style={{ display: "flex", alignItems: "center", gap: space.md }}>
               <code
                 data-field="cli"
+                title={cli}
                 style={{ ...monoValue, flex: 1, background: color.bg, border: `1px solid ${color.border}`, borderRadius: radius.md, padding: `${space.sm}px ${space.md}px` }}
               >
                 {cli}

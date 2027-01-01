@@ -91,10 +91,38 @@ export function svcFallbackNote(draft: string): string | null {
     : null;
 }
 
+// PendingRename is a slug-changing rename the running deployment does not
+// know yet: the slug it answers at, and the deployments that existed when the
+// service was renamed.
+export interface PendingRename {
+  runningSlug: string;
+  knownDeployments: readonly string[];
+}
+
+interface DeploymentRef {
+  id: string;
+  status: string;
+}
+
+// pendingRunningSlug is the slug the running deployment answers at while a
+// rename still waits for a deploy, else undefined. A deployment created after
+// the rename that reached "deployed" ends the wait (BB-2); one that was in
+// flight at the rename does not (it loaded the old slug).
+export function pendingRunningSlug(r: PendingRename | undefined, deployments: readonly DeploymentRef[]): string | undefined {
+  if (!r) return undefined;
+  return deployments.some((d) => d.status === "deployed" && !r.knownDeployments.includes(d.id)) ? undefined : r.runningSlug;
+}
+
+// noteRename records a rename away from oldSlug; a second rename before any
+// deploy keeps the slug that is really running.
+export function noteRename(prev: PendingRename | undefined, oldSlug: string, deployments: readonly DeploymentRef[]): PendingRename {
+  return { runningSlug: pendingRunningSlug(prev, deployments) ?? oldSlug, knownDeployments: deployments.map((d) => d.id) };
+}
+
 // renameNote is the help under the Name field (rulings 3-4, PROD-4).
-// runningSlug (PROD-8) is the slug the service had when the panel opened:
-// after a rename that changed it, the new domain is live only after the next
-// deploy, so the idle help says so.
+// runningSlug (PROD-8) is the slug the running deployment still answers at
+// after a rename (pendingRunningSlug): the new domain is live only after the
+// next deploy, so the idle help says so.
 export function renameNote(currentSlug: string | undefined, draft: string, savedName?: string, runningSlug?: string): string {
   const unchanged = savedName !== undefined && draft.trim() === savedName;
   if (!currentSlug || unchanged || nameProblem(draft) !== null || reservedProblem(draft, currentSlug) !== null) {

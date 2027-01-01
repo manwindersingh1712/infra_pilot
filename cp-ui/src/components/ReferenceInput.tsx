@@ -1,6 +1,6 @@
 import { useId, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { applyCompletion, completionContext, completions, tabAccepts, type Completion, type RefData } from "../lib/references";
-import { color, font, fontSize, inputStyle, radius, space } from "../lib/theme";
+import { SECRET_INPUT_PROPS, color, font, fontSize, inputStyle, radius, space } from "../lib/theme";
 
 // ReferenceInput is a one-line value input with ${{ autocomplete (Plan 4
 // P2-6): typing "${{" lists "shared" and the project's service slugs, then
@@ -83,8 +83,7 @@ export function ReferenceInput({
         aria-controls={open ? listId : undefined}
         aria-autocomplete="list"
         aria-activedescendant={open ? `${listId}-${current}` : undefined}
-        autoComplete="off"
-        spellCheck={false}
+        {...SECRET_INPUT_PROPS}
         placeholder={placeholder}
         value={value}
         onChange={(e) => {

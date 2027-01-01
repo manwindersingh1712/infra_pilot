@@ -1,14 +1,15 @@
 // Run: npm run check:logic  (node scripts/check-api-logic.ts)   (Node 22.18+; no test framework needed)
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { refreshSession, withStorageLock, type RefreshCallResult, type RefreshDeps } from "../src/lib/refresh.ts";
 import { isValidProjectName, projectInitial, projectNameTooLong } from "../src/lib/projectName.ts";
-import { NAME_RESERVED, NAME_TOO_LONG, NAME_TOO_SHORT, nameProblem, nameTakenMessage, nextSlug, privateDomain, renamedMessage, renameNote, reservedProblem, slugCandidate, slugify, svcFallbackNote } from "../src/lib/serviceName.ts";
+import { NAME_RESERVED, NAME_TOO_LONG, NAME_TOO_SHORT, nameProblem, nameTakenMessage, nextSlug, noteRename, pendingRunningSlug, privateDomain, renamedMessage, renameNote, reservedProblem, slugCandidate, slugify, svcFallbackNote } from "../src/lib/serviceName.ts";
 import { defaultImageName, imageProblem, parseImage, IMAGE_HOST_MESSAGE, IMAGE_SHAPE_MESSAGE, IMAGE_URL_MESSAGE } from "../src/lib/imageRef.ts";
 import { repoUrlProblem, REPO_URL_SSH_MESSAGE, REPO_URL_FILE_MESSAGE, REPO_URL_HINT, REPO_URL_HTTP_MESSAGE } from "../src/lib/repoUrl.ts";
 import { canvasNodeIdAt, freeSlotNear, newServiceOverlaps, NODE_HEIGHT, NODE_WIDTH } from "../src/lib/canvasLayout.ts";
 import { deploymentHeading } from "../src/lib/deploymentLabel.ts";
-import { revealByKeys } from "../src/lib/serviceActions.ts";
-import { buttonStyle, escapeClosesPanel, noticeStyle, tabKeyTarget } from "../src/lib/theme.ts";
+import { purgeDetail, revealByKeys, serviceTypeLabel } from "../src/lib/serviceActions.ts";
+import { SECRET_INPUT_PROPS, buttonStyle, clippedValue, escapeClosesPanel, noticeStyle, tabKeyTarget } from "../src/lib/theme.ts";
 import { ApiError, codeOf, humanizeApiError, rateLimitMessage, parseErrorBody, parseErrorCode, parseRetryAfter, SESSION_EXPIRED_MESSAGE } from "../src/lib/errors.ts";
 import {
   DETECT_POLL_MS, DETECT_WINDOW_MS, builderBadge, commandRows, detectedLine, elapsedLabel, failedOutcome, ignoredLine, isFileOrigin, nextPollStep,
@@ -1839,6 +1840,54 @@ await check("P2-7 fix round: PROD-4 an empty service cannot deploy; PROD-6 delet
   assert.equal(canDeploy("postgres", undefined), true);
   assert.equal(EMPTY_SERVICE_DEPLOY_HINT, "Add a repository in Settings to deploy.");
   assert.equal(sharedDeletedNotice("API_KEY"), "Deleted API_KEY. Services that reference ${{shared.API_KEY}} will fail to deploy until the reference is removed.");
+});
+
+// ---- Plan 4 Part 2 backlog batches: review and walk findings
+
+const component = (name: string) => readFileSync(new URL(`../src/components/${name}.tsx`, import.meta.url), "utf8");
+
+await check("BB-1: every field of the variable editors has the secret-input attributes", () => {
+  assert.deepEqual(SECRET_INPUT_PROPS, { autoComplete: "off", autoCorrect: "off", autoCapitalize: "off", spellCheck: false });
+  for (const [name, fields] of [["VariablesTab", 3], ["SharedVariablesDialog", 2], ["ReferenceInput", 1]] as const) {
+    // Each opening tag up to its value prop.
+    const tags = component(name).split(/<(?:input|textarea)\s/).slice(1);
+    assert.equal(tags.length, fields, name);
+    for (const t of tags) assert.ok(t.slice(0, t.indexOf("/>")).includes("{...SECRET_INPUT_PROPS}"), `${name}: ${t.slice(0, 80)}`);
+  }
+});
+
+await check("walk PROD-4: a secret value scrolls, a non-secret one gets an ellipsis, and no title holds a revealed value", () => {
+  assert.equal(clippedValue(false).textOverflow, "ellipsis");
+  assert.equal(clippedValue(true).textOverflow, undefined);
+  assert.equal(clippedValue(true).overflowX, "auto");
+  for (const name of ["VariablesTab", "SharedVariablesDialog"]) assert.doesNotMatch(component(name), /title=\{[^}]*(shown|revealed)/, name);
+  assert.match(component("ConnectTab"), /title=\{row\.secret \? undefined/);
+});
+
+await check("walk PROD-3, PROD-5: type names and the erase-data line", () => {
+  assert.equal(serviceTypeLabel("mysql"), "MySQL");
+  assert.equal(serviceTypeLabel("postgres"), "PostgreSQL");
+  assert.equal(serviceTypeLabel("mongodb"), "MongoDB");
+  assert.equal(serviceTypeLabel("redis"), "Redis");
+  assert.equal(serviceTypeLabel("other"), "other");
+  assert.match(purgeDetail("redis"), /earlier Infra Pilot version/);
+  for (const t of ["postgres", "mysql", "mongodb"]) assert.doesNotMatch(purgeDetail(t), /earlier/, t);
+});
+
+await check("BB-2: the rename wait ends with a deployment made after the rename", () => {
+  const live = { id: "d1", status: "deployed" };
+  const inFlight = { id: "d2", status: "building" };
+  assert.equal(pendingRunningSlug(undefined, [live]), undefined);
+  const r = noteRename(undefined, "web", [inFlight, live]);
+  assert.equal(pendingRunningSlug(r, [inFlight, live]), "web");
+  // The deployment in flight at the rename loaded the old slug.
+  assert.equal(pendingRunningSlug(r, [{ ...inFlight, status: "deployed" }, live]), "web");
+  assert.equal(pendingRunningSlug(r, [{ id: "d3", status: "building" }, live]), "web");
+  assert.equal(pendingRunningSlug(r, [{ id: "d3", status: "failed" }, live]), "web");
+  assert.equal(pendingRunningSlug(r, [{ id: "d3", status: "deployed" }, live]), undefined);
+  // A second rename: before a deploy "web" still runs; after one, "api" does.
+  assert.equal(noteRename(r, "api", [live]).runningSlug, "web");
+  assert.equal(noteRename(r, "api", [{ id: "d3", status: "deployed" }, live]).runningSlug, "api");
 });
 
 console.log(`ok: ${passed} checks passed`);

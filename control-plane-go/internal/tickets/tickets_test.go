@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/redis/go-redis/v9"
 	tcredis "github.com/testcontainers/testcontainers-go/modules/redis"
 
 	"infrapilot/internal/tickets"
@@ -103,5 +104,54 @@ func TestConcurrentRedeemExactlyOneWins(t *testing.T) {
 	wg.Wait()
 	if wins.Load() != 1 || invalid.Load() != n-1 || other.Load() != 0 {
 		t.Fatalf("wins=%d invalid=%d other=%d, want 1/%d/0", wins.Load(), invalid.Load(), other.Load(), n-1)
+	}
+}
+
+// Plan 5 Q2: stores with different prefixes never see each other's tickets,
+// and New keeps the "tickets:" prefix.
+func TestNewWithPrefixIsolatesStores(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test: needs Docker")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	ctr, err := tcredis.Run(ctx, "redis:7-alpine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ctr.Terminate(context.Background()) })
+	url, _ := ctr.ConnectionString(ctx)
+	stream, err := tickets.New(url, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	state, err := tickets.NewWithPrefix(url, 10*time.Minute, "github-state:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	opt, _ := redis.ParseURL(url)
+	c := redis.NewClient(opt)
+	defer c.Close()
+
+	for _, tc := range []struct {
+		own, other *tickets.Store
+		prefix     string
+		ttl        time.Duration
+	}{{stream, state, "tickets:", time.Minute}, {state, stream, "github-state:", 10 * time.Minute}} {
+		tk, err := tc.own.Issue(ctx, "user1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ttl := c.TTL(ctx, tc.prefix+tk).Val(); ttl <= tc.ttl-30*time.Second || ttl > tc.ttl {
+			t.Errorf("%s ttl = %v, want about %v", tc.prefix, ttl, tc.ttl)
+		}
+		if _, err := tc.other.Redeem(ctx, tk); !errors.Is(err, tickets.ErrInvalid) {
+			t.Errorf("%s ticket redeemed by the other store: %v", tc.prefix, err)
+		}
+		if v, err := tc.own.Redeem(ctx, tk); err != nil || v != "user1" {
+			t.Errorf("%s: redeem after the other store's attempt = %q %v", tc.prefix, v, err)
+		}
 	}
 }

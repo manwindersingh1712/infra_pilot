@@ -61,3 +61,10 @@ func TestRedeemRejectsMalformedWithoutRedis(t *testing.T) {
 		}
 	}
 }
+
+func TestNewWithPrefixRejectsEmptyPrefix(t *testing.T) {
+	if s, err := tickets.NewWithPrefix("redis://127.0.0.1:1", time.Minute, ""); err == nil {
+		_ = s.Close()
+		t.Fatal("an empty prefix was accepted")
+	}
+}

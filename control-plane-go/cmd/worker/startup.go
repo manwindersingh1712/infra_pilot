@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"infrapilot/internal/config"
+	"infrapilot/internal/github"
 	"infrapilot/internal/metrics"
 	"infrapilot/internal/runtime"
 	"infrapilot/internal/secrets"
@@ -436,6 +437,16 @@ func logEncryptionKey(logger *slog.Logger, key []byte) {
 func logGitHubApp(logger *slog.Logger, g *config.GitHubConfig) {
 	if g != nil {
 		logger.Info("github app configured", "githubApp", g)
+	}
+}
+
+// githubCheckLoop is the GitHub App self-check as a supervised loop: it runs
+// beside the startup, never stops the worker, and waits for ctx afterwards.
+func githubCheckLoop(ctx context.Context, app *github.App, logger *slog.Logger) func() error {
+	return func() error {
+		app.LogCheck(ctx, logger)
+		<-ctx.Done()
+		return nil
 	}
 }
 

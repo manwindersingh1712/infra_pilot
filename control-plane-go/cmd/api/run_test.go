@@ -3,23 +3,34 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
+	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/redis/go-redis/v9"
 	tcclickhouse "github.com/testcontainers/testcontainers-go/modules/clickhouse"
 	tcredis "github.com/testcontainers/testcontainers-go/modules/redis"
 
 	"infrapilot/internal/config"
 	"infrapilot/internal/db"
 	"infrapilot/internal/logging"
+	"infrapilot/internal/secrets"
 	"infrapilot/internal/testutil"
 )
 
@@ -42,6 +53,8 @@ func (s *syncBuffer) String() string {
 }
 
 const testJWT = "run-test-jwt-secret-value-0123456789abcdef"
+
+const testGitHubSecret = "fake-client-secret-value-0004" // gitleaks:allow
 
 // testKey is a throwaway 32-byte ENV_ENCRYPTION_KEY, built at run time.
 var testKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x42}, 32))
@@ -102,6 +115,42 @@ func TestRunRefusesBadDatabaseURL(t *testing.T) {
 		if d := time.Since(start); d > 30*time.Second {
 			t.Errorf("%s: took %v to fail", name, d)
 		}
+	}
+}
+
+// githubIntercept answers api.github.com itself, so no test reaches GitHub,
+// and passes every other request on.
+type githubIntercept struct {
+	next  http.RoundTripper
+	calls atomic.Int32
+}
+
+func (g *githubIntercept) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Host != "api.github.com" {
+		return g.next.RoundTrip(r)
+	}
+	g.calls.Add(1)
+	if r.Method != http.MethodGet || r.URL.Path != "/app" {
+		return nil, fmt.Errorf("unexpected GitHub call %s %s", r.Method, r.URL.Path)
+	}
+	return &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
+}
+
+// githubEnv is a complete throwaway GITHUB_* setup.
+func githubEnv(t *testing.T) map[string]string {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "app.pem")
+	if err := os.WriteFile(file, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return map[string]string{
+		"GITHUB_APP_ID": "1001", "GITHUB_APP_SLUG": "infra-pilot-test", "GITHUB_APP_CLIENT_ID": "Iv1.fake",
+		"GITHUB_APP_PRIVATE_KEY_FILE": file, "GITHUB_APP_CLIENT_SECRET": testGitHubSecret,
+		"GITHUB_WEBHOOK_SECRET": "fake-webhook-secret-0123456789abcdef", // gitleaks:allow
 	}
 }
 
@@ -176,15 +225,23 @@ func TestRunLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The GitHub App is on and GitHub refuses it: the self-check logs an ERROR
+	// and the API serves anyway (Plan 5 T2-2).
+	gh := &githubIntercept{next: http.DefaultTransport}
+	http.DefaultTransport = gh
+	t.Cleanup(func() { http.DefaultTransport = gh.next })
+
 	apiAddr, metricsAddr := freeAddr(t), freeAddr(t)
 	_, apiPort, _ := net.SplitHostPort(apiAddr)
-	cfg := loadCfg(t, map[string]string{
+	env := map[string]string{
 		// NODE_ENV (not APP_ENV) on purpose: the fallback must warn.
 		"NODE_ENV": "development", "DATABASE_URL": pgURL, "JWT_SECRET": testJWT, "ENV_ENCRYPTION_KEY": testKey,
 		"REDIS_URL": redisURL, "CLICKHOUSE_URL": "http://" + chHost + ":" + chPort.Port(),
 		"CLICKHOUSE_USER": "test", "CLICKHOUSE_PASSWORD": "test",
 		"API_PORT": apiPort, "API_METRICS_ADDR": metricsAddr,
-	})
+	}
+	maps.Copy(env, githubEnv(t))
+	cfg := loadCfg(t, env)
 
 	t.Run("busy port is refused and nothing leaks", func(t *testing.T) {
 		busy, err := net.Listen("tcp", apiAddr)
@@ -243,6 +300,24 @@ func TestRunLifecycle(t *testing.T) {
 			t.Fatalf("GET /projects = %d", pr.StatusCode)
 		}
 
+		req, _ = http.NewRequest(http.MethodGet, base+"/github/status", nil)
+		req.Header.Set("Authorization", "Bearer "+login.Token)
+		sr, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, _ := io.ReadAll(sr.Body)
+		sr.Body.Close()
+		if sr.StatusCode != 200 || !strings.Contains(string(status), "/apps/infra-pilot-test/installations/new?state=v1.") {
+			t.Fatalf("GET /github/status = %d %s", sr.StatusCode, status)
+		}
+		waitFor(t, "the github app check", 20*time.Second, errc, func() bool {
+			return strings.Contains(logs.String(), `level=ERROR msg="github app authentication failed"`)
+		})
+		if n := gh.calls.Load(); n != 1 {
+			t.Errorf("%d GitHub calls at startup, want 1", n)
+		}
+
 		// Redis gone: not ready, but still alive.
 		if err := rc.Terminate(ctx); err != nil {
 			t.Fatal(err)
@@ -291,10 +366,53 @@ func TestRunLifecycle(t *testing.T) {
 		if !strings.Contains(out, "addr="+apiAddr) {
 			t.Errorf("log lacks the bound address %s:\n%s", apiAddr, out)
 		}
-		for _, leak := range []string{testJWT, testKey, login.Token, "cp:cp@", "password=test"} {
+		for _, leak := range []string{testJWT, testKey, testGitHubSecret, login.Token, "cp:cp@", "password=test"} {
 			if strings.Contains(out, leak) {
 				t.Errorf("log leaks %q:\n%s", leak, out)
 			}
 		}
 	})
+}
+
+func TestNewGitHub(t *testing.T) {
+	env := map[string]string{"DATABASE_URL": "postgres://cp:pw@127.0.0.1:1/x", "ENV_ENCRYPTION_KEY": testKey, "APP_ENV": "development"}
+	gh, closeStates, err := newGitHub(loadCfg(t, env))
+	if err != nil || gh != nil {
+		t.Fatalf("integration off: %v %v", gh, err)
+	}
+	closeStates()
+
+	if testing.Short() {
+		t.Skip("integration test: needs Docker")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	rc, err := tcredis.Run(ctx, "redis:7-alpine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rc.Terminate(context.Background()) })
+	maps.Copy(env, githubEnv(t))
+	env["REDIS_URL"], _ = rc.ConnectionString(ctx)
+	cfg := loadCfg(t, env)
+	gh, closeStates, err = newGitHub(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStates()
+	want, _ := secrets.DeriveKey(cfg.EnvEncryptionKey, "github-oauth-state")
+	if gh.App.ID != 1001 || gh.App.Key != cfg.GitHub.PrivateKey || gh.App.BaseURL != "" || gh.Slug != "infra-pilot-test" ||
+		gh.ClientID != "Iv1.fake" || gh.ClientSecret != testGitHubSecret || !bytes.Equal(gh.StateKey, want) {
+		t.Errorf("wrong wiring: %v", gh)
+	}
+	nonce, err := gh.States.Issue(ctx, "user1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opt, _ := redis.ParseURL(env["REDIS_URL"])
+	c := redis.NewClient(opt)
+	defer c.Close()
+	if ttl := c.TTL(ctx, "github-state:"+nonce).Val(); ttl < 9*time.Minute || ttl > 10*time.Minute {
+		t.Errorf("nonce ttl = %v, want about 10m", ttl)
+	}
 }

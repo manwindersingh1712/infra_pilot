@@ -19,6 +19,7 @@ import (
 	"infrapilot/internal/auth"
 	"infrapilot/internal/config"
 	"infrapilot/internal/db"
+	"infrapilot/internal/github"
 	"infrapilot/internal/logging"
 	"infrapilot/internal/logs"
 	"infrapilot/internal/metrics"
@@ -30,6 +31,10 @@ import (
 const (
 	ticketTTL       = 60 * time.Second
 	shutdownTimeout = 10 * time.Second
+	// The OAuth state's nonce: its own store, so it is never a stream ticket
+	// (Plan 5 Q2). The TTL is the signed state's.
+	githubStateTTL    = 10 * time.Minute
+	githubStatePrefix = "github-state:"
 )
 
 func main() {
@@ -118,6 +123,28 @@ func logStartup(logger *slog.Logger, cfg config.Config, addr string) {
 		"envKeyFingerprint", secrets.Fingerprint(cfg.EnvEncryptionKey), "config", cfg)
 }
 
+// newGitHub builds the API's GitHub integration, nil when GITHUB_APP_ID is
+// unset. closeStates is never nil.
+func newGitHub(cfg config.Config) (gh *api.GitHub, closeStates func(), err error) {
+	g := cfg.GitHub
+	if g == nil {
+		return nil, func() {}, nil
+	}
+	stateKey, err := secrets.DeriveKey(cfg.EnvEncryptionKey, "github-oauth-state")
+	if err != nil {
+		return nil, func() {}, err
+	}
+	states, err := tickets.NewWithPrefix(cfg.RedisURL, githubStateTTL, githubStatePrefix)
+	if err != nil {
+		return nil, func() {}, err
+	}
+	return &api.GitHub{
+		App:  &github.App{ID: g.AppID, Key: g.PrivateKey},
+		Slug: g.AppSlug, ClientID: g.ClientID, ClientSecret: g.ClientSecret,
+		StateKey: stateKey, States: states,
+	}, func() { _ = states.Close() }, nil
+}
+
 func run(cfg config.Config, logger *slog.Logger) error {
 	cfg.WarnIfLegacyEnv(logger)
 	cfg.WarnIfGitHubKeyExposed(logger)
@@ -154,6 +181,11 @@ func run(cfg config.Config, logger *slog.Logger) error {
 		return err
 	}
 	defer tix.Close()
+	gh, closeStates, err := newGitHub(cfg)
+	if err != nil {
+		return err
+	}
+	defer closeStates()
 	signer, err := auth.NewSigner(cfg.JWTSecret)
 	if err != nil {
 		return err
@@ -178,6 +210,7 @@ func run(cfg config.Config, logger *slog.Logger) error {
 		ExposeManagedPorts: cfg.ExposeManagedPorts,
 		// Image services never name the internal registry (Plan 4 P2-7).
 		RegistryHost: cfg.RegistryHost,
+		GitHub:       gh,
 	})
 	addr := listenAddr(cfg.IsDevelopment(), cfg.APIPort)
 	if cfg.IsDevelopment() {
@@ -188,6 +221,10 @@ func run(cfg config.Config, logger *slog.Logger) error {
 	errc, err := serveAPI(srv, func(a net.Addr) { logStartup(logger, cfg, a.String()) })
 	if err != nil {
 		return err
+	}
+
+	if gh != nil {
+		go gh.App.LogCheck(ctx, logger) // never fatal, and GitHub may be slow
 	}
 
 	select {

@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -442,6 +444,54 @@ func TestLogGitHubApp(t *testing.T) {
 	}
 	if strings.Contains(out, key.D.String()) {
 		t.Error("key material in the log")
+	}
+}
+
+// T2-2: the self-check runs once beside the startup, and neither a refused
+// App nor a hanging GitHub stops the worker.
+func TestGithubCheckLoop(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, hang := range map[string]bool{"refused": false, "hanging": true} {
+		t.Run(name, func(t *testing.T) {
+			called := make(chan struct{}, 8)
+			answered := make(chan struct{}, 8)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				called <- struct{}{}
+				if hang {
+					<-r.Context().Done()
+					return
+				}
+				w.WriteHeader(http.StatusUnauthorized)
+				answered <- struct{}{}
+			}))
+			defer srv.Close()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var buf bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&buf, nil))
+			sup := newSupervisor(logger, cancel)
+			sup.Start(ctx, "github app check", githubCheckLoop(ctx, &github.App{ID: 1001, Key: key, BaseURL: srv.URL}, logger))
+			<-called
+			if !hang {
+				<-answered
+			}
+			select {
+			case <-ctx.Done():
+				t.Error("the check stopped the worker")
+			case <-time.After(300 * time.Millisecond):
+			}
+			cancel()
+			sup.Wait()
+			if got := strings.Contains(buf.String(), `level=ERROR msg="github app authentication failed"`); got == hang {
+				t.Errorf("log:\n%s", buf.String())
+			}
+			if len(called) != 0 {
+				t.Error("more than one call")
+			}
+		})
 	}
 }
 

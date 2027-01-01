@@ -18,6 +18,7 @@ import (
 
 	"infrapilot/internal/config"
 	"infrapilot/internal/db"
+	"infrapilot/internal/github"
 	"infrapilot/internal/logging"
 	"infrapilot/internal/logs"
 	"infrapilot/internal/metrics"
@@ -256,6 +257,9 @@ func run(cfg config.Config, logger *slog.Logger) error {
 			<-ctx.Done()
 			return nil
 		})
+	}
+	if g := cfg.GitHub; g != nil {
+		sup.Start(ctx, "github app check", githubCheckLoop(ctx, &github.App{ID: g.AppID, Key: g.PrivateKey}, logger))
 	}
 	sup.Start(ctx, "outbox starter", func() error { publisher.Run(ctx); return nil })
 	sup.Start(ctx, "log flush", func() error { every(ctx, flushInterval, func() { flush(ctx, agg, logger) }); return nil })

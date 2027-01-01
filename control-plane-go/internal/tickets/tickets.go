@@ -14,14 +14,25 @@ import (
 
 var ErrInvalid = errors.New("invalid or expired ticket")
 
-const prefix = "tickets:"
+const defaultPrefix = "tickets:"
 
 type Store struct {
-	c   *redis.Client
-	ttl time.Duration
+	c      *redis.Client
+	ttl    time.Duration
+	prefix string
 }
 
+// New opens the store of the log-stream tickets.
 func New(url string, ttl time.Duration) (*Store, error) {
+	return NewWithPrefix(url, ttl, defaultPrefix)
+}
+
+// NewWithPrefix opens a store with its own Redis key prefix. A ticket can
+// only be redeemed through a store with the prefix that issued it.
+func NewWithPrefix(url string, ttl time.Duration, prefix string) (*Store, error) {
+	if prefix == "" {
+		return nil, errors.New("ticket prefix must not be empty")
+	}
 	if ttl <= 0 {
 		return nil, fmt.Errorf("ticket ttl must be positive, got %v", ttl)
 	}
@@ -29,7 +40,7 @@ func New(url string, ttl time.Duration) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse REDIS_URL: %w", err)
 	}
-	return &Store{c: redis.NewClient(opt), ttl: ttl}, nil
+	return &Store{c: redis.NewClient(opt), ttl: ttl, prefix: prefix}, nil
 }
 
 func (s *Store) Close() error                   { return s.c.Close() }
@@ -42,7 +53,7 @@ func (s *Store) Issue(ctx context.Context, value string) (string, error) {
 		return "", fmt.Errorf("issue ticket: %w", err)
 	}
 	ticket := base64.RawURLEncoding.EncodeToString(buf)
-	if err := s.c.Set(ctx, prefix+ticket, value, s.ttl).Err(); err != nil {
+	if err := s.c.Set(ctx, s.prefix+ticket, value, s.ttl).Err(); err != nil {
 		return "", fmt.Errorf("issue ticket: %w", err)
 	}
 	return ticket, nil
@@ -54,7 +65,7 @@ func (s *Store) Redeem(ctx context.Context, ticket string) (string, error) {
 	if !wellFormed(ticket) {
 		return "", ErrInvalid
 	}
-	v, err := s.c.GetDel(ctx, prefix+ticket).Result()
+	v, err := s.c.GetDel(ctx, s.prefix+ticket).Result()
 	if errors.Is(err, redis.Nil) {
 		return "", ErrInvalid
 	}

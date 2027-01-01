@@ -60,6 +60,9 @@ type Deps struct {
 	// tenant's built images: an image service may never name its host
 	// (Plan 4 P2-7, SEC-5; imageref.Check).
 	RegistryHost string
+	// GitHub is the GitHub App integration (Plan 5); nil means off, and every
+	// /github route answers 404 github_not_configured.
+	GitHub *GitHub
 }
 
 type Server struct {
@@ -69,7 +72,11 @@ type Server struct {
 	streamLimit  *ipLimiter // stream-ticket, stream (its own bucket, see routes)
 	logsLimit    *ipLimiter // GET /logs/deployments/{id} (its own bucket, see routes)
 	detectLimit  *ipLimiter // POST /services/{id}/detect, keyed by user (Plan 4 Task 11)
-	streams      *streamSlots
+	// Plan 5 Task 3, keyed by user: GET /github/status (each call mints a
+	// state) and POST /github/installations.
+	githubStatusLimit  *ipLimiter
+	githubConnectLimit *ipLimiter
+	streams            *streamSlots
 }
 
 // newServer builds the Server with its two rate limiters (defaults applied).
@@ -91,12 +98,14 @@ func newServer(d Deps) *Server {
 		return l
 	}
 	return &Server{Deps: d,
-		authLimit:    lim(strict, strictEvery),
-		refreshLimit: lim(refresh, refreshEvery),
-		streamLimit:  lim(streamBurst, streamEvery),
-		logsLimit:    lim(logsBurst, logsEvery),
-		detectLimit:  newIPLimiter(detectBurst, detectEvery),
-		streams:      newStreamSlots(d.Stream)}
+		authLimit:          lim(strict, strictEvery),
+		refreshLimit:       lim(refresh, refreshEvery),
+		streamLimit:        lim(streamBurst, streamEvery),
+		logsLimit:          lim(logsBurst, logsEvery),
+		detectLimit:        newIPLimiter(detectBurst, detectEvery),
+		githubStatusLimit:  newIPLimiter(githubStatusBurst, githubStatusEvery),
+		githubConnectLimit: newIPLimiter(githubConnectBurst, githubConnectEvery),
+		streams:            newStreamSlots(d.Stream)}
 }
 
 func NewHandler(d Deps) http.Handler {
@@ -148,7 +157,7 @@ func (s *Server) routes(mux router) {
 
 	mux.Handle("POST /services", s.private(s.createService))
 	mux.Handle("GET /services", s.private(s.listServices))
-	mux.Handle("GET /services/{id}", s.private(s.getService))       // P2-7
+	mux.Handle("GET /services/{id}", s.private(s.getService))      // P2-7
 	mux.Handle("PATCH /services/{id}", s.private(s.renameService)) // P2-1
 	mux.Handle("DELETE /services/{id}", s.private(s.deleteService))
 	mux.Handle("POST /services/{id}/deploy", s.private(s.deployService))
@@ -170,6 +179,12 @@ func (s *Server) routes(mux router) {
 	mux.Handle("POST /services/{id}/position", s.private(s.updatePosition))
 	mux.Handle("POST /services/connections", s.private(s.createConnection))
 	mux.Handle("DELETE /services/connections/{id}", s.private(s.deleteConnection))
+
+	// Plan 5: connect GitHub. The POST shares the login routes' per-address
+	// bucket and has its own per-user one.
+	mux.Handle("GET /github/status", s.private(s.needsGitHub(userLimited(s.githubStatusLimit, s.githubStatus))))
+	mux.Handle("POST /github/installations", strict(s.private(s.needsGitHub(userLimited(s.githubConnectLimit, s.connectGitHub))).ServeHTTP))
+	mux.Handle("DELETE /github/installations/{installationId}", s.private(s.needsGitHub(s.disconnectGitHub)))
 
 	mux.Handle("GET /deployments", s.private(s.listDeployments))
 

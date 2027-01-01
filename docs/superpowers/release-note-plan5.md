@@ -7,7 +7,8 @@ Private repositories, a repository picker and deploy on push, through a GitHub A
 **Connect GitHub**
 - Connect your GitHub account from the account menu and choose which repositories Infra Pilot may read. It gets read-only access to their code and nothing else. You can change the choice, or disconnect, at any time.
 - Your GitHub password or a personal token is never asked for or stored.
-- If you installed the App on GitHub's own page, come back to Infra Pilot and finish connecting there.
+- If you installed the App on GitHub's own page, come back to Infra Pilot and choose Finish connecting GitHub in the account menu.
+- To connect a disconnected account again, choose Finish connecting GitHub, then Connect @account again.
 
 **Create a service from a repository**
 - Pick a repository and a branch instead of typing a URL. Private repositories work.
@@ -15,11 +16,11 @@ Private repositories, a repository picker and deploy on push, through a GitHub A
 - An existing service can be linked to its repository under Settings > Source. Renaming the repository on GitHub does not break a linked service.
 
 **Deploy on push**
-- A push to a service's branch deploys that commit. It is on for services created from the picker and off for a service you link later; change it under Settings > Source. It works for services that Infra Pilot builds from a repository (older Docker services: switch them to auto-detect first).
+- A push to a service's branch deploys that commit. It is on for services created from the picker, unless you untick it there, and off for a service you link later; change it under Settings > Source. It works for services that Infra Pilot builds from a repository (older Docker services: switch them to auto-detect first).
 - The deployment shows the commit, its message, who made it and a link to it on GitHub.
 - Put `[skip ci]`, `[ci skip]`, `[no ci]`, `[skip deploy]`, `[deploy skip]` or `***NO_CI***` in the last commit's message to push without deploying. GitHub's `[skip actions]` and `skip-checks: true` do not count.
 - When you push several times quickly, a push that is still waiting is replaced by the newer one, and an older commit never goes live after a newer one. The replaced deployment ends as failed with "Superseded by a newer push (…)". A deployment you start by hand is never replaced.
-- Pushing a commit that was already deployed by a push (for example a force push back to it) does not deploy it again. Deploy it by hand.
+- Pushing a commit that already had a deployment from an earlier push (for example a force push back to it) does not deploy it again, even when that deployment failed. Deploy it by hand.
 - At most 20 pushes per connected account are deployed in 10 minutes.
 
 **When access goes away**

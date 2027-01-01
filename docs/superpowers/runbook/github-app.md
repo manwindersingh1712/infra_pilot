@@ -67,7 +67,7 @@ GitHub: your avatar > **Settings** > **Developer settings** > **GitHub Apps** > 
 
 Click **Create GitHub App**.
 
-Do **not** click "Install App" now. An installation that does not start from Infra Pilot's "Connect GitHub" button carries no `state`, and Infra Pilot refuses to link it (`github_state_invalid`). You install it at the gate through the UI (section 5). If you installed it already, uninstall it (your avatar > **Settings** > **Applications** > **Installed GitHub Apps** > the App > **Configure** > **Uninstall**) before the gate.
+Do **not** click "Install App" now. An installation that does not start from Infra Pilot's "Connect GitHub" button carries no `state`, and Infra Pilot refuses to link it (`github_state_invalid`). You install it at the gate through the UI (section 5). If you installed it already, uninstall it (your avatar > **Settings** > **Applications** > **Installed GitHub Apps** > the App > **Configure** > **Uninstall**) before the gate. ("Finish connecting GitHub" in the account menu should also link it; that is one of the live checks, not confirmed yet.)
 
 ## 3. Collect the six values
 

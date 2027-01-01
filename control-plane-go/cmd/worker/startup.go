@@ -231,11 +231,15 @@ func newImageBuilder(cfg config.Config, r runtime.Runner, logger *slog.Logger) (
 	if err != nil {
 		return build.Builder{}, fmt.Errorf("build secrets-hash key: %w", err)
 	}
-	return build.Builder{R: r, Name: cfg.BuilderName, Memory: cfg.BuilderMemory, CPUs: cfg.BuilderCPUs,
+	b := build.Builder{R: r, Name: cfg.BuilderName, Memory: cfg.BuilderMemory, CPUs: cfg.BuilderCPUs,
 		BuildTimeout: cfg.BuildTimeout, MaxRepoBytes: cfg.MaxRepoBytes, Log: logger,
 		RailpackBin: cfg.RailpackBin, RailpackFrontend: cfg.RailpackFrontend(), PrepareTimeout: cfg.RailpackPrepareTimeout,
 		WorkRoot: cfg.BuildWorkdir, CacheKeySecret: secret, SecretsHashKey: hashKey,
-		GitHubToken: cfg.RailpackGitHubToken}, nil
+		GitHubToken: cfg.RailpackGitHubToken}
+	if g := cfg.GitHub; g != nil { // clone tokens of linked services (Plan 5)
+		b.Tokens = build.AppTokens{App: &github.App{ID: g.AppID, Key: g.PrivateKey}}
+	}
+	return b, nil
 }
 
 // activityDeps are the collaborators of workflows.Activities.

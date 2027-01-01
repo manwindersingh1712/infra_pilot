@@ -6,6 +6,8 @@ import (
 	"maps"
 	"strings"
 	"sync"
+
+	"infrapilot/internal/gitsrc"
 )
 
 // Call is one command recorded by FakeRunner. Env is what RunEnv added to the
@@ -16,18 +18,21 @@ type Call struct {
 	Name string
 	Args []string
 	Env  map[string]string
-	// Stream is set for RunStream calls.
+	// Stream is set for RunStream calls, and for RunGit calls with an out.
 	Stream bool
+	// GitAuth is set for RunGit calls with credentials. Their value is never
+	// recorded, and Env stays nil.
+	GitAuth bool
 }
 
 func (c Call) String() string { return strings.TrimSpace(c.Name + " " + strings.Join(c.Args, " ")) }
 
-// FakeRunner records commands instead of executing them. It has Run, RunEnv
-// and RunStream; callers pick one by type assertion, so never embed it (or
+// FakeRunner records commands instead of executing them. It has Run, RunEnv,
+// RunStream and RunGit; callers pick one by type assertion, so never embed it (or
 // runtime.ExecRunner) in a test runner that overrides only some of them: the
 // promoted methods bypass the override (Plan 4 Task 7 STAFF-3). Intercept
 // through Handle (Call.Stream says which method ran) or wrap without
-// embedding and forward all three.
+// embedding and forward all four.
 type FakeRunner struct {
 	mu    sync.Mutex
 	calls []Call
@@ -56,6 +61,16 @@ func (f *FakeRunner) RunEnv(_ context.Context, dir string, env map[string]string
 func (f *FakeRunner) RunStream(_ context.Context, dir string, env map[string]string, out io.Writer, name string, args ...string) error {
 	o, err := f.record(Call{Dir: dir, Name: name, Args: append([]string(nil), args...), Env: maps.Clone(env), Stream: true})
 	if o != "" {
+		_, _ = io.WriteString(out, o)
+	}
+	return err
+}
+
+// RunGit records a git call and whether it had credentials, and writes
+// Handle's stdout to out.
+func (f *FakeRunner) RunGit(_ context.Context, dir string, auth *gitsrc.GitAuth, out io.Writer, args ...string) error {
+	o, err := f.record(Call{Dir: dir, Name: "git", Args: append([]string(nil), args...), Stream: out != nil, GitAuth: auth != nil})
+	if o != "" && out != nil {
 		_, _ = io.WriteString(out, o)
 	}
 	return err

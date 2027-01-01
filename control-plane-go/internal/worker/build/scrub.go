@@ -15,6 +15,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"infrapilot/internal/github"
 	"infrapilot/internal/gitsrc"
 )
 
@@ -217,7 +218,8 @@ func (s scrubber) err(e error) error { return errors.New(s.text(e.Error())) }
 // gitsrc.ErrInvalid and what wraps it, gitsrc.ErrHostForbidden,
 // *gitsrc.ResolveError, ErrRepoUnreachable, *ErrDetectFailed,
 // ErrWorkerMisconfigured, ErrBuildTimeout, *RepoTooLargeError,
-// *BuildStepFailedError); any other
+// *BuildStepFailedError, github.ErrAccessRevoked and github.ErrUnavailable,
+// whose texts name a call and a status only); any other
 // error is scrubbed (Task 5 SEC-4: git's stderr or an OS error can name
 // worker paths) and loses its chain. A new typed error that buildError maps
 // must be added here too.
@@ -231,7 +233,7 @@ func (s scrubber) untyped(e error) error {
 		errors.Is(e, gitsrc.ErrInvalid), errors.Is(e, gitsrc.ErrHostForbidden),
 		errors.As(e, &re), errors.Is(e, ErrRepoUnreachable), errors.As(e, &df),
 		errors.Is(e, ErrWorkerMisconfigured), errors.Is(e, ErrBuildTimeout), errors.As(e, &tl),
-		errors.As(e, &bs):
+		errors.As(e, &bs), errors.Is(e, github.ErrAccessRevoked), errors.Is(e, github.ErrUnavailable):
 		return e
 	}
 	return s.err(e)

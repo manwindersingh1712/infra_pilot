@@ -75,6 +75,7 @@ func (b Builder) detectScrubber(in DetectInput, repoDir, workDir string, extra .
 		secrets = append(secrets, in.BuildEnv[k])
 	}
 	secrets = append(secrets, in.ScrubValues...)
+	secrets = append(secrets, b.access.scrubValues()...) // the clone token (Plan 5)
 	return newScrubber(secrets, []scrubPath{
 		{Path: repoDir, Label: "<repo>"},
 		{Path: workDir, Label: "<workdir>"},

@@ -62,6 +62,13 @@ type Spec struct {
 	// BuildEnv value holds on its own. Never passed to the build.
 	ScrubValues []string
 
+	// GithubRepoID links the service to a GitHub repository (Plan 5, 0: not
+	// linked) and GithubInstallationID is the installation to read it
+	// through, 0 when access was removed, which fails the build as
+	// github.ErrAccessRevoked. Ids only: the token is minted inside
+	// BuildAndPush.
+	GithubInstallationID, GithubRepoID int64
+
 	// Log receives the tenant-visible build log (Task 7): the output of
 	// clone, prepare, buildx and push, scrubbed, with the prefixes [clone],
 	// [detect], [build], [push], and the hints as [hint] lines. Never a
@@ -75,6 +82,9 @@ type BuildResult struct {
 	// CommitSha is the checked-out commit (lower-case hex), when the spec
 	// asked for it (Spec.CommitShaEnv); else "".
 	CommitSha string
+	// RepoURL is set when a linked repository was renamed or transferred: its
+	// current URL, without credentials, to store instead of Spec.RepoURL.
+	RepoURL string
 }
 
 // ErrBuilderRemoved means the service is still of a Node-era JS type
@@ -147,6 +157,14 @@ type Builder struct {
 	// Resolver resolves the repo host before every clone (Task 6a SSRF
 	// guard); nil means net.DefaultResolver.
 	Resolver gitsrc.Resolver
+
+	// Tokens mints the clone tokens of GitHub-linked services; nil when the
+	// integration is off on this worker.
+	Tokens TokenSource
+
+	// access is this call's GitHub credential (on the call's own copy of the
+	// Builder); nil clones anonymously.
+	access *gitAccess
 
 	gitStepTimeout time.Duration // per git step; zero means defaultGitStepTimeout
 
@@ -370,7 +388,7 @@ func (b Builder) clone(ctx context.Context, repoURL, branch, dst string) ([]stri
 	pin := pinArgs(host, port, ip)
 	b.Log.Info("cloning", "repo", gitsrc.RedactURL(repoURL), "branch", branch)
 	args := append(slices.Clone(pin), "clone", "--depth", "1", "--single-branch", "--no-tags", "--branch", branch, "--", repoURL, dst)
-	if err := b.gitStep(ctx, "", "git clone", repoURL, args...); err != nil {
+	if err := b.gitRemote(ctx, "", "git clone", repoURL, args...); err != nil {
 		return nil, err
 	}
 	return pin, nil
@@ -396,7 +414,7 @@ func (b Builder) fail(ctx context.Context, op string, err error, repoURL string)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	return fmt.Errorf("%s: %s", op, gitsrc.Scrub(err.Error(), repoURL))
+	return fmt.Errorf("%s: %s", op, b.scrubAccess(gitsrc.Scrub(err.Error(), repoURL)))
 }
 
 // git runs one git step under its own timeout. A caller cancellation returns
@@ -409,6 +427,15 @@ func (b Builder) git(ctx context.Context, dir, op, repoURL string, args ...strin
 		return out, nil
 	}
 	return out, b.gitFailure(ctx, sctx, op, repoURL, err)
+}
+
+// gitRemote is a git step that talks to the remote (clone, fetch): the only
+// ones that get the GitHub credential of a linked service.
+func (b Builder) gitRemote(ctx context.Context, dir, op, repoURL string, args ...string) error {
+	if b.access.gitAuth() != nil {
+		return b.gitAuthStep(ctx, dir, op, repoURL, args...)
+	}
+	return b.gitStep(ctx, dir, op, repoURL, args...)
 }
 
 // gitStep runs a git step whose stdout is not needed: streamed to cloneOut
@@ -591,7 +618,7 @@ func (b Builder) checkoutRef(ctx context.Context, repo string, s Spec, pin []str
 		return nil
 	}
 	fetch := append(slices.Clone(pin), "fetch", "--depth", "50", "--no-tags", "--end-of-options", "origin", ref)
-	if err := b.gitStep(ctx, repo, "git fetch", s.RepoURL, fetch...); err != nil {
+	if err := b.gitRemote(ctx, repo, "git fetch", s.RepoURL, fetch...); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -664,6 +691,14 @@ func (b Builder) BuildAndPush(ctx context.Context, s Spec) (_ BuildResult, retEr
 		}
 	}()
 
+	// Plan 5: a linked service's clone token, minted before anything runs.
+	access, err := b.openGitHub(ctx, s.GithubInstallationID, s.GithubRepoID, s.RepoURL)
+	defer access.close()
+	if err != nil {
+		return BuildResult{}, err
+	}
+	b.access = access // detectScrubber masks it from here on
+
 	// SEC-1: a build step can print a secret it mounted, and the stderr tail
 	// is in the runner's error. One scrubber per build (variable values in
 	// every form, the token, repo URL credentials, the cache-key, worker
@@ -691,15 +726,19 @@ func (b Builder) BuildAndPush(ctx context.Context, s Spec) (_ BuildResult, retEr
 	b.cloneOut = newStepWriter(sink, "[clone]", &sc)
 	b.detectOut = newStepWriter(sink, "[detect]", &sc)
 
-	pin, err := b.clone(ctx, s.RepoURL, s.Branch, repo)
+	pin, err := b.clone(ctx, access.repoURL(s.RepoURL), s.Branch, repo)
 	if err != nil {
 		return BuildResult{}, err
 	}
 	if err := b.checkoutRef(ctx, repo, s, pin); err != nil {
 		return BuildResult{}, err
 	}
+	access.close() // no later step needs the token
 
 	var res BuildResult
+	if access != nil {
+		res.RepoURL = access.newURL
+	}
 	if s.CommitShaEnv != "" {
 		sha, err := b.headCommit(ctx, repo, s.RepoURL)
 		if err != nil {

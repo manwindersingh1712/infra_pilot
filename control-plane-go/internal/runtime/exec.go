@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"infrapilot/internal/gitsrc"
 )
 
 // waitDelay bounds how long Run waits for stdout/stderr to close after the
@@ -106,7 +108,8 @@ func (ExecRunner) Run(ctx context.Context, dir, name string, args ...string) (st
 	return run(ctx, cmd, name, args)
 }
 
-// errRunEnvGit: git keeps its own allow-listed env (PROD-F2).
+// errRunEnvGit: git keeps its own allow-listed env (PROD-F2); RunGit is the
+// one way to add to it.
 var errRunEnvGit = errors.New("RunEnv: git must use Run")
 
 // RunEnv runs a non-git command with the base env plus env (sorted by name;
@@ -181,12 +184,59 @@ func (ExecRunner) RunStream(ctx context.Context, dir string, env map[string]stri
 		}
 		cmd.Env = append(baseEnv(os.Environ()), extra...)
 	}
+	return runStream(ctx, cmd, out, name, args)
+}
+
+// runStream is RunStream's and RunGit's shared tail.
+func runStream(ctx context.Context, cmd *exec.Cmd, out io.Writer, name string, args []string) error {
 	cmd.WaitDelay = waitDelay
 	w := &syncWriter{w: out}
 	stderr := &tailBuffer{max: maxStderr}
 	cmd.Stdout = w
 	cmd.Stderr = io.MultiWriter(stderr, w)
 	return exitError(ctx, cmd.Run(), stderr, name, args)
+}
+
+// GitAuth is the credential RunGit gives git (see gitsrc.GitAuth).
+type GitAuth = gitsrc.GitAuth
+
+// GitAuthRunner runs one git network step with a credential (Plan 5, CTO-3).
+// With auth, git's environment is the same allow-listed one as Run's plus
+// exactly GIT_CONFIG_COUNT, GIT_CONFIG_KEY_0 and GIT_CONFIG_VALUE_0, which
+// send the header to https://github.com/ only. It is never an argument and
+// git does not write it to .git/config. A nil auth adds nothing. out, when
+// not nil, receives stdout and stderr as in RunStream; either way a failure
+// is an *ExitError with the stderr tail. That tail is git's own text: the
+// caller scrubs the credential from it, as from out.
+type GitAuthRunner interface {
+	RunGit(ctx context.Context, dir string, auth *GitAuth, out io.Writer, args ...string) error
+}
+
+// gitAuthKey scopes the header by URL: git sends it to no other host.
+const gitAuthKey = "http.https://github.com/.extraheader"
+
+// errGitAuthHeader never holds the header.
+var errGitAuthHeader = errors.New("RunGit: invalid credential header")
+
+func (ExecRunner) RunGit(ctx context.Context, dir string, auth *GitAuth, out io.Writer, args ...string) error {
+	home, err := gitHome()
+	if err != nil {
+		return fmt.Errorf("git: create empty HOME: %w", err)
+	}
+	env := gitEnv(os.Environ(), home)
+	if auth != nil {
+		if auth.Header() == "" || strings.ContainsAny(auth.Header(), "\r\n\x00") {
+			return errGitAuthHeader
+		}
+		env = append(env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0="+gitAuthKey, "GIT_CONFIG_VALUE_0="+auth.Header())
+	}
+	if out == nil {
+		out = io.Discard
+	}
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = dir
+	cmd.Env = env
+	return runStream(ctx, cmd, out, "git", args)
 }
 
 // syncWriter serialises the stdout and stderr copies into one writer. Write

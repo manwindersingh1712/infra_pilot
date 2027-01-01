@@ -230,6 +230,35 @@ func TestUpdateServiceSource(t *testing.T) {
 	}
 }
 
+// Plan 5: a renamed repository's URL is stored only over the URL the build
+// read.
+func TestUpdateRepoURLIfUnchanged(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f, other := testutil.Seed(t, st, store.TypeApp), testutil.Seed(t, st, store.TypeApp)
+	const old, renamed = "https://github.com/example/app.git", "https://github.com/example/renamed.git"
+	update := func(id, from string, want bool) {
+		t.Helper()
+		if ok, err := st.UpdateRepoURLIfUnchanged(ctx, id, from, renamed); err != nil || ok != want {
+			t.Fatalf("update from %s = %v, %v, want %v", from, ok, err, want)
+		}
+	}
+	update(f.ServiceID, "https://github.com/x/changed-meanwhile", false)
+	if svc := getService(t, st, f.ServiceID); *svc.RepoURL != old {
+		t.Fatalf("repo url %s", *svc.RepoURL)
+	}
+	update(f.ServiceID, old, true)
+	if svc := getService(t, st, f.ServiceID); *svc.RepoURL != renamed || svc.Branch != "main" {
+		t.Fatalf("service %+v", svc)
+	}
+	if svc := getService(t, st, other.ServiceID); *svc.RepoURL != old {
+		t.Fatalf("another service changed: %s", *svc.RepoURL)
+	}
+	if err := st.SoftDeleteService(ctx, other.ServiceID); err != nil {
+		t.Fatal(err)
+	}
+	update(other.ServiceID, old, false)
+}
+
 // P2-1: Slugify must give exactly what migration 00006's backfill gives
 // (TestMigration00006RailwayData pins the same inputs).
 func TestSlugify(t *testing.T) {

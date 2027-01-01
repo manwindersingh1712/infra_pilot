@@ -857,6 +857,19 @@ func TestNewImageBuilderWiresTheConfig(t *testing.T) {
 	if logs.Len() != 0 {
 		t.Fatalf("logged: %s", logs.String())
 	}
+	// Plan 5: clone tokens only with the GitHub App configured.
+	if b.Tokens != nil {
+		t.Fatalf("token source without GITHUB_APP_ID: %v", b.Tokens)
+	}
+	appKey := &rsa.PrivateKey{}
+	cfg.GitHub = &config.GitHubConfig{AppID: 1001, PrivateKey: appKey}
+	b, err = newImageBuilder(cfg, r, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ts, ok := b.Tokens.(build.AppTokens); !ok || ts.App == nil || ts.App.ID != 1001 || ts.App.Key != appKey || ts.App.BaseURL != "" {
+		t.Fatalf("token source %v", b.Tokens)
+	}
 	cfg.EnvEncryptionKey = nil
 	if _, err := newImageBuilder(cfg, r, logger); err == nil {
 		t.Fatal("a missing ENV_ENCRYPTION_KEY must refuse")

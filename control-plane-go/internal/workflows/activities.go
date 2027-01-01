@@ -21,6 +21,7 @@ import (
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/temporal"
 
+	"infrapilot/internal/github"
 	"infrapilot/internal/gitsrc"
 	"infrapilot/internal/metrics"
 	"infrapilot/internal/runtime"
@@ -407,6 +408,9 @@ func (a *Activities) BuildImage(ctx context.Context, in BuildInput) (BuildOutput
 		// checked out under VarGitCommitSha.
 		SystemEnv: a.systemVars(ctx, job), CommitShaEnv: VarGitCommitSha, ScrubValues: refScrub,
 		Log: sink,
+		// Plan 5: from this attempt's GetJob, checked for a live installation
+		// of the project's owner; never from the workflow's job.
+		GithubInstallationID: job.GithubInstallationID, GithubRepoID: job.GithubRepoID,
 	})
 	if err != nil {
 		mapped := buildError(err, attempt)
@@ -420,6 +424,9 @@ func (a *Activities) BuildImage(ctx context.Context, in BuildInput) (BuildOutput
 		return BuildOutput{}, mapped
 	}
 	a.Metrics.ObserveBuild(time.Since(start))
+	if res.RepoURL != "" {
+		a.storeRenamedRepo(ctx, job, res.RepoURL)
+	}
 
 	out := BuildOutput{Image: image, Providers: []string{}, Settings: job.Settings, CommitSha: res.CommitSha}
 	if d := res.Detect; d.Builder != "" {
@@ -438,6 +445,20 @@ func (a *Activities) BuildImage(ctx context.Context, in BuildInput) (BuildOutput
 		}
 	}
 	return out, nil
+}
+
+// storeRenamedRepo stores a linked repository's current URL (Plan 5, Review
+// Focus 5). The image is built already, so a failure is only logged: the next
+// build finds the repository by its id again.
+func (a *Activities) storeRenamedRepo(ctx context.Context, job store.Job, repoURL string) {
+	log := a.Log.With("serviceId", job.ServiceID, "deploymentId", job.DeploymentID,
+		"old", gitsrc.RedactURL(*job.RepoURL), "new", gitsrc.RedactURL(repoURL))
+	switch updated, err := a.Store.UpdateRepoURLIfUnchanged(ctx, job.ServiceID, *job.RepoURL, repoURL); {
+	case err != nil:
+		log.Warn("renamed GitHub repository: the new URL was not stored", "error", err)
+	case updated:
+		log.Info("renamed GitHub repository: URL updated")
+	}
 }
 
 // attemptLine starts attempts after the first (ruling 5 / STAFF-1): "[info]
@@ -486,6 +507,11 @@ func buildError(err error, attempt int32) error {
 		// Plan 4 Task 13 step 5: the same row fails the same way until it
 		// is converted.
 		return temporal.NewNonRetryableApplicationError(build.ErrBuilderRemoved.Error(), "BuilderRemoved", nil)
+	case errors.Is(err, github.ErrAccessRevoked):
+		// Plan 5 (CTO-8): never an anonymous clone, and no retry helps.
+		return temporal.NewNonRetryableApplicationError("github_access_revoked: the linked GitHub repository cannot be read", "GithubAccessRevoked", nil)
+	case errors.Is(err, github.ErrUnavailable):
+		return temporal.NewApplicationError("github_unavailable: GitHub did not answer", "GithubUnavailable")
 	case errors.Is(err, build.ErrSymlinkEscape):
 		return temporal.NewNonRetryableApplicationError("invalid_build_source: symlink points outside the repository", "InvalidSource", nil)
 	case errors.Is(err, build.ErrInvalidRoot):
@@ -541,6 +567,10 @@ const (
 	msgBuilderRemoved     = "This service uses the old Node/Next/React builder, which has been removed. Click Switch to auto-detect on the service, then deploy again. [builder_removed]"
 	msgSymlink            = "The repository has a symlink that points outside it; remove or fix the link. [invalid_build_source]"
 	msgWorkerMisconfig    = "The build server is misconfigured; this is not a problem with your app. Contact the operator. [worker_misconfigured]"
+	msgGithubMisconfig    = "GitHub access on this server is misconfigured; this is not a problem with your repository. [worker_misconfigured]"
+	msgGithubRevoked      = "Infra Pilot can no longer read this repository on GitHub. Reconnect it in Settings > Source. [github_access_revoked]"
+	msgGithubRetry        = "GitHub did not answer; retrying. [github_unavailable]"
+	msgGithubUnavailable  = "GitHub did not answer. Try deploying again in a few minutes. [github_unavailable]"
 	msgRepoNotFound       = "Repository not found, or it is private. Check the URL and branch; private repositories are not supported yet. [repo_unreachable]"
 	msgRepoRedirect       = "The repository URL redirects (the repository was moved or renamed). Enter its current URL in Settings. [repo_unreachable]"
 	msgBranchNotFound     = "Branch not found in the repository. Check the branch name in Settings. [repo_unreachable]"
@@ -580,6 +610,15 @@ func failureLines(err, mapped error, summary, last bool) []build.Hint {
 	switch {
 	case errors.Is(err, build.ErrBuilderRemoved):
 		return one(msgBuilderRemoved)
+	case errors.Is(err, github.ErrAccessRevoked):
+		return one(msgGithubRevoked)
+	case errors.Is(err, github.ErrUnavailable):
+		if last {
+			return one(msgGithubUnavailable)
+		}
+		return []build.Hint{{Text: msgGithubRetry}} // says it retries itself
+	case errors.Is(err, build.ErrGitHubMisconfigured): // before ErrWorkerMisconfigured, which it wraps
+		return one(msgGithubMisconfig)
 	case errors.Is(err, build.ErrSymlinkEscape):
 		return one(msgSymlink)
 	case errors.Is(err, build.ErrInvalidRoot):

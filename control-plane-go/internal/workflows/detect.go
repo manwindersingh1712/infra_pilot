@@ -12,6 +12,7 @@ import (
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 
+	"infrapilot/internal/github"
 	"infrapilot/internal/gitsrc"
 	"infrapilot/internal/runtime"
 	"infrapilot/internal/store"
@@ -165,6 +166,14 @@ func (a *Activities) Detect(ctx context.Context, runID string) (DetectOutput, er
 	if err != nil {
 		return DetectOutput{}, err
 	}
+	// Plan 5 (T1-7): the checked ids, not the stored ones GetService returns.
+	repoID, installationID, err := a.Store.ServiceGithubAccess(ctx, svc.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		return DetectOutput{}, notFound("service", err)
+	}
+	if err != nil {
+		return DetectOutput{}, err
+	}
 	stop := keepAlive(ctx, 10*time.Second, "detecting")
 	defer stop()
 
@@ -172,6 +181,7 @@ func (a *Activities) Detect(ctx context.Context, runID string) (DetectOutput, er
 	res, err := a.Detector.DetectRepo(ctx, build.RepoSpec{
 		RepoURL: *svc.RepoURL, Branch: svc.Branch, ServiceType: svc.ServiceType, ServiceID: svc.ID,
 		WorkDir: filepath.Join(a.Cfg.BuildWorkdir, "detect-"+runID), Settings: svc.Settings, BuildEnv: env,
+		GithubInstallationID: installationID, GithubRepoID: repoID,
 	})
 	summary := !a.BuildLogsFull
 	if err != nil {
@@ -268,6 +278,8 @@ func detectCode(err error) string {
 	var ru *build.RepoUnreachableError
 	var re *gitsrc.ResolveError
 	switch {
+	case errors.Is(err, github.ErrAccessRevoked):
+		return "github_access_revoked"
 	case errors.Is(err, build.ErrSymlinkEscape):
 		return "invalid_build_source"
 	case errors.Is(err, build.ErrInvalidRoot):

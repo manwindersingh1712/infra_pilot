@@ -19,8 +19,9 @@ const (
 	DetectCloneTimeout   = 60 * time.Second
 	DetectPrepareTimeout = 2 * time.Minute
 	// DetectBudget is the longest DetectRepo runs: the host lookup (bounded
-	// at 5 s by gitsrc), the clone, prepare, and slack for the tree walk and
-	// the file reads.
+	// at 5 s by gitsrc), the clone (with the GitHub calls of a linked
+	// service, spendGitBudget), prepare, and slack for the tree walk, the
+	// file reads and the token's revoke.
 	DetectBudget = 5*time.Second + DetectCloneTimeout + DetectPrepareTimeout + 15*time.Second
 )
 
@@ -37,6 +38,8 @@ type RepoSpec struct {
 	WorkDir  string
 	Settings store.ServiceSettings
 	BuildEnv map[string]string
+	// GithubInstallationID and GithubRepoID are as in Spec.
+	GithubInstallationID, GithubRepoID int64
 }
 
 // DetectRepo is the detect preview: it clones the branch tip through the one
@@ -53,6 +56,18 @@ func (b Builder) DetectRepo(ctx context.Context, s RepoSpec) (_ DetectResult, re
 		b.Log = b.Log.With("serviceId", s.ServiceID)
 	}
 	b = b.forDetect()
+
+	// Plan 5: a linked service's clone token, as in BuildAndPush.
+	start := time.Now()
+	access, err := b.openGitHub(ctx, s.GithubInstallationID, s.GithubRepoID, s.RepoURL)
+	defer access.close()
+	if err != nil {
+		return DetectResult{}, scrubber{}.untyped(err)
+	}
+	if access != nil {
+		b.access = access
+		b.spendGitBudget(time.Since(start))
+	}
 
 	repo := filepath.Join(s.WorkDir, "repo")
 	spec := Spec{RepoURL: s.RepoURL, Branch: s.Branch, CommitSha: "HEAD", WorkDir: s.WorkDir,
@@ -73,9 +88,10 @@ func (b Builder) DetectRepo(ctx context.Context, s RepoSpec) (_ DetectResult, re
 	// Again now that the work dir exists (its EvalSymlinks form, STAFF-9).
 	sc = b.detectScrubber(b.detectInput(spec, repo), repo, s.WorkDir)
 
-	if _, err := b.clone(ctx, s.RepoURL, s.Branch, repo); err != nil {
+	if _, err := b.clone(ctx, access.repoURL(s.RepoURL), s.Branch, repo); err != nil {
 		return DetectResult{}, err
 	}
+	access.close()
 	return b.Detect(ctx, b.detectInput(spec, repo))
 }
 

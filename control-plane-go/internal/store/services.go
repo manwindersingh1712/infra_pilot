@@ -304,6 +304,16 @@ func (s *Store) UpdateServiceSource(ctx context.Context, id string, repoURL *str
 	return rowRequired(tag, err)
 }
 
+// UpdateRepoURLIfUnchanged replaces a live service's repo URL when it is
+// still old (Plan 5: a linked repository was renamed), and reports whether it
+// did: false when the owner changed the URL meanwhile or the service is gone.
+func (s *Store) UpdateRepoURLIfUnchanged(ctx context.Context, id, old, repoURL string) (bool, error) {
+	tag, err := s.db.Exec(ctx,
+		`UPDATE "Service" SET "repoUrl" = $3 WHERE "id" = $1 AND "repoUrl" = $2 AND "deletedAt" IS NULL`,
+		id, old, repoURL)
+	return tag.RowsAffected() > 0, err
+}
+
 // ConvertServiceType sets a live service's type from `from` to `to` (Plan 4
 // Task 13: a legacy build type becomes app). It changes nothing and yields
 // ErrNotFound when the service is missing, soft-deleted or no longer of type

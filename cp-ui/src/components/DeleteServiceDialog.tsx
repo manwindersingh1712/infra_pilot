@@ -1,4 +1,7 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { createPortal } from "react-dom";
+import { Button } from "./ui/Button";
+import { color, font, fontSize, lineHeight, noticeStyle, radius, shadow, weight, z } from "../lib/theme";
 import { useDialogFocus } from "../hooks/useDialogFocus";
 import { apiFetch } from "../lib/api";
 import {
@@ -19,13 +22,14 @@ interface DeleteServiceDialogProps {
   onFailed?: (message: string) => void;
 }
 
-const buttonBase: React.CSSProperties = {
-  padding: "10px 14px",
-  borderRadius: "8px",
-  fontSize: "13px",
-  fontWeight: 500,
-  textAlign: "left",
+// A choice with a title and its consequence under it; the colours and hover
+// states are the cp-btn classes.
+const choiceStyle: CSSProperties = {
+  display: "block", width: "100%", padding: "12px 14px", borderRadius: radius.lg, textAlign: "left", whiteSpace: "normal",
+  fontSize: fontSize.md, fontWeight: weight.semibold, lineHeight: lineHeight.normal,
 };
+const choiceDetail: CSSProperties = { display: "block", marginTop: 2, fontSize: fontSize.sm, fontWeight: weight.regular };
+const paragraph: CSSProperties = { margin: 0, fontSize: fontSize.base, lineHeight: lineHeight.normal };
 
 export function DeleteServiceDialog({ service, connectedNames, onDeleted, onCancel, onFailed }: DeleteServiceDialogProps) {
   const [state, setState] = useState<DeleteState>(openDelete());
@@ -113,21 +117,15 @@ export function DeleteServiceDialog({ service, connectedNames, onDeleted, onCanc
     }
   }
 
-  const disabledStyle: React.CSSProperties = pending ? { opacity: 0.6, cursor: "not-allowed" } : { cursor: "pointer" };
-
-  return (
+  return createPortal(
     <div
-      style={{
-        position: "fixed",
-        inset: 0,
-        zIndex: 150,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        background: "rgba(0,0,0,0.6)",
-        fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+      className="cp-fade"
+      style={{ position: "fixed", inset: 0, zIndex: z.dialog, display: "flex", alignItems: "center", justifyContent: "center", padding: 24, background: color.scrim, fontFamily: font.sans, color: color.text }}
+      // React sends these clicks to the page that rendered the dialog too.
+      onClick={(e) => {
+        e.stopPropagation();
+        if (e.target === e.currentTarget) dismiss();
       }}
-      onClick={dismiss}
     >
       <div
         ref={dialogRef}
@@ -136,118 +134,72 @@ export function DeleteServiceDialog({ service, connectedNames, onDeleted, onCanc
         role="dialog"
         aria-modal="true"
         aria-labelledby="delete-service-title"
+        className="cp-rise"
         onKeyDown={onDialogKeyDown}
-        onClick={(e) => e.stopPropagation()}
         style={{
-          width: "440px",
-          maxWidth: "calc(100vw - 32px)",
-          maxHeight: "calc(100vh - 32px)",
-          overflow: "auto",
-          boxSizing: "border-box",
-          padding: "24px",
-          background: "#111",
-          border: "1px solid rgba(255,255,255,0.12)",
-          borderRadius: "12px",
-          boxShadow: "0 20px 60px rgba(0,0,0,0.6)",
-          color: "#e5e7eb",
-          outline: "none",
+          width: "100%", maxWidth: 480, maxHeight: "100%", overflow: "auto", padding: "20px 24px 24px", outline: "none",
+          background: color.surface, border: `1px solid ${color.borderStrong}`, borderRadius: radius.xl, boxShadow: shadow.dialog,
         }}
       >
-        <h3 id="delete-service-title" style={{ margin: "0 0 12px 0", fontSize: "17px", color: "#fff", wordBreak: "break-word" }}>
+        <h2 id="delete-service-title" style={{ margin: 0, fontSize: fontSize.lg, fontWeight: weight.semibold, lineHeight: 1.4, overflowWrap: "anywhere" }}>
           Delete “{service.name}”?
-        </h3>
-        <p style={{ margin: "0 0 12px 0", fontSize: "13px", lineHeight: 1.6, color: "#d1d5db" }}>
-          Stops and removes the container and its URL. Removes env vars and connections. This cannot be undone.
-          Services that use this one are not updated.
-        </p>
-        {connectedNames.length > 0 && (
-          <p data-testid="connected" style={{ margin: "0 0 12px 0", fontSize: "13px", lineHeight: 1.6, color: "#fbbf24", wordBreak: "break-word" }}>
-            {connectedNames.length === 1 ? "1 service is" : `${connectedNames.length} services are`} connected to this
-            one and may break: {connectedNames.join(", ")}.
+        </h2>
+        <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 10 }}>
+          <p style={{ ...paragraph, color: color.textMuted }}>
+            Stops and removes the container and its URL. Removes env vars and connections. This cannot be undone.
+            Services that use this one are not updated.
           </p>
-        )}
+          {connectedNames.length > 0 && (
+            <p data-testid="connected" style={{ margin: 0, overflowWrap: "anywhere", ...noticeStyle("warning") }}>
+              {connectedNames.length === 1 ? "1 service is" : `${connectedNames.length} services are`} connected to this
+              one and may break: {connectedNames.join(", ")}.
+            </p>
+          )}
+          {pending && (
+            <p role="status" data-testid="pending-text" style={{ margin: 0, overflowWrap: "anywhere", ...noticeStyle("info") }}>
+              Deleting “{service.name}”… this takes a few seconds. Keep this window open.
+            </p>
+          )}
+          {state.phase === "confirm" && state.error && <div role="alert" style={noticeStyle("error")}>{state.error}</div>}
 
-        {pending && (
-          <p
-            role="status"
-            data-testid="pending-text"
-            style={{ margin: "0 0 12px 0", padding: "10px 12px", fontSize: "13px", color: "#ddd6fe", background: "rgba(139,92,246,0.12)", border: "1px solid rgba(139,92,246,0.3)", borderRadius: "8px" }}
-          >
-            Deleting “{service.name}”… this takes a few seconds. Keep this window open.
-          </p>
-        )}
-
-        {state.phase === "confirm" && state.error && (
-          <div
-            role="alert"
-            style={{
-              margin: "0 0 12px 0",
-              padding: "10px 12px",
-              fontSize: "13px",
-              color: "#fca5a5",
-              background: "rgba(239,68,68,0.1)",
-              border: "1px solid rgba(239,68,68,0.3)",
-              borderRadius: "8px",
-            }}
-          >
-            {state.error}
-          </div>
-        )}
-
-        <div style={{ display: "flex", flexDirection: "column", gap: "10px", marginTop: "16px" }}>
-          {managed ? (
+          {managed && (
             <>
-              <p style={{ margin: 0, fontSize: "13px", color: "#9ca3af" }}>Choose what happens to the stored data:</p>
+              <p style={{ ...paragraph, marginTop: 4, fontWeight: weight.medium }}>Choose what happens to the stored data:</p>
               <button
+                type="button"
                 data-testid="delete-purge"
                 disabled={pending}
+                className="cp-btn cp-btn--danger"
                 onClick={(e) => void submit("purge", { now: performance.now(), detail: e.detail })}
                 // A held Enter repeats keydown and would repeat the click.
                 onKeyDown={(e) => {
                   if (e.repeat) e.preventDefault();
                 }}
-                style={{ ...buttonBase, ...disabledStyle, background: armed ? "rgba(239,68,68,0.45)" : "rgba(239,68,68,0.15)", color: armed ? "#fff" : "#fca5a5", border: "1px solid rgba(239,68,68,0.4)" }}
+                style={armed ? { ...choiceStyle, background: color.dangerSolid, color: "white" } : choiceStyle}
               >
                 {purgeButtonLabel(state)}
-                <span style={{ display: "block", marginTop: "4px", fontSize: "12px", fontWeight: 400, color: "#9ca3af" }}>
-                  {purgeDetail(service.serviceType)}
-                </span>
+                <span style={choiceDetail}>{purgeDetail(service.serviceType)}</span>
               </button>
-              <button
-                data-testid="delete-keep"
-                disabled={pending}
-                onClick={() => void submit("keep")}
-                style={{ ...buttonBase, ...disabledStyle, background: "rgba(255,255,255,0.05)", color: "#e5e7eb", border: "1px solid rgba(255,255,255,0.15)" }}
-              >
+              <button type="button" data-testid="delete-keep" disabled={pending} className="cp-btn cp-btn--secondary" onClick={() => void submit("keep")} style={choiceStyle}>
                 Delete service, keep data volume on disk
-                <span style={{ display: "block", marginTop: "4px", fontSize: "12px", fontWeight: 400, color: "#9ca3af" }}>
+                <span style={{ ...choiceDetail, color: color.textMuted }}>
                   The data stays on the server disk but is no longer reachable from Infra Pilot, and the service cannot
                   be restored from here. Only the server administrator can recover or erase the data.
                 </span>
               </button>
             </>
-          ) : (
-            <button
-              data-testid="delete-confirm"
-              disabled={pending}
-              onClick={() => void submit(null)}
-              style={{ ...buttonBase, ...disabledStyle, textAlign: "center", background: "rgba(239,68,68,0.15)", color: "#fca5a5", border: "1px solid rgba(239,68,68,0.4)" }}
-            >
-              {pending ? "Deleting…" : "Delete service"}
-            </button>
           )}
-          <button
-            ref={cancelRef}
-            data-autofocus
-            data-testid="delete-cancel"
-            disabled={pending}
-            onClick={dismiss}
-            style={{ ...buttonBase, ...disabledStyle, textAlign: "center", background: "transparent", color: "#9ca3af", border: "1px solid rgba(255,255,255,0.1)" }}
-          >
-            Cancel
-          </button>
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 8 }}>
+            <Button ref={cancelRef} data-autofocus data-testid="delete-cancel" disabled={pending} onClick={dismiss}>Cancel</Button>
+            {!managed && (
+              <Button variant="danger" data-testid="delete-confirm" loading={pending} onClick={() => void submit(null)}>
+                {pending ? "Deleting…" : "Delete service"}
+              </Button>
+            )}
+          </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

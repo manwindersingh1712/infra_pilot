@@ -1,0 +1,95 @@
+// What a deployment's card and flight track show, from the only data the API
+// has: the status, whether an image is recorded, and stoppedAt. Pure module.
+import { isManagedDb, pickConnectionDeployment, type DeploymentLike, type StatusTone } from "./serviceActions.ts";
+
+export interface StageDeployment {
+  status: string;
+  image?: string | null;
+  stoppedAt?: string | null;
+}
+
+export function isInProgress(status: string): boolean {
+  return status === "queued" || status === "building" || status === "deploying";
+}
+
+// The four waypoints, by what the service does between Queued and Live.
+export function stageLabels(serviceType?: string): [string, string, string, string] {
+  if (serviceType === "image") return ["Queued", "Pull image", "Deploy", "Live"];
+  if (serviceType && isManagedDb(serviceType)) return ["Queued", "Prepare", "Start", "Live"];
+  return ["Queued", "Build", "Deploy", "Live"];
+}
+
+export interface DeployStage {
+  // The waypoint the deployment is at, 1 to 4.
+  at: 1 | 2 | 3 | 4;
+  // waiting: built and queued again until the deploy phase starts.
+  state: "running" | "waiting" | "done" | "failed";
+  // The waypoints' words; a failed one reads Failed.
+  labels: string[];
+  // The track in one sentence, for a screen reader.
+  text: string;
+}
+
+// deployStage places a deployment on the track, or answers null for a status
+// this UI does not know.
+// F1: the worker sets a built deployment back to queued (MarkBuilt); its image
+// tells it from one that has not started.
+// F2: a failed deployment without an image failed before its image was ready.
+// It may not have started a build at all, so that waypoint says only Failed.
+export function deployStage(d: StageDeployment, serviceType?: string): DeployStage | null {
+  const labels: string[] = [...stageLabels(serviceType)];
+  const stage = (at: DeployStage["at"], state: DeployStage["state"], note = ""): DeployStage => {
+    if (state === "failed") labels[at - 1] = "Failed";
+    return { at, state, labels, text: `Stage ${at} of 4: ${labels[at - 1]}${note}` };
+  };
+  switch (d.status) {
+    case "queued":
+      return d.image ? stage(3, "waiting", ", waiting to start") : stage(1, "running");
+    case "building":
+      return stage(2, "running");
+    case "deploying":
+      return stage(3, "running");
+    case "deployed":
+      return stage(4, "done", d.stoppedAt ? ", removed since" : "");
+    case "failed":
+      return stage(d.image ? 3 : 2, "failed");
+    default:
+      return null;
+  }
+}
+
+// cardStatus words a deployment's card and history row (F3). Unlike
+// deploymentBadge (the canvas' and the lists' words) a live one is Active and
+// a replaced one Removed; a failed one stays Failed, also once stopped.
+export function cardStatus(d: StageDeployment): { label: string; tone: StatusTone } {
+  if (d.status === "deployed") return d.stoppedAt ? { label: "Removed", tone: "neutral" } : { label: "Active", tone: "success" };
+  if (d.status === "failed") return { label: "Failed", tone: "failed" };
+  const label = d.status.charAt(0).toUpperCase() + d.status.slice(1);
+  return { label, tone: isInProgress(d.status) ? "pending" : "neutral" };
+}
+
+// serviceStatus is the dot and word beside the service's name. A service that
+// keeps serving during or after another deployment says both.
+export function serviceStatus(newestFirst: (StageDeployment & DeploymentLike)[]): { label: string; tone: StatusTone } {
+  const newest = newestFirst[0];
+  if (!newest) return { label: "Offline", tone: "neutral" };
+  const live = pickConnectionDeployment(newestFirst) !== null;
+  if (isInProgress(newest.status)) return { label: live ? `Online · ${newest.status}` : cardStatus(newest).label, tone: "pending" };
+  if (newest.status === "failed") return { label: live ? "Online · last deploy failed" : "Deploy failed", tone: "failed" };
+  return live ? { label: "Online", tone: "success" } : { label: "Offline", tone: "neutral" };
+}
+
+// splitDeployments orders the Deployments tab: the newest, the live one when
+// that is another, then the history.
+export function splitDeployments<T extends StageDeployment & DeploymentLike & { id: string }>(newestFirst: T[]): { newest: T | null; live: T | null; history: T[] } {
+  const newest = newestFirst[0] ?? null;
+  const current = pickConnectionDeployment(newestFirst);
+  const live = current && current.id !== newest?.id ? current : null;
+  return { newest, live, history: newestFirst.filter((d) => d.id !== newest?.id && d.id !== live?.id) };
+}
+
+// shownLogId is the deployment whose logs are open (F4): the one the user
+// chose, whatever a poll brings; the newest only while nothing is chosen.
+export function shownLogId(chosen: string | null, newestFirst: { id: string }[]): string | null {
+  return chosen ?? newestFirst[0]?.id ?? null;
+}

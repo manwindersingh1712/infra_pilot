@@ -612,3 +612,6 @@ PROD-1 and the Fit View half of PROD-2 are fixed before the push (gate condition
 - **Skip marker (low):** `lastPush` does not say which marker skipped a push, so the card says "for example [skip ci]".
 - **Return to the panel (low, Product):** after connecting GitHub from Settings the user lands on the canvas, not in the open service. Needs a URL for the open service.
 - **Edge access log (rule, Task 8 follow-up):** the callback URL with the one-time OAuth code reaches the server that hosts the UI. Caddy has no access log; if one is added, it must drop the query of `/github/callback`.
+
+## UI review fixes (2027-01-01; `review/ui/redesign-review.md`)
+- **Drafts inside the Variables tab (low):** "Table view" and Cancel in the Raw editor, and opening the Raw editor over an add or edit draft, still drop typed text without a question (leaving the tab or the panel asks).

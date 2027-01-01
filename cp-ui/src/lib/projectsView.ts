@@ -84,6 +84,13 @@ export function parseCanvas(raw: unknown): CanvasPreview | null {
   };
 }
 
+// previewKind says what a card's miniature draws: "unknown" while the canvas
+// is loading or after it failed, "empty" for a project without services.
+export function previewKind(canvas: CanvasPreview | null): "unknown" | "empty" | "services" {
+  if (!canvas) return "unknown";
+  return canvas.services.length === 0 ? "empty" : "services";
+}
+
 // cardSummary is the card's second line: "3 services · 1 deploying · Created
 // 17 Apr 2026". What is not known is left out.
 export function cardSummary(canvas: CanvasPreview | null, states: Map<string, MiniStatus>, createdAt: string): string {

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  cardSummary, createdText, createPreviewLoader, MINI, miniLayout, parseCanvas, serviceStates, visibleProjects,
+  cardSummary, createdText, createPreviewLoader, MINI, miniLayout, parseCanvas, previewKind, serviceStates, visibleProjects,
   type CanvasPreview, type Project,
 } from "../../src/lib/projectsView.ts";
 import type { DeploymentLike } from "../../src/lib/serviceActions.ts";
@@ -63,6 +63,17 @@ await check("projects: canvas answers are read defensively", () => {
   assert.equal(parseCanvas(null), null);
   assert.equal(parseCanvas({ error: "x" }), null);
   assert.deepEqual(parseCanvas({ services: [{ id: "a", positionX: null, positionY: 4 }] }), { services: [{ id: "a", x: 0, y: 4 }], connections: [] });
+});
+
+await check("projects: an empty project is not drawn like a failed or loading one, services without a position are drawn", () => {
+  assert.equal(previewKind(null), "unknown");
+  assert.equal(previewKind(parseCanvas({ error: "internal" })), "unknown");
+  assert.equal(previewKind(parseCanvas({ services: [], connections: [] })), "empty");
+  const unplaced = parseCanvas({ services: [{ id: "a" }, { id: "b", positionX: null, positionY: null }], connections: [] });
+  assert.equal(previewKind(unplaced), "services");
+  const m = miniLayout(unplaced!);
+  assert.equal(m.nodes.length, 2);
+  for (const n of m.nodes) assert.ok(Math.abs(n.x + m.w / 2 - MINI.width / 2) < 0.2 && Math.abs(n.y + m.h / 2 - MINI.height / 2) < 0.2, JSON.stringify(n));
 });
 
 await check("projects: the miniature keeps every node inside and never larger than 58 px", () => {

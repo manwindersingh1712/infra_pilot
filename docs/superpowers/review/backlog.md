@@ -617,3 +617,10 @@ PROD-1 and the Fit View half of PROD-2 are fixed before the push (gate condition
 - **C-4 (low):** when the canvas code arrives late, an open menu closes and the focus is lost (`LazyProjectCanvasPage.tsx`). One `AppShell` outside the `Suspense` would fix it.
 - **C-6 (low, no fix needed now):** two Backs in the same instant with unsaved edits can leave the address different from the page (`useUnsavedGuard.ts`); not seen from 15 ms apart.
 - **Failure code on deployments (low):** `GET /deployments` rows carry no failure code, so the Settings > Source card reads the build log to find `[github_access_revoked]` (G-6).
+
+## Container status (2027-01-02, `review/container-status.md`)
+
+- CS-1 (low): about three wedged containers could pass the 60 s round limit every time and hide every state (estimate); a skipped container keeps its last state indefinitely.
+- CS-2 (low): the UI can lag a stop by up to about 60 s; services whose live row is outside the newest 50 deployments are asked for one by one every 30 s.
+- CS-3 (low): store `State.OOMKilled` so that exit 137 can say for certain that memory ran out, and name `CONTAINER_MEMORY`. A paused container reads "stopped with exit code 0".
+- CS-4 (low): databases have no Logs tab, so the reason for a database crash is not visible in the dashboard.

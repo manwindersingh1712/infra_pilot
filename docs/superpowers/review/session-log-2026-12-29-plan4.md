@@ -146,3 +146,9 @@ User actions later: create the dev GitHub App (runbook/github-app.md) before the
 ## Checkpoint 2027-01-02, 00:35
 - User approved migration 00008 on the dev DB: backup `~/cp-backups/pre-00008-20270102-0031.dump`, applied, API and worker restarted from `9b84335` (pids in `~/cp-logs/go-*.pid`; previous binaries in `~/cp-logs/bin/pre-00008/`). GitHub App still off. Not approved yet: the push, migration 00009, live checks with a tunnel.
 - Running: container status, Go agent a49da84af57435eec and UI agent a7f1a8ab9468b333c (plan `plans/2027-01-02-container-status.md`).
+
+## Checkpoint 2027-01-02, 01:05
+- Container status merged: `0a6d572` (Go), `17a9818` (UI); independent review with a live test on a throwaway stack: approve with fixes, F1 to F3 fixed, the rest in the backlog (CS-1 to CS-4). Record `review/container-status.md`.
+- **Do not run HEAD's API or worker on the dev DB before the user approves migration 00009** (backup, migrate, restart). The running binaries `~/cp-logs/bin/{api,worker}` are from `9b84335` and need only 00008; restart those for the GitHub App.
+- The dev GitHub App was created at the user's request (webhook off, contents read-only, only this account). The user still has to create the client secret and the key, put the six values into `control-plane-go/.env` and say "done"; then restart the two binaries from `control-plane-go/` and do the live checks in `plan5/gate-review.md`. Push event: tick it when the webhook is switched on.
+- Nothing pushed.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -33,6 +34,7 @@ type fakeWorld struct {
 type fakeRow struct {
 	id, serviceID, projectID, status string
 	image                            *string
+	serviceType                      string // "" is nodejs
 	container                        string // set by MarkDeployed
 	stopped                          bool
 }
@@ -153,8 +155,14 @@ func (f fakeActs) LoadJob(_ context.Context, id string) (store.Job, error) {
 	if !ok {
 		return store.Job{}, temporal.NewNonRetryableApplicationError("deployment not found", "NotFound", nil)
 	}
-	return store.Job{DeploymentID: id, Status: r.status, CommitSha: "main", Image: r.image, ServiceID: r.serviceID,
-		ServiceType: store.TypeNodejs, Branch: "main", ProjectID: r.projectID}, nil
+	job := store.Job{DeploymentID: id, Status: r.status, CommitSha: "main", Image: r.image, ServiceID: r.serviceID,
+		ServiceType: store.TypeNodejs, Branch: "main", ProjectID: r.projectID}
+	if r.serviceType == store.TypeImage { // Plan 4 P2-7
+		src := "nginx:alpine"
+		job.ServiceType, job.CommitSha, job.SourceImage = store.TypeImage, "latest", &src
+		job.Settings.Image = &src
+	}
+	return job, nil
 }
 
 func (f fakeActs) Claim(_ context.Context, in workflows.ClaimInput) (bool, error) {
@@ -188,6 +196,14 @@ func (f fakeActs) ClaimDeploy(_ context.Context, id string) (bool, error) {
 	r.status = store.StatusDeploying
 	f.w.steps = append(f.w.steps, "claim-deploy:"+id)
 	return true, nil
+}
+
+// PullImage pins the image service's image (Plan 4 P2-7).
+func (f fakeActs) PullImage(_ context.Context, in workflows.PullInput) (workflows.PullOutput, error) {
+	f.w.mu.Lock()
+	defer f.w.mu.Unlock()
+	f.w.steps = append(f.w.steps, "pull:"+in.DeploymentID)
+	return workflows.PullOutput{Image: "nginx@sha256:" + strings.Repeat("ab", 32)}, nil
 }
 
 func (f fakeActs) BuildImage(_ context.Context, in workflows.BuildInput) (workflows.BuildOutput, error) {

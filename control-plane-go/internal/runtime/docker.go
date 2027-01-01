@@ -38,6 +38,28 @@ type Docker struct {
 	// cp.stack on RunOnce's containers; SweepOneShots removes only its own).
 	// "" adds no label and sweeps nothing.
 	Stack string
+	// Clients picks the docker client config of every command that may
+	// contact a registry (Plan 4 P2-7 fix round, SEC-1/SEC-2): Pull, PullTenant,
+	// Run and RunOnce's create. nil runs them as the operator and refuses
+	// tenant pulls.
+	Clients *Clients
+}
+
+// run runs `docker args...` in client context k (Clients.Env). The operator
+// context is a plain Run; the others need an EnvRunner.
+func (d Docker) run(ctx context.Context, k ClientContext, args ...string) (string, error) {
+	env, err := d.Clients.Env(k)
+	if err != nil {
+		return "", err
+	}
+	if env == nil {
+		return d.R.Run(ctx, "", "docker", args...)
+	}
+	er, ok := d.R.(EnvRunner)
+	if !ok {
+		return "", errors.New("docker: the runner cannot set a client config")
+	}
+	return er.RunEnv(ctx, "", env, "docker", args...)
 }
 
 type RunSpec struct {
@@ -58,6 +80,12 @@ type RunSpec struct {
 	// unless-stopped), "unless-stopped", "no" or "on-failure:N" with N from 1
 	// to 100. RunOnce ignores it (a one-shot container is --rm).
 	Restart string
+	// Tenant marks a tenant-chosen image (an image service's, Plan 4 P2-7):
+	// `docker run`/`docker create`, which pull a missing image themselves,
+	// then run in the tenant client context (SEC-2), and the container gets
+	// empty overrides of the worker's own labels (SEC-6) like every tenant
+	// container.
+	Tenant bool
 }
 
 // restartRE is every Restart value RunSpec accepts besides "".
@@ -71,12 +99,49 @@ func (s RunSpec) restartFlag() string {
 	return s.Restart
 }
 
+// Pull pulls a worker-chosen image: a REGISTRY_HOST reference (built
+// images) in the registry context, anything else (managed databases,
+// PROBE_IMAGE) in the operator context. An image service's image goes
+// through PullTenant.
 func (d Docker) Pull(ctx context.Context, image string) error {
 	if err := checkImage(image); err != nil {
 		return err
 	}
-	_, err := d.R.Run(ctx, "", "docker", "pull", image)
+	_, err := d.run(ctx, d.Clients.Context(image, false), "pull", image)
 	return err
+}
+
+// PullTenant pulls a tenant-chosen image (an image service's) in the tenant
+// context: no credentials at all, so neither the operator's logins nor the
+// internal registry's can be offered to it (SEC-1/SEC-2).
+func (d Docker) PullTenant(ctx context.Context, image string) error {
+	if err := checkImage(image); err != nil {
+		return err
+	}
+	_, err := d.run(ctx, ClientTenant, "pull", image)
+	return err
+}
+
+// RepoDigests lists the local image's repository digests
+// ("<name>@sha256:<hex>"; Plan 4 P2-7 pins an image service's deployment to
+// one). An image without any (built locally, never pulled) yields none.
+func (d Docker) RepoDigests(ctx context.Context, image string) ([]string, error) {
+	if err := checkImage(image); err != nil {
+		return nil, err
+	}
+	out, err := d.R.Run(ctx, "", "docker", "image", "inspect", image, "--format", "{{json .RepoDigests}}")
+	if err != nil {
+		return nil, err
+	}
+	out = strings.TrimSpace(out)
+	if out == "" || out == "null" {
+		return nil, nil
+	}
+	var digests []string
+	if err := json.Unmarshal([]byte(out), &digests); err != nil {
+		return nil, fmt.Errorf("parse repo digests: %w", err)
+	}
+	return digests, nil
 }
 
 // DetectContainerPort returns the lowest port the image EXPOSEs.
@@ -153,7 +218,7 @@ func (d Docker) Run(ctx context.Context, s RunSpec) (string, error) {
 	if err := d.Remove(ctx, s.Name); err != nil {
 		return "", err
 	}
-	out, err := d.R.Run(ctx, "", "docker", d.runArgs(s, envFile)...)
+	out, err := d.run(ctx, d.Clients.Context(s.Image, s.Tenant), d.runArgs(s, envFile)...)
 	return strings.TrimSpace(out), err
 }
 
@@ -318,8 +383,12 @@ func (d Docker) runArgs(s RunSpec, envFile string) []string {
 	}
 	args = append(args, "--security-opt", "no-new-privileges")
 	args = append(args, "--restart", s.restartFlag())
-	for _, k := range sortedKeys(s.Labels) {
-		args = append(args, "--label", k+"="+s.Labels[k])
+	labels := tenantLabelOverrides()
+	for k, v := range s.Labels {
+		labels[k] = v
+	}
+	for _, k := range sortedKeys(labels) {
+		args = append(args, "--label", k+"="+labels[k])
 	}
 	if s.PublishPort > 0 {
 		args = append(args, "-p", fmt.Sprintf("127.0.0.1:%d:%d", s.PublishPort, s.ContainerPort))
@@ -335,6 +404,19 @@ func (d Docker) runArgs(s RunSpec, envFile string) []string {
 	}
 	args = append(args, s.Image)
 	return append(args, s.Cmd...)
+}
+
+// tenantLabelOverrides are empty values for the labels the worker and
+// compose act on (Plan 4 P2-7 fix round, SEC-6): a container inherits its
+// image's LABELs, so without them an image carrying cp.oneshot=true and this
+// stack's cp.stack would be removed by the startup sweep, and
+// com.docker.compose.* would confuse an operator's compose commands. The
+// worker's own one-shot containers set their real values over these.
+func tenantLabelOverrides() map[string]string {
+	return map[string]string{
+		LabelOneShot: "", LabelStack: "",
+		"com.docker.compose.project": "", "com.docker.compose.service": "",
+	}
 }
 
 // writeEnvFile writes KEY=VALUE lines to a 0600 temp file, so values never
@@ -364,11 +446,28 @@ func writeEnvFile(env map[string]string) (string, error) {
 }
 
 // Remove force-removes a container; a missing container is not an error.
+// Its anonymous volumes are kept (Node-era recovery, backlog P1 T16 STAFF-1).
 func (d Docker) Remove(ctx context.Context, name string) error {
+	return d.remove(ctx, name, false)
+}
+
+// RemoveWithVolumes is Remove plus the container's anonymous volumes
+// (`docker rm -f -v`; Plan 4 P2-7 fix round, SEC-3): an image service's
+// VOLUME directives would otherwise leave one orphan volume per deploy.
+// Named volumes (cp-vol-*) are never removed by -v.
+func (d Docker) RemoveWithVolumes(ctx context.Context, name string) error {
+	return d.remove(ctx, name, true)
+}
+
+func (d Docker) remove(ctx context.Context, name string, anonVolumes bool) error {
 	if err := checkName("container", name); err != nil {
 		return err
 	}
-	_, err := d.R.Run(ctx, "", "docker", "rm", "-f", name)
+	args := []string{"rm", "-f"}
+	if anonVolumes {
+		args = append(args, "-v")
+	}
+	_, err := d.R.Run(ctx, "", "docker", append(args, name)...)
 	if err != nil && !errContains(err, "no such container") {
 		return err
 	}
@@ -770,6 +869,16 @@ var containerIDRE = regexp.MustCompile(`^[0-9a-f]{12,64}$`)
 // It catches containers that no Deployment row points at (a deploy cancelled
 // after the container started). Idempotent.
 func (d Docker) RemoveServiceContainers(ctx context.Context, serviceID string) error {
+	return d.removeServiceContainers(ctx, serviceID, false)
+}
+
+// RemoveServiceContainersWithVolumes is RemoveServiceContainers with
+// `docker rm -f -v` (an image service's teardown, SEC-3).
+func (d Docker) RemoveServiceContainersWithVolumes(ctx context.Context, serviceID string) error {
+	return d.removeServiceContainers(ctx, serviceID, true)
+}
+
+func (d Docker) removeServiceContainers(ctx context.Context, serviceID string, anonVolumes bool) error {
 	if !ValidServiceID(serviceID) {
 		return fmt.Errorf("invalid service id %q", serviceID)
 	}
@@ -781,7 +890,11 @@ func (d Docker) RemoveServiceContainers(ctx context.Context, serviceID string) e
 		if !containerIDRE.MatchString(id) {
 			return fmt.Errorf("docker ps returned an unexpected container id %q", id)
 		}
-		if _, err := d.R.Run(ctx, "", "docker", "rm", "-f", id); err != nil && !errContains(err, "no such container") {
+		args := []string{"rm", "-f"}
+		if anonVolumes {
+			args = append(args, "-v")
+		}
+		if _, err := d.R.Run(ctx, "", "docker", append(args, id)...); err != nil && !errContains(err, "no such container") {
 			return err
 		}
 	}

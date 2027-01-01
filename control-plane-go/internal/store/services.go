@@ -50,6 +50,9 @@ type NewService struct {
 	ServiceType string
 	RepoURL     *string
 	Branch      string
+	// Image is an image service's source image (Plan 4 P2-7; the API
+	// validates it with imageref.Check). nil for every other type.
+	Image *string
 	// AutoName: the API picked Name (the create body had none). CreateService
 	// then takes the first free slugCandidate instead of answering
 	// ErrNameTaken (CTO P2-1 ruling 1).
@@ -168,9 +171,9 @@ func (s *Store) CreateService(ctx context.Context, n NewService) (Service, error
 
 func (s *Store) insertService(ctx context.Context, n NewService, name, slug string) (Service, error) {
 	svc, err := scanService(s.db.QueryRow(ctx,
-		`INSERT INTO "Service" ("id", "projectId", "name", "slug", "serviceType", "repoUrl", "branch")
-		 VALUES ($1, $2, $3, $4, $5::"ServiceType", $6, $7) RETURNING `+serviceCols,
-		cuid.New(), n.ProjectID, name, slug, n.ServiceType, n.RepoURL, n.Branch))
+		`INSERT INTO "Service" ("id", "projectId", "name", "slug", "serviceType", "repoUrl", "branch", "image")
+		 VALUES ($1, $2, $3, $4, $5::"ServiceType", $6, $7, $8) RETURNING `+serviceCols,
+		cuid.New(), n.ProjectID, name, slug, n.ServiceType, n.RepoURL, n.Branch, n.Image))
 	if isUniqueViolationOf(err, slugIndex) {
 		return Service{}, ErrNameTaken
 	}

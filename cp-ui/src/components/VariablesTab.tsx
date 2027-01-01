@@ -13,6 +13,7 @@ import {
 import { buttonStyle, color, font, fontSize, inputStyle, noticeStyle, radius, space } from "../lib/theme";
 import { HelpText } from "./HelpText";
 import { ReferenceInput } from "./ReferenceInput";
+import { ConfirmDialog } from "./ConfirmDialog";
 
 interface EnvVar {
   id: string;
@@ -124,6 +125,9 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
   const [revealedAll, setRevealedAll] = useState(false);
   const [refData, setRefData] = useState<RefData>({ services: [], shared: [] });
   const [raw, setRaw] = useState<string | null>(null); // the raw editor's text; null = closed
+  // The raw editor's save waits for the in-app confirmation of its deletes
+  // (P2-6 re-review RR-2).
+  const [confirmRemove, setConfirmRemove] = useState(false);
   const [saving, setSaving] = useState(false);
 
   // Responses for a service the panel no longer shows must be dropped.
@@ -279,9 +283,13 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
   const before = revealed ?? {};
   const diff = parsed ? diffVars(before, parsed.vars, (k) => isGeneratedPassword(serviceType, k)) : null;
 
-  async function saveRaw() {
+  async function saveRaw(confirmed = false) {
     if (!parsed || !diff || parsed.errors.length > 0) return;
-    if (diff.remove.length > 0 && !window.confirm(`Delete ${diff.remove.length} variable${diff.remove.length === 1 ? "" : "s"} (${diff.remove.join(", ")})?`)) return;
+    if (diff.remove.length > 0 && !confirmed) {
+      setConfirmRemove(true);
+      return;
+    }
+    setConfirmRemove(false);
     setSaving(true);
     setError(null);
     const summary = diffSummary(diff, before);
@@ -353,7 +361,7 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
           <div style={{ display: "flex", alignItems: "center", gap: space.sm, marginTop: space.md }}>
             <button
               type="button"
-              onClick={saveRaw}
+              onClick={() => void saveRaw()}
               disabled={saving || parsed.errors.length > 0 || (diff.set.length === 0 && diff.remove.length === 0)}
               style={buttonStyle("primary", saving || parsed.errors.length > 0 || (diff.set.length === 0 && diff.remove.length === 0))}
             >
@@ -451,6 +459,14 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
           )}
         </>
       )}
+      <ConfirmDialog
+        open={confirmRemove && diff !== null && diff.remove.length > 0}
+        title={`Delete ${diff?.remove.length ?? 0} variable${diff?.remove.length === 1 ? "" : "s"}?`}
+        message={`Saving deletes ${diff?.remove.join(", ") ?? ""}. The running deployment keeps them until you redeploy.`}
+        confirmLabel="Delete and save"
+        onConfirm={() => void saveRaw(true)}
+        onCancel={() => setConfirmRemove(false)}
+      />
     </div>
   );
 }

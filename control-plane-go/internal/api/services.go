@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"infrapilot/internal/gitsrc"
+	"infrapilot/internal/imageref"
 	"infrapilot/internal/refs"
 	"infrapilot/internal/runtime"
 	"infrapilot/internal/store"
@@ -73,14 +74,6 @@ func (s *Server) ownsProject(w http.ResponseWriter, r *http.Request, projectID s
 	return true
 }
 
-// createAvailable reports whether POST /services may create a service of a
-// valid type today (STAFF-2 / PROD-1). image waits for Plan 4 Part 2 P2-7;
-// until then it could only fail at deploy. postgres and mysql are created
-// since P2-4.
-func createAvailable(typ string) bool {
-	return typ != store.TypeImage
-}
-
 // createService creates a service from one of three bodies (Plan 4 Task 11):
 //
 //   - {projectId, repoUrl, branch?, name?}: an app built from the repo
@@ -88,8 +81,16 @@ func createAvailable(typ string) bool {
 //     repo's last path segment without .git, slugified.
 //   - {projectId, database, name?}: a managed database (redis, mongodb,
 //     postgres, mysql).
-//   - {projectId, image, name?}: an image service (service_type_not_available
-//     until P2-7).
+//   - {projectId, image, name?}: an image service (Plan 4 P2-7): the image
+//     is checked with imageref.Check (shape; registry host not an IP
+//     literal, localhost, a single label or REGISTRY_HOST; no DNS here, the
+//     worker resolves before every pull). 400 invalid_image or
+//     image_host_forbidden; name defaults to the image's last path
+//     component.
+//   - {projectId, name?} (or serviceType "app" without a repo): an empty
+//     service, an app without a repo (P2-7 carry-forward). It deploys once
+//     Settings gives it a repo; until then deploy answers 409
+//     repo_url_required.
 //
 // serviceType is still read: "app" and the managed and image types as above,
 // while the Node-era build types (docker, nodejs, nextjs, react) answer 400
@@ -116,16 +117,28 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, code)
 		return
 	}
-	if !createAvailable(typ) {
-		writeError(w, http.StatusBadRequest, "service_type_not_available")
-		return
+	if typ == store.TypeImage {
+		if body.Image == nil {
+			writeError(w, http.StatusBadRequest, "image_required")
+			return
+		}
+		if code := imageProblem(*body.Image, s.RegistryHost); code != "" {
+			writeError(w, http.StatusBadRequest, code)
+			return
+		}
 	}
 	branch := "main"
 	if body.Branch != nil {
 		branch = *body.Branch
 	}
 	switch {
-	case store.NeedsRepo(typ) && body.RepoURL == nil:
+	case body.Branch != nil && typ != store.TypeApp:
+		// STAFF-3 (P2-7 fix round): a branch does not apply to a database
+		// or an image service.
+		writeError(w, http.StatusBadRequest, "invalid_request")
+		return
+	case body.RepoURL == nil && body.Branch != nil:
+		// A branch names a repo; an empty app service has none.
 		writeError(w, http.StatusBadRequest, "repo_url_required")
 		return
 	case body.RepoURL != nil && (gitsrc.ValidRepoURL(*body.RepoURL) != nil || gitsrc.LiteralHostForbidden(*body.RepoURL)):
@@ -146,14 +159,14 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		name = defaultServiceName(typ, body.RepoURL)
+		name = defaultServiceName(typ, body.RepoURL, body.Image)
 	}
 	if !s.ownsProject(w, r, body.ProjectID) {
 		return
 	}
 	svc, err := s.Store.CreateService(r.Context(), store.NewService{
 		ProjectID: body.ProjectID, Name: name, ServiceType: typ, RepoURL: body.RepoURL, Branch: branch,
-		AutoName: autoName,
+		Image: body.Image, AutoName: autoName,
 	})
 	switch {
 	case errors.Is(err, store.ErrNameTaken):
@@ -228,9 +241,11 @@ func writeNameReserved(w http.ResponseWriter) {
 }
 
 // createType picks the new service's type from the create body, or the
-// error code to answer: exactly one of repoUrl, image and database names the
+// error code to answer: at most one of repoUrl, image and database names the
 // source; serviceType, when present, must agree with it. A body with none of
-// them is an app (and answers repo_url_required).
+// them is an empty app service (Plan 4 P2-7: created without a repo; its
+// deploy answers 409 repo_url_required until a repo is set in Settings), or
+// the type serviceType names.
 func createType(serviceType, repoURL, image, database *string) (string, string) {
 	sources := 0
 	for _, p := range []*string{repoURL, image, database} {
@@ -271,21 +286,31 @@ func createType(serviceType, repoURL, image, database *string) (string, string) 
 const maxDefaultNameBytes = 63
 
 // defaultServiceName is the name of a service created without one: an app's
-// repo's last path segment without .git, slugified (lowercase letters,
-// digits and single dashes; "app" when nothing is left); otherwise the type
-// ("redis", "image").
-func defaultServiceName(typ string, repoURL *string) string {
-	if !store.NeedsRepo(typ) || repoURL == nil {
+// repo's last path segment without .git, an image's last path component
+// (P2-7), slugified (lowercase letters, digits and single dashes; "app" when
+// nothing is left); otherwise the type ("redis", and "app" for an empty
+// service).
+func defaultServiceName(typ string, repoURL, image *string) string {
+	var seg string
+	switch {
+	case typ == store.TypeImage && image != nil:
+		ref, err := imageref.Parse(*image)
+		if err != nil {
+			return typ
+		}
+		seg = ref.Path[strings.LastIndex(ref.Path, "/")+1:]
+	case store.NeedsRepo(typ) && repoURL != nil:
+		seg = *repoURL
+		if u, err := url.Parse(seg); err == nil {
+			seg = u.Path
+		}
+		seg = strings.TrimRight(seg, "/")
+		seg = seg[strings.LastIndex(seg, "/")+1:]
+		if strings.HasSuffix(strings.ToLower(seg), ".git") {
+			seg = seg[:len(seg)-len(".git")]
+		}
+	default:
 		return typ
-	}
-	seg := *repoURL
-	if u, err := url.Parse(seg); err == nil {
-		seg = u.Path
-	}
-	seg = strings.TrimRight(seg, "/")
-	seg = seg[strings.LastIndex(seg, "/")+1:]
-	if strings.HasSuffix(strings.ToLower(seg), ".git") {
-		seg = seg[:len(seg)-len(".git")]
 	}
 	var b strings.Builder
 	dash := false
@@ -307,6 +332,30 @@ func defaultServiceName(typ string, repoURL *string) string {
 		return store.TypeApp
 	}
 	return slug
+}
+
+// imageProblem is the 400 code for an image service's image, "" when it is
+// acceptable: invalid_image (shape) or image_host_forbidden (registry host,
+// SEC-5). No DNS here; the worker resolves before every pull.
+func imageProblem(image, registryHost string) string {
+	_, err := imageref.Check(image, registryHost)
+	switch {
+	case errors.Is(err, imageref.ErrInvalid):
+		return "invalid_image"
+	case err != nil:
+		return "image_host_forbidden"
+	}
+	return ""
+}
+
+// getService is GET /services/{id} (P2-7 carry-forward): one service of the
+// caller's, as the list returns it; 404 service_not_found otherwise.
+func (s *Server) getService(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.ownedService(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, publicService(svc))
 }
 
 func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
@@ -353,9 +402,16 @@ func (s *Server) deployService(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "builder_removed")
 		return
 	}
-	managed := store.IsManaged(svc.ServiceType)
+	// P2-7: an empty service (an app without a repo) has nothing to build
+	// until Settings gives it a repo.
+	if store.NeedsRepo(svc.ServiceType) && svc.RepoURL == nil {
+		writeError(w, http.StatusConflict, "repo_url_required")
+		return
+	}
 	sha, event := defaultRef(svc), store.EventBuildRequested
-	if managed {
+	if store.IsManaged(svc.ServiceType) || svc.ServiceType == store.TypeImage {
+		// No build: a managed database runs its stock image, an image
+		// service pulls its own (P2-7).
 		sha, event = "latest", store.EventDeployRequested
 	}
 	if body.CommitSha != nil {

@@ -168,6 +168,10 @@ LEGACY_VOLUME_ROOT=$TMP/volumes
 DATA_PLANE_PORT_RANGE_START=$APP_START
 DATA_PLANE_PORT_RANGE_END=$APP_END
 EXPOSE_MANAGED_PORTS=true
+# Nothing listens here: the worker's startup registry check (Plan 4 P2-7 fix
+# round) must never reach the dev registry on localhost:5001. This smoke
+# deploys only a managed Redis, which needs no registry.
+REGISTRY_HOST=127.0.0.1:1
 ENV
 chmod 600 "$TMP/run/.env"
 

@@ -189,6 +189,9 @@ func refNamespaces(env map[string]string) (slugs []string, shared bool) {
 // allocate their expansion.
 func resolveRefs(env map[string]string, scope refScope) (refResult, error) {
 	res := refResult{env: make(map[string]string, len(env))}
+	// P2-6 re-review RR-1: a set, not slices.Contains per lookup, so many
+	// references to many secrets stay linear.
+	inScrub := map[string]bool{}
 	used := 0
 	for _, k := range slices.Sorted(maps.Keys(env)) {
 		budget := runtime.MaxResolvedEnvBytes - used - len(k) - 2
@@ -211,7 +214,8 @@ func resolveRefs(env map[string]string, scope refScope) (refResult, error) {
 					k, r.String()))
 			}
 			add := func(v string) {
-				if !slices.Contains(res.scrub, v) {
+				if !inScrub[v] {
+					inScrub[v] = true
 					res.scrub = append(res.scrub, v)
 				}
 			}

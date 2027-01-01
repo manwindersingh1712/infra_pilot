@@ -41,13 +41,21 @@ type Config struct {
 	ClickHouseUser     string
 	ClickHousePassword string
 
-	RegistryHost  string
-	BuildWorkdir  string
-	BuilderName   string
-	BuilderMemory string
-	BuilderCPUs   int
-	BuildTimeout  time.Duration // BUILD_TIMEOUT: deadline of the docker buildx build step
-	MaxRepoBytes  int64         // MAX_REPO_BYTES: largest repository checkout a build accepts
+	RegistryHost string
+	// RegistryUser and RegistryPassword (REGISTRY_USER, REGISTRY_PASSWORD;
+	// the password is a secret) are the internal registry's login (Plan 4
+	// P2-7 fix round, SEC-1): the worker writes them into its own registry
+	// client config, and `migrate registry-htpasswd` into the registry's
+	// htpasswd file. Set together; required outside development
+	// (RequireWorker). LogValue reports only whether the password is set.
+	RegistryUser     string
+	RegistryPassword string
+	BuildWorkdir     string
+	BuilderName      string
+	BuilderMemory    string
+	BuilderCPUs      int
+	BuildTimeout     time.Duration // BUILD_TIMEOUT: deadline of the docker buildx build step
+	MaxRepoBytes     int64         // MAX_REPO_BYTES: largest repository checkout a build accepts
 
 	// Railpack builds repos without a Dockerfile. The CLI version and the
 	// BuildKit frontend tag are the same pin (RailpackFrontend).
@@ -264,13 +272,15 @@ func Load(getenv func(string) string) (Config, error) {
 		ClickHouseUser:     str("CLICKHOUSE_USER", "default"),
 		ClickHousePassword: getenv("CLICKHOUSE_PASSWORD"), // not trimmed: spaces may be part of it
 
-		RegistryHost:  str("REGISTRY_HOST", "localhost:5001"),
-		BuildWorkdir:  str("BUILD_WORKDIR", "/tmp/cp-builds"),
-		BuilderName:   str("BUILDER_NAME", "cp-builder"),
-		BuilderMemory: size("BUILDER_MEMORY", "2g"),
-		BuilderCPUs:   num("BUILDER_CPUS", 2, 1, 1024),
-		BuildTimeout:  duration("BUILD_TIMEOUT", 20*time.Minute, minBuildTimeout, maxBuildTimeout),
-		MaxRepoBytes:  bytesIn("MAX_REPO_BYTES", defaultMaxRepoBytes, minMaxRepoBytes, maxMaxRepoBytes),
+		RegistryHost:     str("REGISTRY_HOST", "localhost:5001"),
+		RegistryUser:     strings.TrimSpace(getenv("REGISTRY_USER")),
+		RegistryPassword: strings.TrimSpace(getenv("REGISTRY_PASSWORD")),
+		BuildWorkdir:     str("BUILD_WORKDIR", "/tmp/cp-builds"),
+		BuilderName:      str("BUILDER_NAME", "cp-builder"),
+		BuilderMemory:    size("BUILDER_MEMORY", "2g"),
+		BuilderCPUs:      num("BUILDER_CPUS", 2, 1, 1024),
+		BuildTimeout:     duration("BUILD_TIMEOUT", 20*time.Minute, minBuildTimeout, maxBuildTimeout),
+		MaxRepoBytes:     bytesIn("MAX_REPO_BYTES", defaultMaxRepoBytes, minMaxRepoBytes, maxMaxRepoBytes),
 
 		RailpackBin:            str("RAILPACK_BIN", "railpack"),
 		RailpackVersion:        str("RAILPACK_VERSION", defaultRailpackVersion),
@@ -336,6 +346,15 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 		c.TrustedProxies = append(c.TrustedProxies, p)
 	}
+	switch {
+	case c.RegistryUser == "" && c.RegistryPassword == "":
+	case c.RegistryUser == "" || c.RegistryPassword == "":
+		invalid = append(invalid, "REGISTRY_USER and REGISTRY_PASSWORD must be set together")
+	default:
+		if err := registryCredentialsRule(c.RegistryUser, c.RegistryPassword); err != nil {
+			invalid = append(invalid, err.Error())
+		}
+	}
 	if c.DatabaseURL == "" {
 		invalid = append(invalid, "missing required env: DATABASE_URL")
 	}
@@ -358,6 +377,43 @@ func (c Config) RailpackFrontend() string {
 func (c Config) RequireWorker() error {
 	if len(c.EnvEncryptionKey) != 32 {
 		return fmt.Errorf("config: ENV_ENCRYPTION_KEY is required (generate with: openssl rand -base64 32)")
+	}
+	return nil
+}
+
+// RequireRegistryCredentials is the worker's registry login rule (Plan 4
+// P2-7 fix round, SEC-1): outside development the internal registry must
+// require authentication, so the worker refuses to start without its login.
+// In development it is optional until the dev registry is switched over;
+// image services are refused meanwhile (the open-registry check).
+func (c Config) RequireRegistryCredentials() error {
+	if !c.IsDevelopment() && c.RegistryUser == "" {
+		return fmt.Errorf("config: REGISTRY_USER and REGISTRY_PASSWORD are required when APP_ENV is not development (the internal registry requires authentication; runbook prod-compose.md)")
+	}
+	return nil
+}
+
+// registryUserRE and the password bounds match runtime.CheckRegistryCredentials
+// (config does not import runtime; config_test checks they agree).
+var registryUserRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
+const (
+	minRegistryPasswordBytes = 16
+	maxRegistryPasswordBytes = 72 // bcrypt reads at most 72 bytes
+)
+
+// registryCredentialsRule: errors never hold the password.
+func registryCredentialsRule(user, password string) error {
+	if !registryUserRE.MatchString(user) {
+		return fmt.Errorf("REGISTRY_USER must be 1 to 64 letters, digits, '.', '_' or '-'")
+	}
+	if len(password) < minRegistryPasswordBytes || len(password) > maxRegistryPasswordBytes {
+		return fmt.Errorf("REGISTRY_PASSWORD must be %d to %d bytes (openssl rand -hex 24)", minRegistryPasswordBytes, maxRegistryPasswordBytes)
+	}
+	for i := 0; i < len(password); i++ {
+		if password[i] <= 0x20 || password[i] >= 0x7f {
+			return fmt.Errorf("REGISTRY_PASSWORD must be printable ASCII without spaces")
+		}
 	}
 	return nil
 }
@@ -406,6 +462,8 @@ func (c Config) LogValue() slog.Value {
 		slog.String("clickHouseUser", c.ClickHouseUser),
 		slog.Bool("clickHousePasswordSet", c.ClickHousePassword != ""),
 		slog.String("registryHost", c.RegistryHost),
+		slog.String("registryUser", c.RegistryUser),
+		slog.Bool("registryPasswordSet", c.RegistryPassword != ""),
 		slog.Bool("exposeManagedPorts", c.ExposeManagedPorts),
 		slog.Bool("buildLogs", c.BuildLogs),
 		slog.String("railpackBin", c.RailpackBin),

@@ -86,7 +86,8 @@ func TestRunBuildsIsolatedLimitedContainer(t *testing.T) {
 	cmds := r.Commands()
 	want := "docker run -d --name cp-d1 --network cp-proj-p1 --network-alias svc-s1 " +
 		"--memory 512m --cpus 0.5 --pids-limit 256 --cap-drop ALL --security-opt no-new-privileges --restart unless-stopped " +
-		"--label cp.deploymentId=d1 --label cp.serviceId=s1 " +
+		"--label com.docker.compose.project= --label com.docker.compose.service= " +
+		"--label cp.deploymentId=d1 --label cp.oneshot= --label cp.serviceId=s1 --label cp.stack= " +
 		"-p 127.0.0.1:20000:6379 -v cp-vol-s1:/data --env-file " + envFile + " " +
 		"redis:7-alpine sh -c exec redis-server"
 	if cmds[0] != "docker rm -f cp-d1" || cmds[1] != want {
@@ -755,5 +756,29 @@ func TestExec(t *testing.T) {
 	}
 	if err := d.Exec(context.Background(), "cp-d1", cmd); err == nil || strings.Contains(err.Error(), "Access denied") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// Plan 4 P2-7: the digest of a pulled image service, read with one inspect.
+func TestRepoDigests(t *testing.T) {
+	r := &testutil.FakeRunner{Handle: func(testutil.Call) (string, error) {
+		return `["nginx@sha256:aaaa","other@sha256:bbbb"]` + "\n", nil
+	}}
+	got, err := newDocker(r).RepoDigests(context.Background(), "nginx:alpine")
+	if err != nil || !slices.Equal(got, []string{"nginx@sha256:aaaa", "other@sha256:bbbb"}) {
+		t.Fatalf("got %v err %v", got, err)
+	}
+	if c := r.Commands(); len(c) != 1 || c[0] != "docker image inspect nginx:alpine --format {{json .RepoDigests}}" {
+		t.Fatalf("cmds = %v", c)
+	}
+	for _, raw := range []string{"null", "[]", ""} {
+		r := &testutil.FakeRunner{Handle: func(testutil.Call) (string, error) { return raw, nil }}
+		if got, err := newDocker(r).RepoDigests(context.Background(), "img"); err != nil || len(got) != 0 {
+			t.Errorf("%q: got %v err %v", raw, got, err)
+		}
+	}
+	r = &testutil.FakeRunner{}
+	if _, err := newDocker(r).RepoDigests(context.Background(), "-f"); err == nil || len(r.Commands()) != 0 {
+		t.Fatalf("an unsafe image must fail before docker: %v %v", err, r.Commands())
 	}
 }

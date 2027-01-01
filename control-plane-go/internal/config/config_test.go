@@ -587,3 +587,56 @@ func TestDockerfileRailpackVersionMatchesConfig(t *testing.T) {
 		t.Errorf("Dockerfile ARG RAILPACK_VERSION = %q, config default %q", got, c.RailpackVersion)
 	}
 }
+
+// Plan 4 P2-7 fix round (SEC-1): the internal registry's login.
+func TestRegistryCredentials(t *testing.T) {
+	const pass = "cp-registry-sentinel-5b7e1c9a" // gitleaks:allow
+	base := func(extra map[string]string) map[string]string {
+		m := map[string]string{"DATABASE_URL": "postgres://x", "ENV_ENCRYPTION_KEY": validKey}
+		for k, v := range extra {
+			m[k] = v
+		}
+		return m
+	}
+	// Development: optional.
+	c := mustLoad(t, base(map[string]string{"APP_ENV": "development"}))
+	if err := c.RequireRegistryCredentials(); err != nil {
+		t.Fatalf("development without credentials: %v", err)
+	}
+	// Production: the worker refuses to start without them.
+	c = mustLoad(t, base(nil))
+	if err := c.RequireRegistryCredentials(); err == nil || !strings.Contains(err.Error(), "REGISTRY_USER") {
+		t.Fatalf("production without credentials: %v", err)
+	}
+	c = mustLoad(t, base(map[string]string{"REGISTRY_USER": "cp", "REGISTRY_PASSWORD": pass}))
+	if err := c.RequireRegistryCredentials(); err != nil || c.RegistryUser != "cp" || c.RegistryPassword != pass {
+		t.Fatalf("production with credentials: %v %+v", err, c.RegistryUser)
+	}
+	// LogValue names the user and whether the password is set, never the password.
+	var buf bytes.Buffer
+	slog.New(slog.NewTextHandler(&buf, nil)).Info("config", "config", c)
+	if strings.Contains(buf.String(), pass) || !strings.Contains(buf.String(), "registryPasswordSet=true") || !strings.Contains(buf.String(), "registryUser=cp") {
+		t.Fatalf("log %s", buf.String())
+	}
+	if strings.Contains(fmt.Sprint(c), pass) {
+		t.Fatal("password in String()")
+	}
+	// Refusals; the error never holds the password.
+	for name, extra := range map[string]map[string]string{
+		"user only":      {"REGISTRY_USER": "cp"},
+		"password only":  {"REGISTRY_PASSWORD": pass},
+		"user with ':'":  {"REGISTRY_USER": "c:p", "REGISTRY_PASSWORD": pass},
+		"short password": {"REGISTRY_USER": "cp", "REGISTRY_PASSWORD": "short-pass"},
+		"long password":  {"REGISTRY_USER": "cp", "REGISTRY_PASSWORD": strings.Repeat("a", 73)},
+		"inner space":    {"REGISTRY_USER": "cp", "REGISTRY_PASSWORD": "cp registry sentinel 5b7e"},
+	} {
+		_, err := Load(env(base(extra)))
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+			continue
+		}
+		if p := extra["REGISTRY_PASSWORD"]; p != "" && strings.Contains(err.Error(), p) {
+			t.Errorf("%s: the error holds the password: %v", name, err)
+		}
+	}
+}

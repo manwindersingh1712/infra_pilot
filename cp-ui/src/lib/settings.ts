@@ -35,7 +35,7 @@ export interface ServiceJSON {
 // The form fields, in the order of the tab. Every value is a string while
 // editing; settingsDiff turns them into the PATCH body.
 export const TEXT_FIELDS = [
-  "repoUrl", "branch", "rootDirectory", "dockerfilePath", "buildCommand", "startCommand", "preDeployCommand", "healthcheckPath",
+  "image", "repoUrl", "branch", "rootDirectory", "dockerfilePath", "buildCommand", "startCommand", "preDeployCommand", "healthcheckPath",
 ] as const;
 export const NUMBER_FIELDS = ["healthcheckTimeout", "restartMaxRetries", "targetPort"] as const;
 export const CHOICE_FIELDS = ["builder", "restartPolicy"] as const;
@@ -45,6 +45,7 @@ export type SettingsForm = Record<FieldName, string>;
 export type SettingsPatch = Partial<Record<FieldName, string | number | null>>;
 
 export const FIELD_LABELS: Record<FieldName, string> = {
+  image: "Image",
   repoUrl: "Repository URL",
   branch: "Branch",
   rootDirectory: "Root directory",
@@ -72,6 +73,7 @@ const num = (v: number | null | undefined) => (v === null || v === undefined ? "
 export function formFromService(s: Pick<ServiceJSON, "repoUrl" | "branch" | "settings">): SettingsForm {
   const st = s.settings;
   return {
+    image: str(st.image),
     repoUrl: str(s.repoUrl),
     branch: str(s.branch),
     rootDirectory: str(st.rootDirectory),
@@ -104,7 +106,7 @@ export function settingsDiff(before: SettingsForm, after: SettingsForm, readOnly
   const patch: SettingsPatch = {};
   for (const k of TEXT_FIELDS) {
     if (readOnly.has(k) || before[k] === after[k]) continue;
-    const source = k === "repoUrl" || k === "branch";
+    const source = k === "repoUrl" || k === "branch" || k === "image";
     const v = source ? after[k].trim() : after[k];
     if (source && v === before[k]) continue;
     patch[k] = v.trim() === "" ? null : v;
@@ -273,10 +275,24 @@ export function displayValue(
   return v === null || v === undefined ? "" : String(v);
 }
 
-// sourceProblem: a repo service always has a repository and a branch, so
-// clearing either is refused before the round trip (STAFF-10).
-export function sourceProblem(form: SettingsForm): { field: "repoUrl" | "branch"; text: string } | null {
-  if (form.repoUrl.trim() === "") return { field: "repoUrl", text: "Enter the repository URL." };
+// sourceProblem: a repo service always has a branch, and a repository once
+// it has one, so clearing either is refused before the round trip
+// (STAFF-10); an empty service (Plan 4 P2-7, hadRepo false) may save other
+// settings before its repository. An image service always has an image.
+export function sourceProblem(
+  form: SettingsForm,
+  opts: { serviceType?: string; hadRepo?: boolean } = {}
+): { field: "repoUrl" | "branch" | "image"; text: string } | null {
+  if (opts.serviceType === "image") {
+    return form.image.trim() === "" ? { field: "image", text: "Enter the image, for example nginx:alpine." } : null;
+  }
+  if (form.repoUrl.trim() === "" && opts.hadRepo !== false) return { field: "repoUrl", text: "Enter the repository URL." };
   if (form.branch.trim() === "") return { field: "branch", text: "Enter a branch name." };
   return null;
 }
+
+// HELP_IMAGE: the Image field of an image service (Plan 4 P2-7).
+export const HELP_IMAGE =
+  "A public image, for example nginx:alpine or ghcr.io/owner/app:1.2. Each deploy pulls it again and runs it pinned to the digest it got, so a new push to the same tag is picked up on the next deploy. Private registries are not supported yet.";
+// HELP_EMPTY_SOURCE: an empty service before it has a repository.
+export const EMPTY_SERVICE_NOTE = "This service has no source yet. Enter a public repository URL and Save, then deploy.";

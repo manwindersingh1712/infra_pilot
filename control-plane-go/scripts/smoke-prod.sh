@@ -32,7 +32,14 @@
 # and through the API (?sources=build); the in-image git honouring the clone
 # pin (http.curloptResolve to 127.0.0.1: curl tries only that address); a
 # stream ticket plus the SSE `history` event; and rate-limit keying on the
-# client rather than on Caddy. On exit (trap) both services are deleted with
+# client rather than on Caddy; the internal registry's authentication (Plan 4
+# P2-7 fix round, SEC-1): registry-auth wrote the htpasswd file, the worker's
+# login check passed and it saw the registry refuse anonymous requests, the
+# app's build pushed and its deploy pulled with the login (above), an
+# anonymous pull of the deployed image (a client config with no credentials,
+# like an image service's) is refused, and a throwaway redirector container
+# (the smoke Caddy image) that 307s to the registry cannot make an anonymous
+# pull read the image. On exit (trap) both services are deleted with
 # purgeData=true (leftover app objects are then removed by their
 # labels/names, this run's IDs only), the smoke buildx builder removed, and
 # the project taken down with ITS OWN volumes after checking every volume
@@ -45,7 +52,7 @@
 # Environment (all optional):
 #   SMOKE_PROJECT    compose project (default cp-prodsmoke; never control-plane)
 #   SMOKE_HTTP_PORT 18880  SMOKE_HTTPS_PORT 18443  (Caddy 80/443 on loopback)
-#   SMOKE_REGISTRY_PORT 15001  SMOKE_UI_PORT 18233
+#   SMOKE_REGISTRY_PORT 15001  SMOKE_UI_PORT 18233  SMOKE_REDIR_PORT 15002
 #   SMOKE_API_HOST api.prodsmoke.test  SMOKE_APP_HOST app.prodsmoke.test
 #   SMOKE_EDGE_NET_PREFIX 10.253.153  (edge network <prefix>.0/28, Caddy <prefix>.2)
 #   SMOKE_REPO       repo to deploy (default https://github.com/manwindersingh1712/infra-pilot-fixtures)
@@ -61,6 +68,7 @@ P="${SMOKE_PROJECT:-cp-prodsmoke}"
 HTTP_PORT="${SMOKE_HTTP_PORT:-18880}"
 HTTPS_PORT="${SMOKE_HTTPS_PORT:-18443}"
 REG_PORT="${SMOKE_REGISTRY_PORT:-15001}"
+REDIR_PORT="${SMOKE_REDIR_PORT:-15002}"
 UI_PORT="${SMOKE_UI_PORT:-18233}"
 API_HOST="${SMOKE_API_HOST:-api.prodsmoke.test}"
 APP_HOST="${SMOKE_APP_HOST:-app.prodsmoke.test}"
@@ -73,6 +81,7 @@ DEADLINE="${SMOKE_DEADLINE_SECONDS:-900}"
 DEV_PORTS=(80 443 5001 5173 5432 6380 7233 8080 8123 8233 9009 9090 9091)
 BUILDER="${P}-builder"
 NGINX="${P}-nginx"
+REDIR="${P}-redirector"
 
 die() { echo "smoke: FAIL: $*" >&2; exit 1; }
 step() { echo "smoke: $*"; }
@@ -86,7 +95,7 @@ case "$P" in control-plane|controlplane|cp) die "refusing to use the dev project
 [[ "$DEADLINE" =~ ^[0-9]+$ ]] || die "SMOKE_DEADLINE_SECONDS is not a number"
 for h in "$API_HOST" "$APP_HOST"; do [[ "$h" =~ ^[a-z0-9][a-z0-9.-]{1,60}$ ]] || die "bad host name '$h'"; done
 [[ "$EDGE_NET_PREFIX" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || die "bad SMOKE_EDGE_NET_PREFIX '$EDGE_NET_PREFIX'"
-for port in "$HTTP_PORT" "$HTTPS_PORT" "$REG_PORT" "$UI_PORT"; do
+for port in "$HTTP_PORT" "$HTTPS_PORT" "$REG_PORT" "$UI_PORT" "$REDIR_PORT"; do
   [[ "$port" =~ ^[0-9]+$ ]] || die "port '$port' is not a number"
   for d in "${DEV_PORTS[@]}"; do [[ "$port" != "$d" ]] || die "refusing dev port $port"; done
   if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then die "port $port is already in use"; fi
@@ -151,6 +160,7 @@ cleanup() {
       if [[ -n "$ids" ]]; then echo "smoke: removing leftover app containers by label cp.serviceId=$sid"; docker rm -f $ids >/dev/null; fi
       docker volume inspect "cp-vol-$sid" >/dev/null 2>&1 && { echo "smoke: removing leftover volume cp-vol-$sid"; docker volume rm "cp-vol-$sid" >/dev/null; }
     done
+    docker rm -f "$REDIR" >/dev/null 2>&1
     "${DC[@]}" exec -T worker docker buildx rm -f "$BUILDER" >/dev/null 2>&1
     docker rm -f "buildx_buildkit_${BUILDER}0" >/dev/null 2>&1
     docker volume rm "buildx_buildkit_${BUILDER}0_state" >/dev/null 2>&1
@@ -201,6 +211,8 @@ CADDY_TLS_ISSUER=internal
 EDGE_NET_PREFIX=$EDGE_NET_PREFIX
 SERVICE_BASE_DOMAIN=localhost
 REGISTRY_HOST=localhost:$REG_PORT
+REGISTRY_USER=smoke
+REGISTRY_PASSWORD=$(openssl rand -hex 24)
 BUILDER_NAME=$BUILDER
 ENV
 : >"$TMP/auth.hdr"
@@ -265,6 +277,8 @@ STACK_UP=1
 
 [[ "$(docker inspect -f '{{.State.ExitCode}}' "$("${DC[@]}" ps -aq migrate)")" == 0 ]] || { "${DC[@]}" logs --no-log-prefix migrate | tail -5; die "migrate did not exit 0"; }
 echo "migrate (one-shot): exit 0"
+[[ "$(docker inspect -f '{{.State.ExitCode}}' "$("${DC[@]}" ps -aq registry-auth)")" == 0 ]] || { "${DC[@]}" logs --no-log-prefix registry-auth | tail -5; die "registry-auth did not exit 0"; }
+echo "registry-auth (one-shot htpasswd): exit 0"
 
 # Caddy's local CA root: curl trusts only this, so a passing request proves
 # the certificate chain and the host name.
@@ -317,6 +331,12 @@ for _ in $(seq 1 90); do "${DC[@]}" logs --no-log-prefix worker 2>/dev/null | gr
 up_line="$("${DC[@]}" logs --no-log-prefix worker | grep -m1 '"msg":"worker up"' || true)"
 [[ -n "$up_line" ]] || { "${DC[@]}" logs --tail 30 worker; die "worker did not log worker up"; }
 echo "worker: $(jq -c '{level,msg,taskQueue,temporal,routesDir}' <<<"$up_line")"
+# Read the log once: `grep -q` on a live pipe ends early and, with pipefail,
+# fails the pipeline on the writer's SIGPIPE.
+wlog="$("${DC[@]}" logs --no-log-prefix worker 2>&1)"
+grep -q '"msg":"internal registry login ok"' <<<"$wlog" || { grep -i registry <<<"$wlog" | cut -c1-600; die "the worker did not log internal registry login ok"; }
+grep -q '"msg":"internal registry refuses anonymous requests"' <<<"$wlog" || { grep -i registry <<<"$wlog" | cut -c1-600; die "the worker did not see the registry refuse anonymous requests"; }
+echo "worker: internal registry login ok, anonymous requests refused"
 
 step "Temporal namespace default:"
 "${DC[@]}" exec -T temporal temporal operator namespace describe -n default -o json | jq -c '{name: .namespaceInfo.name, state: .namespaceInfo.state}' \
@@ -462,6 +482,54 @@ for _ in $(seq 1 20); do
 done
 echo "app via Caddy http catch-all -> nginx: $(head -c 200 <<<"$body")"
 [[ "$body" == *"$EXPECT"* ]] || die "app did not answer '$EXPECT' through Caddy and nginx"
+
+# --- the internal registry requires a login (P2-7 fix round, SEC-1) ---------
+# The build above pushed and the deploy pulled with the worker's login. Now
+# the tenant's view: a client config with no credentials (the one image
+# services pull with; not "{}", which would make the CLI ask the platform
+# keychain) and this daemon's endpoint.
+step "internal registry: anonymous pull and redirect probe"
+image="$(jq -r .image <<<"$dep")"
+[[ "$image" == "localhost:$REG_PORT/$SERVICE_ID"* ]] || die "unexpected deployed image '$image'"
+mkdir -p "$TMP/tenant-docker"
+printf '%s\n' '{"auths":{"cp-no-credentials.invalid":{}}}' >"$TMP/tenant-docker/config.json"
+DHOST="${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}"
+tenant_docker() { DOCKER_CONFIG="$TMP/tenant-docker" DOCKER_HOST="$DHOST" docker "$@"; }
+auth_refused() { grep -Eqi 'no basic auth credentials|unauthorized|authentication required' <<<"$1"; }
+if anon="$(tenant_docker pull "$image" 2>&1)"; then die "an anonymous pull of the deployed image succeeded"; fi
+auth_refused "$anon" || die "the anonymous pull failed for another reason: $(tail -1 <<<"$anon")"
+echo "anonymous pull of $image: refused ($(tail -1 <<<"$anon" | cut -c1-160))"
+# Redirector: the smoke Caddy image answers /v2/ and 307s attacker/x's
+# manifests and blobs to the deployed image's repository on the registry.
+repo="${image#localhost:$REG_PORT/}"; repo="${repo%%[:@]*}"
+cat >"$TMP/redir.Caddyfile" <<CADDY
+{
+	admin off
+	auto_https off
+}
+:8080 {
+	@ping path /v2/
+	header @ping Docker-Distribution-API-Version registry/2.0
+	respond @ping 200
+	@m path_regexp m ^/v2/attacker/x/(manifests|blobs)/(.+)\$
+	redir @m http://127.0.0.1:$REG_PORT/v2/$repo/{re.m.1}/{re.m.2} 307
+}
+CADDY
+chmod 644 "$TMP/redir.Caddyfile"
+caddy_image="$(docker inspect -f '{{.Config.Image}}' "$("${DC[@]}" ps -q caddy)")"
+docker run -d --name "$REDIR" -p "127.0.0.1:$REDIR_PORT:8080" --read-only --tmpfs /data --tmpfs /config --cap-drop ALL --security-opt no-new-privileges \
+  -v "$TMP/redir.Caddyfile:/etc/caddy/Caddyfile:ro" "$caddy_image" caddy run --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null \
+  || die "could not start the redirector"
+for _ in $(seq 1 30); do curl -s --max-time 2 -o /dev/null "http://127.0.0.1:$REDIR_PORT/v2/" && break; sleep 1; done
+loc="$(curl -s --max-time 5 -o /dev/null -w '%{http_code} %{redirect_url}' "http://127.0.0.1:$REDIR_PORT/v2/attacker/x/manifests/${image##*:}")"
+[[ "$loc" == "307 http://127.0.0.1:$REG_PORT/v2/$repo/manifests/"* ]] || die "the redirector does not redirect (got '$loc')"
+ref="${image##*/}"; tag="${ref##*:}"; [[ "$ref" == *@* ]] && tag="${ref##*@}"
+probe="127.0.0.1:$REDIR_PORT/attacker/x:$tag"
+if [[ "$ref" == *@* ]]; then probe="127.0.0.1:$REDIR_PORT/attacker/x@$tag"; fi
+if redir_out="$(tenant_docker pull "$probe" 2>&1)"; then die "the redirected anonymous pull read the image"; fi
+auth_refused "$redir_out" || die "the redirected pull failed for another reason: $(tail -1 <<<"$redir_out")"
+echo "redirect probe $probe -> registry: refused ($(tail -1 <<<"$redir_out" | cut -c1-160))"
+docker rm -f "$REDIR" >/dev/null
 
 # --- a failing build in summary mode (Task 7 ruling) -----------------------
 # The build command prints a marker and exits 1 inside BuildKit. In

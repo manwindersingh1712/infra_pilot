@@ -138,6 +138,12 @@ type Builder struct {
 	// scrubbed from prepare's output and never logged.
 	GitHubToken string
 
+	// PushEnv is the docker client env of `docker push`: the registry
+	// context (runtime.Clients.RegistryEnv(), Plan 4 P2-7 fix round, SEC-1),
+	// whose config holds only the internal registry's login. nil pushes with
+	// the operator's env (tests, or a registry without authentication).
+	PushEnv map[string]string
+
 	// Resolver resolves the repo host before every clone (Task 6a SSRF
 	// guard); nil means net.DefaultResolver.
 	Resolver gitsrc.Resolver
@@ -756,7 +762,7 @@ func (b Builder) BuildAndPush(ctx context.Context, s Spec) (_ BuildResult, retEr
 	b.Log.Info("pushing image", "image", s.ImageTag)
 	pctx, cancel := context.WithTimeout(ctx, pushTimeout)
 	defer cancel()
-	if err := b.stream(pctx, "", nil, newStepWriter(sink, "[push]", &sc), "docker", "push", s.ImageTag); err != nil {
+	if err := b.stream(pctx, "", b.PushEnv, newStepWriter(sink, "[push]", &sc), "docker", "push", s.ImageTag); err != nil {
 		if ctx.Err() == nil && pctx.Err() != nil {
 			return BuildResult{}, fmt.Errorf("docker push: timed out after %s", pushTimeout)
 		}

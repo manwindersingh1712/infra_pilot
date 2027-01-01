@@ -7,9 +7,11 @@ import { isLegacyBuildType, isManagedDb } from "../lib/serviceActions";
 import {
   FIELD_LABELS, HELP_BRANCH, HELP_BUILDER, HELP_COMMAND_SECRET, HELP_DOCKERFILE_PATH, HELP_HEALTHCHECK_PATH, HELP_HEALTHCHECK_TIMEOUT,
   HELP_DETECTED_COMMAND, HELP_LEGACY_BUILD_FIELD, HELP_PREDEPLOY, HELP_RESTART, HELP_ROOT_DIRECTORY, HELP_TARGET_PORT, HELP_TARGET_PORT_LEGACY,
-  PREVIEW_SAVED_NOTE, PREVIEW_UNSAVED_NOTE, RESTART_MANAGED, displayValue, formFromService, settingsDiff, settingsError, sourceProblem,
+  EMPTY_SERVICE_NOTE, HELP_IMAGE, PREVIEW_SAVED_NOTE, PREVIEW_UNSAVED_NOTE, RESTART_MANAGED, displayValue, formFromService, settingsDiff, settingsError, sourceProblem,
   type FieldName, type ServiceJSON, type SettingsForm,
 } from "../lib/settings";
+import { imageProblem } from "../lib/imageRef";
+import { color, font, fontSize, inputStyle as tokenInput, noticeStyle, radius, space, buttonStyle } from "../lib/theme";
 import { AmberList, DetectCard } from "./DetectCard";
 import { HelpText } from "./HelpText";
 
@@ -32,28 +34,19 @@ interface ServiceSettingsTabProps {
   onRenamed?: (id: string, name: string) => void;
 }
 
-const inputStyle: React.CSSProperties = {
-  width: "100%",
-  padding: "9px 12px",
-  borderRadius: 6,
-  border: "1px solid rgba(255,255,255,0.1)",
-  fontSize: 13,
-  boxSizing: "border-box",
-  background: "rgba(255,255,255,0.05)",
-  color: "#fff",
-  outline: "none",
-};
+// Design tokens (lib/theme.ts, UI polish next step 1).
+const inputStyle: React.CSSProperties = { ...tokenInput, padding: "9px 12px", fontSize: fontSize.md };
 
 const sectionTitle: React.CSSProperties = {
-  margin: "20px 0 10px",
-  fontSize: 12,
+  margin: `${space.xl}px 0 ${space.md}px`,
+  fontSize: fontSize.sm,
   fontWeight: 600,
-  color: "#9ca3af",
+  color: color.textMuted,
   textTransform: "uppercase",
   letterSpacing: "0.5px",
 };
 
-const help: React.CSSProperties = { marginTop: 5, fontSize: 12, color: "#9ca3af", lineHeight: 1.5 };
+const help: React.CSSProperties = { marginTop: 5, fontSize: fontSize.sm, color: color.textMuted, lineHeight: 1.5 };
 
 // NameSection renames the service (PATCH /services/:id, Plan 4 P2-1). It has
 // its own Rename button: a name is not a build setting and has its own 409.
@@ -99,7 +92,7 @@ function NameSection({ serviceId, name, slug, onRenamed, onSlugChanged }: { serv
   return (
     <div style={{ marginBottom: 8 }} data-testid="settings-name">
       <h3 style={{ ...sectionTitle, marginTop: 0 }}>Service</h3>
-      <label htmlFor="setting-name" style={{ display: "block", fontSize: 12, fontWeight: 500, color: "#e5e7eb", marginBottom: 6 }}>Name</label>
+      <label htmlFor="setting-name" style={{ display: "block", fontSize: 12, fontWeight: 500, color: color.text, marginBottom: 6 }}>Name</label>
       <div style={{ display: "flex", gap: 8 }}>
         <input
           id="setting-name"
@@ -117,14 +110,14 @@ function NameSection({ serviceId, name, slug, onRenamed, onSlugChanged }: { serv
           onKeyDown={(e) => {
             if (e.key === "Enter") void rename();
           }}
-          style={{ ...inputStyle, flex: 1, borderColor: shownProblem || msg?.tone === "error" ? "rgba(239,68,68,0.6)" : "rgba(255,255,255,0.1)" }}
+          style={{ ...inputStyle, flex: 1, borderColor: shownProblem || msg?.tone === "error" ? color.danger : color.border }}
         />
         <button
           type="button"
           data-testid="setting-name-save"
           disabled={!changed || problem !== null || busy}
           onClick={() => void rename()}
-          style={{ padding: "9px 16px", borderRadius: 6, border: "1px solid rgba(255,255,255,0.1)", background: "rgba(255,255,255,0.05)", color: "#e5e7eb", fontSize: 13, cursor: changed && !problem && !busy ? "pointer" : "not-allowed", opacity: changed && !problem && !busy ? 1 : 0.5 }}
+          style={{ ...buttonStyle("secondary", !changed || problem !== null || busy), fontSize: fontSize.md }}
         >
           {busy ? "Renaming…" : "Rename"}
         </button>
@@ -133,7 +126,7 @@ function NameSection({ serviceId, name, slug, onRenamed, onSlugChanged }: { serv
         <div
           role={shownProblem || msg?.tone === "error" ? "alert" : "status"}
           data-testid="setting-name-message"
-          style={{ marginTop: 5, fontSize: 12, color: shownProblem || msg?.tone === "error" ? "#f87171" : "#4ade80" }}
+          style={{ marginTop: 5, fontSize: 12, color: shownProblem || msg?.tone === "error" ? color.dangerText : color.successText }}
         >
           {shownProblem ? shownProblem : msg ? <HelpText text={msg.text} /> : null}
         </div>
@@ -160,6 +153,9 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
   current.current = service.id;
 
   const managed = isManagedDb(service.serviceType);
+  // Plan 4 P2-7: an image service has an image instead of a repo and no
+  // build; an empty service (an app without a repo yet) has no preview.
+  const isImage = service.serviceType === "image";
   const legacy = isLegacyBuildType(service.serviceType);
   // A legacy docker service always builds with its Dockerfile (the builder
   // is forced), so its Builder setting does nothing until conversion
@@ -179,7 +175,7 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
     // A managed database loads the service only for its slug (the Name
     // section); its tab never waits for the load.
     let cancelled = false;
-    getService(projectId, service.id)
+    getService(service.id)
       .then((s) => {
         if (cancelled) return;
         if (!s) {
@@ -210,11 +206,11 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
 
   if (managed) {
     return (
-      <div style={{ padding: 20, fontSize: 13, color: "#e5e7eb" }} data-testid="settings-managed">
+      <div style={{ padding: 20, fontSize: 13, color: color.text }} data-testid="settings-managed">
         {nameSection}
         <h3 style={sectionTitle}>Deploy</h3>
         <div style={{ display: "flex", gap: 12 }}>
-          <span style={{ color: "#9ca3af", minWidth: 120 }}>Restart policy</span>
+          <span style={{ color: color.textMuted, minWidth: 120 }}>Restart policy</span>
           <span>{RESTART_MANAGED}</span>
         </div>
         <p style={help}>Databases have no build or deploy settings.</p>
@@ -223,13 +219,14 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
   }
 
   if (loadError) {
-    return <div role="alert" style={{ padding: 20, color: "#f87171", fontSize: 14 }}>{loadError}</div>;
+    return <div role="alert" style={{ padding: 20, color: color.dangerText, fontSize: 14 }}>{loadError}</div>;
   }
   if (!loaded || !form) {
-    return <div style={{ padding: 40, textAlign: "center", color: "#9ca3af" }}>Loading settings…</div>;
+    return <div style={{ padding: 40, textAlign: "center", color: color.textMuted }}>Loading settings…</div>;
   }
 
   const before = formFromService(loaded);
+  const emptySource = !isImage && loaded.repoUrl === null;
   const patch = settingsDiff(before, form, readOnly);
   const dirty = Object.keys(patch).length > 0;
 
@@ -241,7 +238,7 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
 
   async function save() {
     if (!dirty || !form) return;
-    const missing = sourceProblem(form);
+    const missing = sourceProblem(form, { serviceType: service.serviceType, hadRepo: loaded?.repoUrl != null });
     if (missing) {
       setFieldError(missing);
       return;
@@ -269,25 +266,30 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
   }
 
   // field renders one labelled control with its origin badge, help and error.
-  function field(k: FieldName, opts: { help?: string[]; placeholder?: string; mono?: boolean; disabled?: boolean; multiline?: boolean; choices?: [string, string][] } = {}) {
+  // problem is a live client-side check of the value (P2-7 fix round,
+  // STAFF-6 / PROD-3): it goes through the same error slot (aria-invalid,
+  // error border) and replaces the server's message for the field, so a
+  // refused value shows one message, not two.
+  function field(k: FieldName, opts: { help?: string[]; placeholder?: string; mono?: boolean; disabled?: boolean; multiline?: boolean; choices?: [string, string][]; problem?: string | null } = {}) {
     const badge = originBadge(origin[k]);
     const disabled = opts.disabled || readOnly.has(k) || saving;
-    const err = fieldError?.field === k ? fieldError.text : null;
+    const serverErr = fieldError?.field === k ? fieldError.text : null;
+    const err = opts.problem ?? serverErr;
     const value = form ? displayValue(form, effective, readOnly, k) : "";
     const common = {
       id: `setting-${k}`,
       "data-testid": `setting-${k}`,
       disabled,
       "aria-invalid": err !== null,
-      "aria-describedby": `setting-${k}-help`,
-      style: { ...inputStyle, fontFamily: opts.mono ? "ui-monospace, monospace" : "inherit", opacity: disabled ? 0.6 : 1, borderColor: err ? "rgba(239,68,68,0.6)" : "rgba(255,255,255,0.1)" },
+      "aria-describedby": err ? `setting-${k}-error setting-${k}-help` : `setting-${k}-help`,
+      style: { ...inputStyle, fontFamily: opts.mono ? font.mono : "inherit", opacity: disabled ? 0.6 : 1, borderColor: err ? color.danger : color.border },
     };
     return (
       <div style={{ marginBottom: 16 }}>
-        <label htmlFor={`setting-${k}`} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, fontWeight: 500, color: "#e5e7eb", marginBottom: 6 }}>
+        <label htmlFor={`setting-${k}`} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, fontWeight: 500, color: color.text, marginBottom: 6 }}>
           {FIELD_LABELS[k]}
           {badge && (
-            <span data-testid={`origin-${k}`} style={{ fontSize: 11, padding: "1px 6px", borderRadius: 4, background: "rgba(59,130,246,0.15)", color: "#93c5fd", border: "1px solid rgba(59,130,246,0.3)" }}>
+            <span data-testid={`origin-${k}`} style={{ fontSize: fontSize.xs, padding: "1px 6px", borderRadius: radius.sm, background: color.infoSoft, color: color.infoText, border: "1px solid rgba(59,130,246,0.3)" }}>
               {badge}
             </span>
           )}
@@ -304,7 +306,7 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
           <input {...common} type="text" value={value} placeholder={opts.placeholder} onChange={(e) => set(k, e.target.value)} />
         )}
         {err && (
-          <div role="alert" data-testid={`setting-${k}-error`} style={{ marginTop: 5, fontSize: 12, color: "#f87171" }}>
+          <div id={`setting-${k}-error`} role={opts.problem ? undefined : "alert"} data-testid={`setting-${k}-error`} style={{ marginTop: 5, fontSize: 12, color: color.dangerText }}>
             {err}
           </div>
         )}
@@ -322,33 +324,50 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
   return (
     <div style={{ padding: 20 }} data-testid="settings-tab">
       {nameSection}
-      <h3 style={sectionTitle}>Detection</h3>
-      <DetectCard
-        key={`${service.id}-${previewKey}`}
-        serviceId={service.id}
-        onResult={setPreview}
-        note={PREVIEW_SAVED_NOTE}
-        disabledReason={dirty ? PREVIEW_UNSAVED_NOTE : null}
-      />
-      {info && (info.ignored.length > 0 || info.warnings.length > 0) && (
-        <div style={{ marginTop: 10, fontSize: 12 }} data-testid="settings-notes">
-          <AmberList items={info.warnings} />
-          {info.ignored.length > 0 && <div style={{ ...help, marginTop: 6 }}>Ignored keys: {info.ignored.join(", ")}</div>}
-        </div>
+      {isImage ? (
+        <>
+          <h3 style={sectionTitle}>Source</h3>
+          {field("image", { mono: true, placeholder: "nginx:alpine", help: [HELP_IMAGE], problem: imageProblem(form.image) })}
+        </>
+      ) : (
+        <>
+          {emptySource ? (
+            <div role="note" data-testid="settings-empty-source" style={{ ...noticeStyle("info"), marginTop: space.lg }}>
+              {EMPTY_SERVICE_NOTE}
+            </div>
+          ) : (
+            <>
+              <h3 style={sectionTitle}>Detection</h3>
+              <DetectCard
+                key={`${service.id}-${previewKey}`}
+                serviceId={service.id}
+                onResult={setPreview}
+                note={PREVIEW_SAVED_NOTE}
+                disabledReason={dirty ? PREVIEW_UNSAVED_NOTE : null}
+              />
+            </>
+          )}
+          {info && (info.ignored.length > 0 || info.warnings.length > 0) && (
+            <div style={{ marginTop: 10, fontSize: fontSize.sm }} data-testid="settings-notes">
+              <AmberList items={info.warnings} />
+              {info.ignored.length > 0 && <div style={{ ...help, marginTop: 6 }}>Ignored keys: {info.ignored.join(", ")}</div>}
+            </div>
+          )}
+
+          <h3 style={sectionTitle}>Source</h3>
+          {field("repoUrl", { placeholder: "https://github.com/user/repo", help: ["Public https:// URLs only"] })}
+          {field("branch", { placeholder: "main", help: [HELP_BRANCH] })}
+          {field("rootDirectory", { placeholder: "(repository root)", mono: true, help: [HELP_ROOT_DIRECTORY] })}
+
+          <h3 style={sectionTitle}>Build</h3>
+          {field("builder", { choices: [["auto", "Auto"], ["dockerfile", "Dockerfile"], ["railpack", "Railpack"]], disabled: builderLocked, help: builderLocked ? [HELP_LEGACY_BUILD_FIELD] : [HELP_BUILDER] })}
+          {field("buildCommand", { mono: true, placeholder: "(detected)", help: [HELP_DETECTED_COMMAND, HELP_COMMAND_SECRET] })}
+          {field("dockerfilePath", { mono: true, placeholder: "Dockerfile", help: [HELP_DOCKERFILE_PATH] })}
+        </>
       )}
 
-      <h3 style={sectionTitle}>Source</h3>
-      {field("repoUrl", { placeholder: "https://github.com/user/repo", help: ["Public https:// URLs only"] })}
-      {field("branch", { placeholder: "main", help: [HELP_BRANCH] })}
-      {field("rootDirectory", { placeholder: "(repository root)", mono: true, help: [HELP_ROOT_DIRECTORY] })}
-
-      <h3 style={sectionTitle}>Build</h3>
-      {field("builder", { choices: [["auto", "Auto"], ["dockerfile", "Dockerfile"], ["railpack", "Railpack"]], disabled: builderLocked, help: builderLocked ? [HELP_LEGACY_BUILD_FIELD] : [HELP_BUILDER] })}
-      {field("buildCommand", { mono: true, placeholder: "(detected)", help: [HELP_DETECTED_COMMAND, HELP_COMMAND_SECRET] })}
-      {field("dockerfilePath", { mono: true, placeholder: "Dockerfile", help: [HELP_DOCKERFILE_PATH] })}
-
       <h3 style={sectionTitle}>Deploy</h3>
-      {field("startCommand", { mono: true, placeholder: "(detected)", help: [HELP_DETECTED_COMMAND, HELP_COMMAND_SECRET] })}
+      {!isImage && field("startCommand", { mono: true, placeholder: "(detected)", help: [HELP_DETECTED_COMMAND, HELP_COMMAND_SECRET] })}
       {field("preDeployCommand", { mono: true, multiline: true, placeholder: "npm run migrate", help: [HELP_PREDEPLOY, HELP_COMMAND_SECRET] })}
       {field("healthcheckPath", { mono: true, placeholder: "/health", help: [HELP_HEALTHCHECK_PATH] })}
       {field("healthcheckTimeout", { placeholder: "60", help: [HELP_HEALTHCHECK_TIMEOUT] })}
@@ -357,42 +376,42 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
       {field("targetPort", { placeholder: "(PORT, 8080)", disabled: legacy, help: legacy ? [HELP_TARGET_PORT_LEGACY] : [HELP_TARGET_PORT] })}
 
       <h3 style={sectionTitle}>Networking</h3>
-      <div style={{ fontSize: 13, color: "#e5e7eb", display: "grid", gridTemplateColumns: "auto 1fr", gap: "6px 12px", marginBottom: 16 }}>
-        <span style={{ color: "#9ca3af" }}>Public URL</span>
+      <div style={{ fontSize: 13, color: color.text, display: "grid", gridTemplateColumns: "auto 1fr", gap: "6px 12px", marginBottom: 16 }}>
+        <span style={{ color: color.textMuted }}>Public URL</span>
         {publicUrl ? (
-          <a href={publicUrl} target="_blank" rel="noopener noreferrer" style={{ color: "#a78bfa" }}>{publicUrl}</a>
+          <a href={publicUrl} target="_blank" rel="noopener noreferrer" style={{ color: color.accentText }}>{publicUrl}</a>
         ) : (
-          <span style={{ color: "#6b7280" }}>Deploy the service to get one.</span>
+          <span style={{ color: color.textSubtle }}>Deploy the service to get one.</span>
         )}
-        <span style={{ color: "#9ca3af" }}>Private domain</span>
+        <span style={{ color: color.textMuted }}>Private domain</span>
         {loaded?.slug ? (
           <span data-testid="private-domain">
-            <code style={{ color: "#e5e7eb" }}>{privateDomain(loaded.slug)}</code>
-            <span style={{ display: "block", color: "#6b7280", fontSize: 12, marginTop: 2 }}>
+            <code style={{ color: color.text }}>{privateDomain(loaded.slug)}</code>
+            <span style={{ display: "block", color: color.textSubtle, fontSize: 12, marginTop: 2 }}>
               Other services in this project reach it at this name, on the port the app listens on. Not reachable from outside the project.
             </span>
-            <span data-testid="private-domain-note" style={{ display: "block", color: "#6b7280", fontSize: 12, marginTop: 2 }}>
+            <span data-testid="private-domain-note" style={{ display: "block", color: color.textSubtle, fontSize: 12, marginTop: 2 }}>
               Active once the service is deployed under this name. If it was last deployed before private domains were added, or renamed since, deploy it again.
             </span>
           </span>
         ) : (
-          <span style={{ color: "#6b7280" }}>Loading…</span>
+          <span style={{ color: color.textSubtle }}>Loading…</span>
         )}
       </div>
 
-      <div style={{ position: "sticky", bottom: 0, padding: "12px 0", background: "#0a0a0a", display: "flex", gap: 8, alignItems: "center", justifyContent: "flex-end", borderTop: "1px solid rgba(255,255,255,0.08)" }}>
+      <div style={{ position: "sticky", bottom: 0, padding: "12px 0", background: color.bg, display: "flex", gap: 8, alignItems: "center", justifyContent: "flex-end", borderTop: `1px solid ${color.border}` }}>
         {/* The save result sits next to Save, where the user is looking (PROD-2 c). */}
         {banner && (
           <div
             role={banner.tone === "error" ? "alert" : "status"}
             data-testid="settings-banner"
-            style={{ flex: 1, fontSize: 13, lineHeight: 1.4, color: banner.tone === "error" ? "#f87171" : "#4ade80" }}
+            style={{ flex: 1, fontSize: 13, lineHeight: 1.4, color: banner.tone === "error" ? color.dangerText : color.successText }}
           >
             {banner.text}
           </div>
         )}
         {!banner && fieldError && (
-          <div role="alert" style={{ flex: 1, fontSize: 13, color: "#f87171" }}>
+          <div role="alert" style={{ flex: 1, fontSize: 13, color: color.dangerText }}>
             {FIELD_LABELS[fieldError.field]}: see the message under the field.
           </div>
         )}
@@ -404,7 +423,7 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
             setFieldError(null);
             setBanner(null);
           }}
-          style={{ padding: "9px 16px", borderRadius: 6, border: "1px solid rgba(255,255,255,0.1)", background: "rgba(255,255,255,0.05)", color: "#e5e7eb", fontSize: 13, cursor: dirty ? "pointer" : "not-allowed", opacity: dirty ? 1 : 0.5 }}
+          style={{ ...buttonStyle("secondary", !dirty || saving), fontSize: fontSize.md }}
         >
           Discard
         </button>
@@ -413,7 +432,7 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
           data-testid="settings-save"
           disabled={!dirty || saving}
           onClick={() => void save()}
-          style={{ padding: "9px 18px", borderRadius: 6, border: "none", background: "linear-gradient(135deg, #8b5cf6, #7c3aed)", color: "#fff", fontSize: 13, fontWeight: 500, cursor: dirty && !saving ? "pointer" : "not-allowed", opacity: dirty && !saving ? 1 : 0.5 }}
+          style={{ ...buttonStyle("primary", !dirty || saving), fontSize: fontSize.md }}
         >
           {saving ? "Saving…" : "Save"}
         </button>

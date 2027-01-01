@@ -204,7 +204,14 @@ func deploy(ctx workflow.Context, job store.Job) (stage, error) {
 			return st, err
 		}
 		var err error
-		if job, err = buildStep(ctx, job); err != nil {
+		if job.ServiceType == store.TypeImage &&
+			workflow.GetVersion(ctx, "image-service", workflow.DefaultVersion, imageServiceVersion) >= imageServiceVersion {
+			// Plan 4 P2-7: a public image is pulled (and pinned), not built.
+			job, err = pullStep(ctx, job)
+		} else {
+			job, err = buildStep(ctx, job)
+		}
+		if err != nil {
 			return st, err
 		}
 	}

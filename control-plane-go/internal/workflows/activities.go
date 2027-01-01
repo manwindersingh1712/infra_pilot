@@ -32,12 +32,25 @@ import (
 
 // ContainerRuntime is implemented by runtime.Docker.
 type ContainerRuntime interface {
+	// Pull pulls a worker-chosen image (built, managed, probe).
 	Pull(ctx context.Context, image string) error
+	// PullTenant pulls an image service's image with no credentials (Plan 4
+	// P2-7 fix round, SEC-1/SEC-2).
+	PullTenant(ctx context.Context, image string) error
+	// CheckRegistryProtected is nil when the internal registry refuses an
+	// anonymous request (runtime.ErrRegistryOpen when it serves it).
+	CheckRegistryProtected(ctx context.Context) error
+	// RepoDigests lists the local image's "<name>@sha256:<hex>" digests
+	// (Plan 4 P2-7 pins an image service's deployment to one).
+	RepoDigests(ctx context.Context, image string) ([]string, error)
 	DetectContainerPort(ctx context.Context, image string) (int, error)
 	// ExposedPorts lists the image's EXPOSEd ports, sorted, without duplicates.
 	ExposedPorts(ctx context.Context, image string) ([]int, error)
 	Run(ctx context.Context, spec runtime.RunSpec) (string, error)
 	Remove(ctx context.Context, name string) error
+	// RemoveWithVolumes also removes the container's anonymous volumes
+	// (image services, SEC-3).
+	RemoveWithVolumes(ctx context.Context, name string) error
 	EnsureNetwork(ctx context.Context, name string) error
 	VolumeExists(ctx context.Context, name string) bool
 	CreateVolume(ctx context.Context, name string) error
@@ -65,6 +78,9 @@ type ContainerRuntime interface {
 	Exec(ctx context.Context, container string, cmd []string) error
 	// RemoveServiceContainers removes every container labelled with the service id.
 	RemoveServiceContainers(ctx context.Context, serviceID string) error
+	// RemoveServiceContainersWithVolumes is the same with their anonymous
+	// volumes (image services, SEC-3).
+	RemoveServiceContainersWithVolumes(ctx context.Context, serviceID string) error
 	// UsedPorts always returns a usable (possibly empty) map; a non-nil error
 	// means the docker scan failed and the map may be incomplete.
 	UsedPorts(ctx context.Context) (map[int]bool, error)
@@ -147,6 +163,9 @@ type Activities struct {
 	// summary mode: only Infra Pilot's own [info]/[hint]/[error] lines
 	// (Task 7 ruling 2).
 	BuildLogsFull bool
+	// Resolver resolves an image service's registry host before every pull
+	// (Plan 4 P2-7, SEC-5); nil means net.DefaultResolver.
+	Resolver gitsrc.Resolver
 }
 
 type ClaimInput struct{ DeploymentID, From, To string }
@@ -823,14 +842,37 @@ func (a *Activities) RetirePrevious(ctx context.Context, in RetireInput) error {
 	if err != nil {
 		return err
 	}
+	if len(old) == 0 {
+		return nil
+	}
+	remove, err := a.containerRemover(ctx, in.ServiceID)
+	if err != nil {
+		return err
+	}
 	ids := make([]string, 0, len(old))
 	for _, d := range old {
-		if err := a.Docker.Remove(ctx, ContainerName(d.ID)); err != nil {
+		if err := remove(ctx, ContainerName(d.ID)); err != nil {
 			return err
 		}
 		ids = append(ids, d.ID)
 	}
 	return a.Store.MarkStopped(ctx, ids)
+}
+
+// containerRemover is how a service's retired containers go: an image
+// service's with their anonymous volumes (`docker rm -f -v`, Plan 4 P2-7 fix
+// round, SEC-3: image services are Go-only, so the Node-era reason to keep
+// anonymous volumes does not apply), every other service's without (backlog:
+// app containers join the anonymous-volume prune item).
+func (a *Activities) containerRemover(ctx context.Context, serviceID string) (func(context.Context, string) error, error) {
+	svc, err := a.Store.GetServiceAnyState(ctx, serviceID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	if err == nil && svc.ServiceType == store.TypeImage {
+		return a.Docker.RemoveWithVolumes, nil
+	}
+	return a.Docker.Remove, nil
 }
 
 // RunContainer starts the deployment's container. A non-retryable failure
@@ -927,7 +969,15 @@ func (a *Activities) runContainer(ctx context.Context, in RunInput) (RunResult, 
 		if err := spec.Validate(); err != nil {
 			return RunResult{}, temporal.NewNonRetryableApplicationError(err.Error(), "InvalidSpec", nil)
 		}
-		if err := a.Docker.Pull(ctx, spec.Image); err != nil {
+		pull := a.Docker.Pull
+		if job.ServiceType == store.TypeImage {
+			// SEC-5 (P2-7): the registry host is guarded before every pull;
+			// the fix round adds the open-registry check and the tenant
+			// client context (SEC-1/SEC-2), also for docker run itself.
+			pull = func(ctx context.Context, image string) error { return a.pullGuarded(ctx, job.ServiceID, image) }
+			spec.Tenant = true
+		}
+		if err := pull(ctx, spec.Image); err != nil {
 			return RunResult{}, err
 		}
 		if appPort == 0 {

@@ -865,3 +865,43 @@ func TestSweepDetectDirs(t *testing.T) {
 	}
 	sweepDetectDirs(slog.New(slog.NewTextHandler(&buf, nil)), filepath.Join(wd, "missing")) // no panic, no error
 }
+
+type fakeRegistryChecker struct{ login, open error }
+
+func (f fakeRegistryChecker) CheckRegistryLogin(context.Context) error     { return f.login }
+func (f fakeRegistryChecker) CheckRegistryProtected(context.Context) error { return f.open }
+
+// Plan 4 P2-7 fix round (SEC-1): the login check is fatal outside
+// development, a WARN in development; an open registry is a WARN.
+func TestCheckRegistry(t *testing.T) {
+	prod := config.Config{AppEnv: "production", RegistryHost: "localhost:5001", RegistryUser: "cp", RegistryPassword: "x"}
+	dev := prod
+	dev.AppEnv = "development"
+	noCreds := dev
+	noCreds.RegistryUser, noCreds.RegistryPassword = "", ""
+	for _, c := range []struct {
+		name    string
+		cfg     config.Config
+		chk     fakeRegistryChecker
+		wantErr bool
+		wantLog string
+	}{
+		{"prod ok", prod, fakeRegistryChecker{}, false, "internal registry refuses anonymous requests"},
+		{"prod login refused", prod, fakeRegistryChecker{login: runtime.ErrRegistryLogin}, true, ""},
+		{"dev login refused", dev, fakeRegistryChecker{login: runtime.ErrRegistryLogin}, false, "login check failed"},
+		{"dev without credentials", noCreds, fakeRegistryChecker{open: runtime.ErrRegistryOpen}, false, "image services are refused"},
+		{"prod open registry", prod, fakeRegistryChecker{open: runtime.ErrRegistryOpen}, false, "serves anonymous requests"},
+	} {
+		var buf bytes.Buffer
+		err := checkRegistry(context.Background(), slog.New(slog.NewTextHandler(&buf, nil)), c.cfg, c.chk)
+		if (err != nil) != c.wantErr {
+			t.Errorf("%s: err %v", c.name, err)
+		}
+		if c.wantLog != "" && !strings.Contains(buf.String(), c.wantLog) {
+			t.Errorf("%s: log %s", c.name, buf.String())
+		}
+		if strings.Contains(buf.String(), "RegistryPassword") || (c.cfg.RegistryPassword != "" && strings.Contains(buf.String(), "password=")) {
+			t.Errorf("%s: log mentions the password: %s", c.name, buf.String())
+		}
+	}
+}

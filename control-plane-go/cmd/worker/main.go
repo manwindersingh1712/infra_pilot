@@ -63,6 +63,11 @@ func run(cfg config.Config, logger *slog.Logger) error {
 	if err := checkLegacyVolumeRoot(cfg.LegacyVolumeRoot); err != nil {
 		return err
 	}
+	// P2-7 fix round (SEC-1): outside development the internal registry
+	// requires a login.
+	if err := cfg.RequireRegistryCredentials(); err != nil {
+		return err
+	}
 	sigCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 	ctx, cancel := context.WithCancel(sigCtx)
@@ -150,7 +155,19 @@ func run(cfg config.Config, logger *slog.Logger) error {
 
 	m := metrics.NewWorker()
 	runner := runtime.ExecRunner{}
-	docker := runtime.Docker{R: runner, Limits: limits, Nginx: cfg.NginxContainer, ProbeImage: cfg.ProbeImage}
+	// The docker client contexts (Plan 4 P2-7 fix round, SEC-1/SEC-2).
+	clients, err := runtime.NewClients(ctx, runner, runtime.ClientsOptions{RegistryHost: cfg.RegistryHost,
+		User: cfg.RegistryUser, Password: cfg.RegistryPassword, Getenv: os.Getenv})
+	if err != nil {
+		cancel()
+		return err
+	}
+	defer func() { _ = clients.Close() }()
+	docker := runtime.Docker{R: runner, Limits: limits, Nginx: cfg.NginxContainer, ProbeImage: cfg.ProbeImage, Clients: clients}
+	if err := checkRegistry(ctx, logger, cfg, docker); err != nil {
+		cancel()
+		return err
+	}
 	// The installation's label on one-shot containers, so the startup sweep
 	// removes only this stack's leftovers on a shared Docker host (R2-2).
 	if docker.Stack, err = stackID(cfg.DatabaseURL); err != nil {
@@ -172,6 +189,7 @@ func run(cfg config.Config, logger *slog.Logger) error {
 		cancel()
 		return err
 	}
+	imageBuilder.PushEnv = clients.RegistryEnv()
 	streamer := runtime.NewStreamer(ctx, rdb, logger)
 	acts, err := newActivities(activityDeps{
 		Store:   st,

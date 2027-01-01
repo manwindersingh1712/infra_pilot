@@ -12,6 +12,16 @@ services:
     volumes:
       - cp_pgdata:/var/lib/postgresql/data
 
+  # The internal registry holds every tenant's built image, so it requires a
+  # login (Plan 4 P2-7 fix round, SEC-1): one htpasswd account, generated from
+  # REGISTRY_USER/REGISTRY_PASSWORD by `go run ./cmd/migrate registry-htpasswd`
+  # into infra/registry/auth/htpasswd (gitignored; never committed). The
+  # worker pushes and pulls with that login from its own client config; image
+  # services pull with none, so a registry redirect to this registry gets 401.
+  # Dev: generate the file BEFORE recreating this container (runbook
+  # prod-compose.md "Internal registry authentication"); without it the
+  # registry does not start. Never put registry credentials in the daemon's
+  # or containerd's config (daemon.json, hosts.toml).
   registry:
     image: registry:2
     container_name: cp_registry
@@ -19,9 +29,25 @@ services:
       - "127.0.0.1:5001:5000"
     environment:
       REGISTRY_STORAGE_DELETE_ENABLED: "true"
+      REGISTRY_AUTH: htpasswd
+      REGISTRY_AUTH_HTPASSWD_REALM: Infra Pilot registry
+      REGISTRY_AUTH_HTPASSWD_PATH: /auth/htpasswd
     volumes:
       - registry_data:/var/lib/registry
-  
+      # The htpasswd file itself, never created by Docker (RR-4): without it
+      # `up` fails with "bind source path does not exist" and the running
+      # cp_registry is left as it was, instead of a new registry that exits at
+      # once. Write it with `go run ./cmd/migrate registry-htpasswd` (runbook
+      # "Development stack rollout"); after rewriting it, `docker compose
+      # restart registry`. The prod overlay replaces this list.
+      - type: bind
+        source: ./infra/registry/auth/htpasswd
+        target: /auth/htpasswd
+        read_only: true
+        bind:
+          create_host_path: false
+
+
   nginx:
     image: nginx:alpine
     container_name: cp_nginx

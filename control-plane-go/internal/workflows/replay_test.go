@@ -26,8 +26,13 @@ const recordedHistory = "testdata/deploy_history_predeploy.json"
 //     (WaitHealthy returns a WaitResult; its port is routed and stored);
 //   - deploy_history_predeploy.json: "predeploy" version 1 (PreDeploy before
 //     RunContainer; WaitInput carries the health check path and timeout).
+//   - deploy_history_image_service.json: an image service, "image-service"
+//     version 1 (PullImage and MarkBuilt instead of the build; Plan 4 P2-7).
 var replayedHistories = []string{"testdata/deploy_history.json", "testdata/deploy_history_build_info.json",
-	"testdata/deploy_history_port_discovery.json", recordedHistory}
+	"testdata/deploy_history_port_discovery.json", recordedHistory, imageHistory}
+
+// imageHistory is the file TestE2ERecordImageDeployHistory writes.
+const imageHistory = "testdata/deploy_history_image_service.json"
 
 // TestDeployWorkflowReplay replays every recorded history against the current
 // DeployWorkflow. It needs no server. A failure means the workflow code

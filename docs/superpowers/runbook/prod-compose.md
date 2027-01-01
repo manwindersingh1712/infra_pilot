@@ -21,7 +21,8 @@ alias dcp='docker compose -f docker-compose.yml -f docker-compose.prod.yml --env
 | nginx | none | Tenant apps at `http://<serviceId>.<SERVICE_BASE_DOMAIN>/` through Caddy (wildcard DNS). Route files live in the `nginx_routes` volume, written by the worker. |
 | api | none | Reached only by Caddy over the `edge` network. `TRUSTED_PROXIES` is Caddy's /32 and `CORS_ORIGINS` is `https://APP_HOST` (both set by the compose file), so rate limits key on the real client. Read-only rootfs, all caps dropped. |
 | worker | none | Mounts `/var/run/docker.sock`: root-equivalent on the host (spec §12). Read-only rootfs, all caps dropped; writable: `/work` (clones), `/root/.docker` (buildx builder list), `/routes`, `/tmp` (a `noexec` tmpfs). Carries the pinned Railpack CLI (`/usr/local/bin/railpack`) and its mise (`/opt/railpack/mise-<ver>`); see "Railpack toolchain". Run one worker per `BUILD_WORKDIR` (`/work/builds`): the startup sweep removes the `detect-*` preview dirs there. |
-| registry | `127.0.0.1:5001` | Loopback on purpose: the worker's `docker push` and app image pulls run in the host daemon, which reaches the registry through this port. |
+| registry | `127.0.0.1:5001` | Loopback on purpose: the worker's `docker push` and app image pulls run in the host daemon, which reaches the registry through this port. Requires a login (htpasswd, `REGISTRY_USER`/`REGISTRY_PASSWORD`; see "Internal registry authentication"). |
+| registry-auth | none | One-shot before the registry: writes the htpasswd file (bcrypt) from `REGISTRY_USER`/`REGISTRY_PASSWORD` into the `registry_auth` volume. No network, no capabilities. |
 | temporal-ui | `127.0.0.1:8233` | No authentication. SSH tunnel only (below). |
 | postgres, redis, clickhouse, temporal | none | Compose network only. Temporal stores its data in the shared Postgres (`temporal`, `temporal_visibility` databases). |
 | migrate | none | One-shot `migrate up`; the API and worker start only after it exits 0. |
@@ -33,6 +34,7 @@ Metrics: the API on `:9090` and the worker on `:9091` inside the compose network
 1. `cp .env.production.example .env.production && chmod 600 .env.production`, then fill in every value (the secrets ship empty; `dcp config` refuses to run until the Postgres and ClickHouse passwords are set, and the API/worker refuse an empty `JWT_SECRET` or `ENV_ENCRYPTION_KEY`):
    - `POSTGRES_PASSWORD`, `CLICKHOUSE_PASSWORD`: `openssl rand -hex 24` (hex: the password goes into `DATABASE_URL` unescaped).
    - `JWT_SECRET`, `ENV_ENCRYPTION_KEY`: `openssl rand -base64 32`. Store `ENV_ENCRYPTION_KEY` in your password manager now; without it stored env vars and managed-DB passwords cannot be decrypted.
+   - `REGISTRY_USER` (e.g. `infrapilot`) and `REGISTRY_PASSWORD`: `openssl rand -hex 24` (16 to 72 printable characters, no spaces). The worker refuses to start outside development without them.
    - `API_HOST`, `APP_HOST`, `ACME_EMAIL`, `SERVICE_BASE_DOMAIN` as described in the file. `CORS_ORIGINS` and `TRUSTED_PROXIES` are set by the compose file; do not set them here.
 2. `dcp config >/dev/null && echo CONFIG_OK` (a missing required value fails here, before anything starts).
 3. `dcp up -d --build`. Order: postgres (healthy) -> migrate (exits 0) and temporal (auto-setup creates its databases and the `default` namespace, then healthy) -> api, worker, caddy.
@@ -42,6 +44,7 @@ Metrics: the API on `:9090` and the worker on `:9091` inside the compose network
    curl -s https://$API_HOST/readyz                # {"ok":true} (valid Let's Encrypt certificate)
    curl -sI https://$APP_HOST/ | head -1           # HTTP/2 200
    dcp logs worker | grep -m1 '"msg":"worker up"'
+   dcp logs worker | grep -E -m2 'internal registry (login ok|refuses anonymous requests)'   # both lines
    dcp exec temporal temporal operator namespace describe -n default
    dcp logs caddy | grep -i 'certificate obtained'  # one line per host on the first start
    ```
@@ -91,6 +94,58 @@ Builds need outbound HTTPS. The host egress firewall (FS-6, before the first VM 
 - Image build of the worker itself: `github.com` (railpack and mise releases) and the Alpine mirrors.
 
 **Full build logs stay off in production until this firewall exists** (Plan 4 Task 7, Task 6a SEC-5). BuildKit egress (`RUN curl http://169.254.169.254/...`, `ADD http://10.x/...`) is not covered by the clone guard, and a full build log would make the answers readable. The worker's `BUILD_LOGS` defaults to on only with `APP_ENV=development`, and config refuses `BUILD_LOGS=true` with any other `APP_ENV`: do not try to set it in `.env.production`. Production runs in **summary mode** instead (the worker logs `build logs: summary mode` at startup): each build attempt writes one `[info] Build output is turned off on this server; only hints and the failure reason are shown.` line, the hints Infra Pilot wrote or matched, and the `[error]` sentence (fixed text, code in brackets), so users see why a deployment failed. The API (with `APP_ENV=production`) also serves only build lines starting `[info] `, `[hint] ` or `[error] `. The full reason and stderr stay in the Temporal UI (`deploy-<deploymentId>`) and the worker log. Lifting the gate (`BUILD_LOGS_EGRESS_FIREWALL=confirmed` on worker and API) is a CTO decision at the FS-6 firewall task; the criteria (firewall live for buildkitd, prepare and tenants; SEC-Q1 closed; a smoke probe; the stream-cap fix; Security sign-off) are in decisions.md "Plan 4 Task 7 rulings", ruling 5.
+
+## Internal registry authentication
+
+Plan 4 P2-7 fix round (SEC-1). The registry holds every tenant's built images. An image service makes the host daemon pull a reference the tenant chose, and a public registry the tenant controls can answer with a redirect to `127.0.0.1:5001/<another service>/...`; the daemon follows it. So the registry requires a login and the worker uses three docker client configs (`DOCKER_CONFIG`, in a 0700 temp dir the worker creates at startup and removes on shutdown):
+
+- **tenant**: a config with no credentials (`{"auths":{"cp-no-credentials.invalid":{}}}`; not `{}`, with which the docker CLI falls back to the platform credential store). Every image-service pull uses it (the deploy's pull, the run and the pre-deploy command), so a redirect to the registry is answered 401.
+- **registry**: `config.json` (0600) with the registry login only; `docker push` and pulls of `REGISTRY_HOST` images.
+- **operator**: the worker's own config; buildx, managed-database images and `PROBE_IMAGE` pulls.
+
+The tenant and registry configs pin `DOCKER_HOST` to the current context's endpoint (unix, ssh or npipe; a tcp endpoint with TLS material is refused, so set `DOCKER_HOST` explicitly for one). Never put the registry login in the daemon's `daemon.json`, `/etc/docker/certs.d` or a containerd `hosts.toml`: daemon-wide credentials would be sent for the tenant's redirected pull too.
+
+Before every image-service pull the worker checks that the registry refuses an anonymous request. If it answers one, the deployment fails without a retry (`image_services_unavailable`, build log: "Image services are turned off on this server until its internal registry requires authentication.") and the worker logs an ERROR. At startup the worker logs in (`internal registry login ok`; a refused login is fatal outside development, a WARN in development) and logs whether anonymous requests are refused.
+
+**Upgrading an existing host** (before this release the registry had no login): add `REGISTRY_USER` and `REGISTRY_PASSWORD` to `.env.production`, then `dcp up -d --build`. registry-auth writes the file, the registry and the worker are recreated with it; images already in `registry_data` stay. Check the two worker lines above, and `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:5001/v2/` on the host answers `401`.
+
+**Changing the password**: edit it in `.env.production`, `dcp up -d` (registry-auth rewrites the file, the worker is recreated with the new value), then `dcp restart registry` (the registry reads the file at start).
+
+**Never `docker login` into the worker's own docker config** (the operator config: `~/.docker` of the user running `go run ./cmd/worker`, or the prod `worker_docker_config` volume), not for Docker Hub's rate limit, not for ghcr.io (review RR-1). buildx runs in that context and BuildKit pulls a tenant Dockerfile's `FROM` images with its logins, so a tenant could build `FROM` your private images. The registry login lives only in the worker's own registry config; a login for base images waits for the backlog item "buildx with a no-login docker config".
+
+**Development stack rollout** (a separate, approved step; the dev `cp_registry` is recreated, its images stay in its volume):
+
+> **Until this rollout is done, never run a bare `docker compose up -d` in `control-plane-go/`** (review RR-4). The base compose file now starts the registry with authentication and bind-mounts `infra/registry/auth/htpasswd` with `create_host_path: false`: without that file a bare `up` fails with `bind source path does not exist` and leaves the old `cp_registry` running; with the file but without the worker's credentials, the registry is recreated with auth and every build push and built-image pull fails. Name the services instead (`docker compose up -d postgres redis clickhouse nginx temporal`), and do not write the htpasswd file except in step 3 below. **Never `docker compose down -v`**: the `registry_data` volume holds every built image (and the database and logs volumes go with it).
+
+1. Stop the dev worker (Ctrl-C on `go run ./cmd/worker`). Record what runs and what the registry holds (the registry is still open, so the catalog needs no login):
+
+   ```bash
+   cd control-plane-go
+   test ! -e infra/registry/auth/htpasswd || echo "htpasswd already exists: check who wrote it"
+   docker ps --filter name='^cp-' --format '{{.Names}} {{.ID}} {{.Status}}' | sort > /tmp/cp-before-ps.txt
+   curl -s 'http://127.0.0.1:5001/v2/_catalog?n=1000' > /tmp/cp-before-catalog.json
+   docker inspect -f '{{range .Mounts}}{{.Name}} {{end}}' cp_registry   # control-plane_registry_data
+   ```
+2. Add `REGISTRY_USER=infrapilot` and `REGISTRY_PASSWORD=<openssl rand -hex 24>` to `control-plane-go/.env` (in development the worker only WARNs without them, and image services are then refused).
+3. `go run ./cmd/migrate registry-htpasswd` (writes `infra/registry/auth/htpasswd`, mode 0600, git-ignored; the password is never printed). `test -s infra/registry/auth/htpasswd` must succeed.
+4. `docker compose up -d registry` (only the registry: recreates `cp_registry` with `REGISTRY_AUTH=htpasswd` and the same `registry_data` volume); `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:5001/v2/` answers `401`.
+5. Check nothing else changed and the stored images are still served:
+
+   ```bash
+   docker ps --filter name='^cp-' --format '{{.Names}} {{.ID}} {{.Status}}' | sort | diff /tmp/cp-before-ps.txt -   # same names and IDs (uptimes differ)
+   docker inspect -f '{{range .Mounts}}{{.Name}} {{end}}' cp_registry   # still control-plane_registry_data
+   # The password is read without echo and passed to curl on stdin (-K -), never in argv.
+   read -r -p 'registry user: ' RU; read -rs -p 'registry password: ' RP; echo
+   printf 'user = "%s:%s"\n' "$RU" "$RP" | curl -s -K - 'http://127.0.0.1:5001/v2/_catalog?n=1000' > /tmp/cp-after-catalog.json
+   unset RP
+   diff /tmp/cp-before-catalog.json /tmp/cp-after-catalog.json && echo "catalog unchanged"
+   ```
+
+   The app containers (`cp-<deploymentId>`) keep running: only `cp_registry` was recreated. Then start the worker again and check for `internal registry login ok` and `internal registry refuses anonymous requests`; redeploy one app and one image service.
+
+**Changing the dev password**: edit `.env`, rerun `go run ./cmd/migrate registry-htpasswd`, then `docker compose restart registry` (the file is bind-mounted; the registry reads it at start), then restart the worker.
+
+**Rollback (development)**: stop the worker, remove the three `REGISTRY_AUTH*` lines and the htpasswd bind mount from a local copy of `docker-compose.yml` (or check out the previous revision), `docker compose -f <that copy> up -d registry`, start the worker (it WARNs and image services are refused while the registry is open). The rollback lasts only until the next `up` of the registry from the repo's `docker-compose.yml` (a bare `docker compose up -d` included), which applies authentication again; to stay rolled back, also move `infra/registry/auth/htpasswd` away, so that such an `up` fails loudly instead. Production has no rollback short of the previous release: the registry must not serve anonymous requests while image services exist.
 
 ## Migrations
 
@@ -167,6 +222,7 @@ dcp exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -Fc temporal_visibility'
 Also back up, off the host:
 - `.env.production`, above all `ENV_ENCRYPTION_KEY`: without it the stored env vars and generated managed-DB passwords in the dump cannot be decrypted. Keep a copy in a password manager, separate from the dumps.
 - the `caddy_data` volume (certificates and ACME account; Caddy can re-issue them, but Let's Encrypt rate limits apply);
+- `REGISTRY_PASSWORD` lives in `.env.production`; the `registry_auth` volume is regenerated from it on every `up`.
 - if you need them: the `registry_data` volume (images can be rebuilt by redeploying), the managed services' `cp-vol-<serviceId>` volumes (`docker run --rm -v cp-vol-<id>:/v:ro -v "$PWD":/b alpine tar czf /b/cp-vol-<id>.tgz -C /v .`) and `clickhouse_data` (historical logs). Route files are regenerated by deploys.
 
 ### Restore

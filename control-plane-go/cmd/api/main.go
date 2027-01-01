@@ -175,6 +175,8 @@ func run(cfg config.Config, logger *slog.Logger) error {
 		BuildLogsFull: cfg.IsDevelopment(),
 		// GET /services/{id}/connect adds the 127.0.0.1 URL (Plan 4 P2-5).
 		ExposeManagedPorts: cfg.ExposeManagedPorts,
+		// Image services never name the internal registry (Plan 4 P2-7).
+		RegistryHost: cfg.RegistryHost,
 	})
 	addr := listenAddr(cfg.IsDevelopment(), cfg.APIPort)
 	if cfg.IsDevelopment() {

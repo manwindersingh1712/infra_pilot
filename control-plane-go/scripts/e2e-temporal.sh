@@ -20,6 +20,8 @@
 # fresh real DeployWorkflow run (RECORD_DEPLOY_HISTORY=1). RECORD_DETECT_HISTORY=1 in the environment rewrites
 # internal/workflows/testdata/detect_history.json (detectHistory) from a fresh DetectWorkflow run (Plan 4 Task 11);
 # RECORD_DETECT_FAILED_HISTORY=1 rewrites detect_history_failed.json (its error path).
+# RECORD_IMAGE_HISTORY=1 rewrites deploy_history_image_service.json from an image service's DeployWorkflow run
+# (Plan 4 P2-7, "image-service" version 1).
 #
 # Environment (optional):
 #   E2E_PROJECT        name prefix (default t27e2e; never control-plane / cp)

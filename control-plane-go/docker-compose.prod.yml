@@ -15,6 +15,10 @@
 #   app containers' image pulls run in the HOST Docker daemon, which reaches the
 #   registry through that published port, not through the compose network.
 #   Loopback publishing is LAN-safe only from Docker Engine 28.0 (runbook).
+# - The registry requires a login (base file; Plan 4 P2-7 fix round, SEC-1):
+#   registry-auth writes its htpasswd file from REGISTRY_USER and
+#   REGISTRY_PASSWORD (env file) into a named volume; the worker logs in with
+#   the same values and refuses to start without them.
 # - Postgres and ClickHouse credentials come from the env file; there are no
 #   defaults, a missing value stops `docker compose` before anything starts.
 # - Temporal runs on the shared Postgres (databases temporal and
@@ -54,7 +58,37 @@ services:
 
   registry:
     # Loopback only (base file). Do NOT reset: see the header comment.
+    # Authentication (base file) reads the htpasswd file that registry-auth
+    # writes into the registry_auth volume (not the dev bind mount).
+    volumes: !override
+      - registry_data:/var/lib/registry
+      - registry_auth:/auth:ro
+    depends_on:
+      registry-auth:
+        condition: service_completed_successfully
     restart: unless-stopped
+
+  # One-shot: writes the registry's htpasswd file from REGISTRY_USER and
+  # REGISTRY_PASSWORD (Plan 4 P2-7 fix round, SEC-1) before the registry
+  # starts; re-run on every `up`. After a password change, `up -d` rewrites the
+  # file and recreates the worker (its env changed); then
+  # `restart registry` so the registry reads the new file (runbook). Root only to write into the
+  # fresh volume's root-owned mount point; no capabilities, no network.
+  registry-auth:
+    build: { context: ., dockerfile: cmd/api/Dockerfile }
+    entrypoint: ["/usr/local/bin/migrate"]
+    command: ["registry-htpasswd", "--out", "/auth/htpasswd"]
+    user: "0:0"
+    environment:
+      REGISTRY_USER: ${REGISTRY_USER:?set REGISTRY_USER in the env file}
+      REGISTRY_PASSWORD: ${REGISTRY_PASSWORD:?set REGISTRY_PASSWORD in the env file}
+    volumes:
+      - registry_auth:/auth
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
 
   nginx:
     # No host port: Caddy reaches it over cp_net and is the public listener.
@@ -274,6 +308,7 @@ networks:
           gateway: ${EDGE_NET_PREFIX:-10.253.53}.1
 
 volumes:
+  registry_auth:
   caddy_data:
   caddy_config:
   nginx_routes:

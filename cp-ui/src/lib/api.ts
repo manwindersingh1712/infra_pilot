@@ -1,6 +1,7 @@
 import { ApiError, parseErrorBody, parseRetryAfter, SESSION_EXPIRED_MESSAGE } from "./errors";
 import type { DetectRunJSON } from "./detect";
 import type { ServiceJSON, SettingsPatch } from "./settings";
+import { deployRequestBody } from "./serviceActions";
 import { refreshSession, withStorageLock, type RefreshDeps, type RefreshOutcome } from "./refresh";
 
 export { ApiError, humanizeApiError, SESSION_EXPIRED_MESSAGE } from "./errors";
@@ -171,7 +172,9 @@ export async function apiFetch<T>(path: string, opts: RequestInit = {}): Promise
 export type CreateServiceBody =
   | { projectId: string; repoUrl: string; branch?: string; name?: string }
   | { projectId: string; database: "postgres" | "mysql" | "redis" | "mongodb"; name?: string }
-  | { projectId: string; image: string; name?: string };
+  | { projectId: string; image: string; name?: string }
+  // An empty service (Plan 4 P2-7): an app without a repo yet.
+  | { projectId: string; name?: string };
 
 export function createService(body: CreateServiceBody): Promise<ServiceJSON> {
   return apiFetch<ServiceJSON>("/services", { method: "POST", body: JSON.stringify(body) });
@@ -213,15 +216,21 @@ export function convertService(serviceId: string, detectRunId: string, dryRun: b
   });
 }
 
-export function deployService(serviceId: string): Promise<unknown> {
-  return apiFetch(`/services/${encodeURIComponent(serviceId)}/deploy`, { method: "POST", body: JSON.stringify({ commitSha: "HEAD" }) });
+// deployService starts a deployment; serviceType picks the body (PROD-1:
+// only a repo-built service sends commitSha "HEAD").
+export function deployService(serviceId: string, serviceType: string): Promise<unknown> {
+  return apiFetch(`/services/${encodeURIComponent(serviceId)}/deploy`, { method: "POST", body: JSON.stringify(deployRequestBody(serviceType)) });
 }
 
-// getService reads one service (with settings) through the project's list:
-// there is no single-service GET.
-export async function getService(projectId: string, serviceId: string): Promise<ServiceJSON | null> {
-  const all = await apiFetch<ServiceJSON[]>(`/services?projectId=${encodeURIComponent(projectId)}`);
-  return all.find((s) => s.id === serviceId) ?? null;
+// getService is GET /services/:id (Plan 4 P2-7); null when the service is
+// gone (404).
+export async function getService(serviceId: string): Promise<ServiceJSON | null> {
+  try {
+    return await apiFetch<ServiceJSON>(`/services/${encodeURIComponent(serviceId)}`);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
 }
 
 // logout revokes the refresh token on the server and clears local tokens.

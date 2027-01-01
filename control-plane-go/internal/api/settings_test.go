@@ -62,14 +62,15 @@ func TestCreateServiceBodies(t *testing.T) {
 		body map[string]any
 		code string
 	}{
-		"image":               {map[string]any{"projectId": f.ProjectID, "image": "nginx:1.27"}, "service_type_not_available"},
+		"bad image":           {map[string]any{"projectId": f.ProjectID, "image": "Nginx"}, "invalid_image"},
+		"image host":          {map[string]any{"projectId": f.ProjectID, "image": "localhost:5001/x"}, "image_host_forbidden"},
+		"image without image": {map[string]any{"projectId": f.ProjectID, "serviceType": "image"}, "image_required"},
+		"branch without repo": {map[string]any{"projectId": f.ProjectID, "branch": "dev"}, "repo_url_required"},
 		"unknown database":    {map[string]any{"projectId": f.ProjectID, "database": "sqlite"}, "invalid_request"},
 		"app type as db":      {map[string]any{"projectId": f.ProjectID, "database": "app"}, "invalid_request"},
 		"repo and database":   {map[string]any{"projectId": f.ProjectID, "database": "redis", "repoUrl": "https://github.com/x/y"}, "invalid_request"},
 		"repo and image":      {map[string]any{"projectId": f.ProjectID, "image": "x", "repoUrl": "https://github.com/x/y"}, "invalid_request"},
 		"type disagrees":      {map[string]any{"projectId": f.ProjectID, "serviceType": "redis", "repoUrl": "https://github.com/x/y"}, "invalid_request"},
-		"app without repo":    {map[string]any{"projectId": f.ProjectID, "serviceType": "app"}, "repo_url_required"},
-		"nothing":             {map[string]any{"projectId": f.ProjectID}, "repo_url_required"},
 		"literal ip":          {map[string]any{"projectId": f.ProjectID, "repoUrl": "https://10.0.0.1/x.git"}, "invalid_repo_url"},
 		"bad branch":          {map[string]any{"projectId": f.ProjectID, "repoUrl": "https://github.com/x/y", "branch": "-x"}, "invalid_request"},
 		"short name":          {map[string]any{"projectId": f.ProjectID, "repoUrl": "https://github.com/x/y", "name": "a"}, "invalid_request"},
@@ -154,7 +155,6 @@ func TestPatchSettingsValidates(t *testing.T) {
 	}
 	for name, body := range map[string]string{
 		"unknown key": `{"numReplicas":2}`,
-		"image":       `{"image":"nginx"}`,
 		"not object":  `[1]`,
 		"malformed":   `{"startCommand":`,
 		"trailing":    `{} {}`,

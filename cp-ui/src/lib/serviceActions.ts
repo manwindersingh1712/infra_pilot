@@ -386,3 +386,47 @@ export function shouldClosePanel(shownServiceId: string | undefined, deletedServ
 export function deleteFailedNotice(name: string, message: string): string {
   return `Could not delete “${name}”. ${/[.!?]$/.test(message) ? message : message + "."}`;
 }
+
+// MANAGED_DB_IMAGES mirrors the worker's stock images (internal/workflows
+// names.go): a managed database's deployment stores no image.
+export const MANAGED_DB_IMAGES: Readonly<Record<string, string>> = {
+  redis: "redis:7-alpine",
+  mongodb: "mongo:7",
+  postgres: "postgres:16",
+  mysql: "mysql:8.4",
+};
+
+// shortImage shortens a pinned image ("nginx@sha256:<64 hex>") to its name
+// and the first 12 hex digits of the digest; any other value is returned as is.
+export function shortImage(image: string): string {
+  const at = image.indexOf("@");
+  if (at < 0) return image;
+  const digest = image.slice(at + 1);
+  const hex = digest.startsWith("sha256:") ? digest.slice("sha256:".length) : digest;
+  return `${image.slice(0, at)}@sha256:${hex.slice(0, 12)}`;
+}
+
+// deploymentTitle is the title of a deployment card (Plan 4 P2-7 fix round,
+// PROD-1): an image service's deployment shows the image it ran (pinned
+// name and short digest; "Image" before the pull recorded it), a managed
+// database its stock image; a build shows the first 8 characters of its ref.
+export function deploymentTitle(d: { commitSha: string; image?: string | null }, serviceType?: string): string {
+  if (serviceType && isManagedDb(serviceType)) return MANAGED_DB_IMAGES[serviceType] ?? serviceType;
+  if (serviceType === "image") return d.image ? shortImage(d.image) : "Image";
+  return d.commitSha.slice(0, 8);
+}
+
+// deployRequestBody is the body of POST /services/:id/deploy: a service
+// built from a repository deploys HEAD; an image service or a managed
+// database sends no ref (the API records "latest").
+export function deployRequestBody(serviceType: string): { commitSha?: string } {
+  return needsRepo(serviceType) ? { commitSha: "HEAD" } : {};
+}
+
+// EMPTY_SERVICE_DEPLOY_HINT (PROD-4): an app without a repository cannot deploy.
+export const EMPTY_SERVICE_DEPLOY_HINT = "Add a repository in Settings to deploy.";
+
+// canDeploy: false for an app (or legacy build type) without a repository.
+export function canDeploy(serviceType: string, repoUrl: string | null | undefined): boolean {
+  return !needsRepo(serviceType) || (repoUrl ?? "") !== "";
+}

@@ -454,3 +454,23 @@ func TestRenameServiceKeepsCandidateSlug(t *testing.T) {
 		}
 	}
 }
+
+// Plan 4 P2-7: an image service is created with its image; an empty
+// service (an app without a repo) has none of either.
+func TestCreateImageAndEmptyService(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	img, err := st.CreateService(ctx, store.NewService{ProjectID: f.ProjectID, Name: "web", ServiceType: store.TypeImage,
+		Branch: "main", Image: ptr("nginx:alpine")})
+	if err != nil || img.Settings.Image == nil || *img.Settings.Image != "nginx:alpine" || img.RepoURL != nil {
+		t.Fatalf("image service: %+v %v", img, err)
+	}
+	got, err := st.GetService(ctx, img.ID)
+	if err != nil || got.Settings.Image == nil || *got.Settings.Image != "nginx:alpine" {
+		t.Fatalf("read back: %+v %v", got.Settings, err)
+	}
+	empty, err := st.CreateService(ctx, store.NewService{ProjectID: f.ProjectID, Name: "blank", ServiceType: store.TypeApp, Branch: "main"})
+	if err != nil || empty.RepoURL != nil || empty.Settings.Image != nil {
+		t.Fatalf("empty service: %+v %v", empty, err)
+	}
+}

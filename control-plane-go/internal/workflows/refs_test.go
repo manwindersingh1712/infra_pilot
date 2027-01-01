@@ -240,3 +240,27 @@ func TestResolveRefsTooLarge(t *testing.T) {
 		t.Fatalf("total: %v", err)
 	}
 }
+
+// P2-6 re-review RR-1: each secret enters the scrub list once, however
+// many references resolve to it, in first-seen order.
+func TestResolveRefsScrubListHasNoDuplicates(t *testing.T) {
+	const pw = "sentinel-db-pw-dup" // gitleaks:allow
+	env := map[string]string{}
+	for i := range 500 {
+		env[fmt.Sprintf("K%03d", i)] = "${{db.PGPASSWORD}} ${{shared.API_KEY}} ${{db.DATABASE_URL}}"
+	}
+	res, err := resolveRefs(env, refScopeFixture(pw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, v := range res.scrub {
+		if seen[v] {
+			t.Fatalf("duplicate %q in the scrub list (%d entries)", v, len(res.scrub))
+		}
+		seen[v] = true
+	}
+	if !seen[pw] || !seen["shared-api-key"] || len(res.scrub) > 6 {
+		t.Fatalf("scrub %q", res.scrub)
+	}
+}

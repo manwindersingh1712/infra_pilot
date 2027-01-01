@@ -36,8 +36,9 @@ const msgTargetPortLegacy = "target port applies only to auto-detected services;
 // builder auto, restartPolicy on_failure, restartMaxRetries 10).
 type settingsPatch map[string]json.RawMessage
 
-// stringFields and intFields are the settings a PATCH may change. image is
-// not one of them (image services arrive with Part 2, P2-7).
+// stringFields and intFields are the settings a PATCH may change. image
+// (Plan 4 P2-7) is taken out first by takeImage: image services only, never
+// cleared.
 var (
 	stringFields = map[string]func(*store.ServiceSettings) **string{
 		"rootDirectory":    func(s *store.ServiceSettings) **string { return &s.RootDirectory },
@@ -116,6 +117,71 @@ const (
 	msgBranchInvalid  = "branch is not a valid branch name"
 	msgSourceNotRepo  = " applies only to services built from a repository"
 )
+
+// Messages of the image setting (Plan 4 P2-7).
+const (
+	msgImageInvalid   = "image must be a public image such as nginx:alpine or ghcr.io/owner/app:tag"
+	msgImageForbidden = "image must come from a public registry (not an IP address, localhost or an internal host)"
+	msgImageNotImage  = "image applies only to image services"
+)
+
+// takeImage removes image from patch and validates it: image services only,
+// a string (null and "" are refused: an image service always has one),
+// imageref.Check (shape and registry host, no DNS). Errors are
+// *settingsInvalid naming the field, never the value.
+func takeImage(patch settingsPatch, serviceType, registryHost string) (*string, error) {
+	raw, has := patch["image"]
+	if !has {
+		return nil, nil
+	}
+	delete(patch, "image")
+	if serviceType != store.TypeImage {
+		return nil, &settingsInvalid{Field: "image", Message: msgImageNotImage}
+	}
+	var v string
+	if bytes.Equal(bytes.TrimSpace(raw), jsonNull) || json.Unmarshal(raw, &v) != nil {
+		return nil, &settingsInvalid{Field: "image", Message: msgImageInvalid}
+	}
+	switch imageProblem(v, registryHost) {
+	case "":
+		return &v, nil
+	case "image_host_forbidden":
+		return nil, &settingsInvalid{Field: "image", Message: msgImageForbidden}
+	}
+	return nil, &settingsInvalid{Field: "image", Message: msgImageInvalid}
+}
+
+// buildOnlyFields are the settings the worker ignores for an image service
+// (Plan 4 P2-7 fix round, CTO ruling 4): the API refuses a value for them
+// instead of storing it silently. null and "" still clear a stored value.
+// The names are the tenant-facing words of the message.
+var buildOnlyFields = []struct{ key, words string }{
+	{"builder", "builder"},
+	{"buildCommand", "build command"},
+	{"dockerfilePath", "Dockerfile path"},
+	{"rootDirectory", "root directory"},
+	{"startCommand", "start command"},
+}
+
+// refuseBuildOnly answers the first build-only key of patch that sets a
+// value on an image service; nil for any other service type.
+func refuseBuildOnly(patch settingsPatch, serviceType string) *settingsInvalid {
+	if serviceType != store.TypeImage {
+		return nil
+	}
+	for _, f := range buildOnlyFields {
+		raw, has := patch[f.key]
+		if !has {
+			continue
+		}
+		var v string
+		if t := bytes.TrimSpace(raw); bytes.Equal(t, jsonNull) || (json.Unmarshal(t, &v) == nil && v == "") {
+			continue
+		}
+		return &settingsInvalid{Field: f.key, Message: f.words + msgSourceNotRepo}
+	}
+	return nil
+}
 
 // sourcePatch is the repoUrl/branch part of a settings PATCH; nil means
 // not in the body.
@@ -197,6 +263,15 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 		writeSettingsInvalid(w, inv)
 		return
 	}
+	image, ierr := takeImage(patch, svc.ServiceType, s.RegistryHost)
+	if errors.As(ierr, &inv) {
+		writeSettingsInvalid(w, inv)
+		return
+	}
+	if inv := refuseBuildOnly(patch, svc.ServiceType); inv != nil {
+		writeSettingsInvalid(w, inv)
+		return
+	}
 	// Shape errors (unknown key, wrong JSON type) answer before the lock.
 	if _, err := patch.apply(store.ServiceSettings{}); errors.Is(err, errUnknownSetting) {
 		writeError(w, http.StatusBadRequest, "invalid_request")
@@ -222,6 +297,9 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 		merged, err := patch.apply(cur.Settings)
 		if err != nil {
 			return err
+		}
+		if image != nil {
+			merged.Image = image
 		}
 		svcconfig.Normalize(&merged)
 		if err := svcconfig.Validate(merged); err != nil {

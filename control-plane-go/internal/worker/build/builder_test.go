@@ -616,3 +616,31 @@ func TestBuildTimeoutDefault(t *testing.T) {
 		t.Fatal("default build timeout is 20 min")
 	}
 }
+
+// Plan 4 P2-7 fix round (SEC-1): docker push runs with PushEnv (the registry
+// client context); buildx keeps the operator's env.
+func TestBuildAndPushUsesThePushEnv(t *testing.T) {
+	var dockerfile string
+	r := fakeDocker(map[string]string{"Dockerfile": "FROM custom"}, true, &dockerfile)
+	b := newBuilder(r)
+	b.PushEnv = map[string]string{"DOCKER_CONFIG": "/tmp/cp-docker-x/registry"}
+	if err := pushErr(b, context.Background(), Spec{RepoURL: "https://example.com/r.git", Branch: "main", CommitSha: "main",
+		ImageTag: "localhost:5001/svc:main", WorkDir: t.TempDir() + "/w", ServiceType: "app"}); err != nil {
+		t.Fatal(err)
+	}
+	pushed := false
+	for _, c := range r.Calls() {
+		switch {
+		case strings.HasPrefix(c.String(), "docker push"):
+			pushed = true
+			if c.Env["DOCKER_CONFIG"] != "/tmp/cp-docker-x/registry" {
+				t.Fatalf("push env %v", c.Env)
+			}
+		case strings.HasPrefix(c.String(), "docker buildx") && c.Env["DOCKER_CONFIG"] != "":
+			t.Fatalf("buildx got the registry config: %v", c.Env)
+		}
+	}
+	if !pushed {
+		t.Fatalf("no push in %v", r.Commands())
+	}
+}

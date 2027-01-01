@@ -190,7 +190,8 @@ func TestRunOnceArgvEnvAndOutput(t *testing.T) {
 		"docker rm -f cp-pre-d1",
 		"docker create --name cp-pre-d1 --network cp-proj-p1 --memory 512m --cpus 0.5 --pids-limit 256 " +
 			"--cap-drop ALL --cap-add CHOWN --security-opt no-new-privileges " +
-			"--label cp.deploymentId=d1 --label cp.oneshot=true --label cp.serviceId=s1 --env-file " + envFile + " --entrypoint sh reg/s1:abc -c node migrate.js",
+			"--label com.docker.compose.project= --label com.docker.compose.service= " +
+			"--label cp.deploymentId=d1 --label cp.oneshot=true --label cp.serviceId=s1 --label cp.stack= --env-file " + envFile + " --entrypoint sh reg/s1:abc -c node migrate.js",
 		"docker start cp-pre-d1",
 		"docker logs -f cp-pre-d1",
 		"docker wait cp-pre-d1",

@@ -91,7 +91,8 @@ func (d Docker) RunOnce(ctx context.Context, s RunSpec, cmd []string, timeout ti
 		args = append(args, "--cap-add", c)
 	}
 	args = append(args, "--security-opt", "no-new-privileges")
-	labels := map[string]string{LabelOneShot: "true"}
+	labels := tenantLabelOverrides() // SEC-6: compose labels emptied; cp.oneshot and cp.stack get their real values
+	labels[LabelOneShot] = "true"
 	if d.Stack != "" {
 		labels[LabelStack] = d.Stack
 	}
@@ -106,7 +107,8 @@ func (d Docker) RunOnce(ctx context.Context, s RunSpec, cmd []string, timeout ti
 	}
 	args = append(args, "--entrypoint", cmd[0], s.Image)
 	args = append(args, cmd[1:]...)
-	_, cerr := d.R.Run(ctx, "", "docker", args...)
+	// create pulls a missing image itself: in the image's client context.
+	_, cerr := d.run(ctx, d.Clients.Context(s.Image, s.Tenant), args...)
 	if envFile != "" {
 		_ = os.Remove(envFile) // docker read it at create
 	}

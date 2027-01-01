@@ -23,7 +23,7 @@ import { DELETING_NOTICE, connectedServiceNames, deleteFailedNotice, nodeStatus,
 import type { DetectResult } from "../lib/detect";
 import { SharedVariablesDialog } from "../components/SharedVariablesDialog";
 import {
-  ENV_CHANGED_EVENT, parseSuggestions, suggestionDoneText, suggestionExistsQuestion, suggestionKeptText, suggestionQuestion, type Suggestion,
+  ENV_CHANGED_EVENT, parseSuggestions, suggestionDoneText, suggestionExistsQuestion, suggestionKeptText, suggestionQuestion, suggestionSameText, suggestionStep, type Suggestion,
 } from "../lib/references";
 
 const nodeTypes = {
@@ -83,25 +83,41 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   const [sharedOpen, setSharedOpen] = useState(false);
   const [suggestion, setSuggestion] = useState<Suggestion | null>(null);
   const [applyingSuggestion, setApplyingSuggestion] = useState(false);
+  // The card's second state: the key exists with another value; Replace or
+  // Keep, focus on Keep (P2-6 re-review RR-2, instead of window.confirm).
+  const [suggestionAsk, setSuggestionAsk] = useState(false);
 
-  async function acceptSuggestion(s: Suggestion) {
+  function dismissSuggestion(kept = false, s?: Suggestion) {
+    setSuggestion(null);
+    setSuggestionAsk(false);
+    if (kept && s) setNotice(suggestionKeptText(s));
+  }
+
+  async function acceptSuggestion(s: Suggestion, replace = false) {
     setApplyingSuggestion(true);
     try {
       // STAFF-6: the POST is an upsert, and the key may have been set since
       // the connection was made (another tab, the Variables tab): ask first.
-      const current = await apiFetch<{ key: string }[]>(`/services/${s.serviceId}/env`);
-      if (current.some((v) => v.key === s.key) && !window.confirm(suggestionExistsQuestion(s))) {
-        setSuggestion(null);
-        setNotice(suggestionKeptText(s));
-        return;
+      if (!replace) {
+        const current = await apiFetch<{ key: string; value: string; reference?: boolean }[]>(`/services/${s.serviceId}/env`);
+        const step = suggestionStep(current, s);
+        if (step === "same") {
+          dismissSuggestion();
+          setNotice(suggestionSameText(s));
+          return;
+        }
+        if (step === "ask") {
+          setSuggestionAsk(true);
+          return;
+        }
       }
       await apiFetch(`/services/${s.serviceId}/env`, { method: "POST", body: JSON.stringify({ key: s.key, value: s.value }) });
-      setSuggestion(null);
+      dismissSuggestion();
       setNotice(suggestionDoneText(s));
       // PROD-6: an open Variables tab of that service reloads.
       window.dispatchEvent(new CustomEvent(ENV_CHANGED_EVENT, { detail: s.serviceId }));
     } catch (err) {
-      setSuggestion(null);
+      dismissSuggestion();
       setToast(`Could not add ${s.key}. ${sentence(humanizeApiError(err))}`);
     } finally {
       setApplyingSuggestion(false);
@@ -302,6 +318,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
           }
         );
         setConnections(prev => [...prev, saved]);
+        setSuggestionAsk(false);
         setSuggestion(parseSuggestions(saved)[0] ?? null);
         setEdges(eds =>
           eds.map(e =>
@@ -763,17 +780,36 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
             boxShadow: "0 16px 40px rgba(0,0,0,0.5)", color: color.text, fontFamily: font.sans,
           }}
         >
-          <div style={{ fontSize: fontSize.base, fontWeight: 600 }}>{suggestionQuestion(suggestion)}</div>
-          <div style={{ fontSize: fontSize.sm, color: color.textMuted, marginTop: "4px" }}>
-            Sets <code style={{ fontFamily: font.mono }}>{suggestion.key}</code> to{" "}
-            <code style={{ fontFamily: font.mono, color: color.accentText }}>{suggestion.value}</code>, resolved when {suggestion.serviceName} deploys.
-          </div>
-          <div style={{ display: "flex", gap: "8px", marginTop: "12px" }}>
-            <button type="button" autoFocus disabled={applyingSuggestion} onClick={() => void acceptSuggestion(suggestion)} style={buttonStyle("primary", applyingSuggestion)}>
-              {applyingSuggestion ? "Adding…" : `Add ${suggestion.key}`}
-            </button>
-            <button type="button" disabled={applyingSuggestion} onClick={() => setSuggestion(null)} style={buttonStyle("secondary", applyingSuggestion)}>Not now</button>
-          </div>
+          {suggestionAsk ? (
+            <>
+              <div role="alert" style={{ fontSize: fontSize.base, fontWeight: 600 }}>{suggestionExistsQuestion(suggestion)}</div>
+              <div style={{ fontSize: fontSize.sm, color: color.textMuted, marginTop: "4px" }}>
+                Replace overwrites the current value of <code style={{ fontFamily: font.mono }}>{suggestion.key}</code>; Keep leaves it as it is.
+              </div>
+              <div style={{ display: "flex", gap: "8px", marginTop: "12px" }}>
+                <button type="button" key="keep" autoFocus disabled={applyingSuggestion} onClick={() => dismissSuggestion(true, suggestion)} style={buttonStyle("secondary", applyingSuggestion)}>
+                  Keep
+                </button>
+                <button type="button" disabled={applyingSuggestion} onClick={() => void acceptSuggestion(suggestion, true)} style={buttonStyle("danger", applyingSuggestion)}>
+                  {applyingSuggestion ? "Replacing…" : "Replace"}
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div style={{ fontSize: fontSize.base, fontWeight: 600 }}>{suggestionQuestion(suggestion)}</div>
+              <div style={{ fontSize: fontSize.sm, color: color.textMuted, marginTop: "4px" }}>
+                Sets <code style={{ fontFamily: font.mono }}>{suggestion.key}</code> to{" "}
+                <code style={{ fontFamily: font.mono, color: color.accentText }}>{suggestion.value}</code>, resolved when {suggestion.serviceName} deploys.
+              </div>
+              <div style={{ display: "flex", gap: "8px", marginTop: "12px" }}>
+                <button type="button" key="add" autoFocus disabled={applyingSuggestion} onClick={() => void acceptSuggestion(suggestion)} style={buttonStyle("primary", applyingSuggestion)}>
+                  {applyingSuggestion ? "Adding…" : `Add ${suggestion.key}`}
+                </button>
+                <button type="button" disabled={applyingSuggestion} onClick={() => dismissSuggestion()} style={buttonStyle("secondary", applyingSuggestion)}>Not now</button>
+              </div>
+            </>
+          )}
         </div>
       )}
 

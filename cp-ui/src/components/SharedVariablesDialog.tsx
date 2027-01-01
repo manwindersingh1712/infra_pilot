@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { apiFetch, humanizeApiError } from "../lib/api";
-import { keyProblem, refExpr, SHARED_NAMESPACE } from "../lib/references";
+import { keyProblem, refExpr, sharedDeletedNotice, SHARED_NAMESPACE } from "../lib/references";
 import { buttonStyle, color, font, fontSize, inputStyle, noticeStyle, radius, space } from "../lib/theme";
-import { useDialogFocus } from "../hooks/useDialogFocus";
+import { refocusInside, useDialogFocus } from "../hooks/useDialogFocus";
+import { ConfirmDialog } from "./ConfirmDialog";
 
 interface SharedVar {
   id: string;
@@ -28,9 +29,23 @@ export function SharedVariablesDialog({ projectId, open, onClose }: { projectId:
   const [revealed, setRevealed] = useState<Record<string, string> | null>(null);
   const [visible, setVisible] = useState<Set<string>>(new Set());
   const [copied, setCopied] = useState<string | null>(null);
+  // The key whose delete waits for the in-app confirmation (RR-2).
+  const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  // Bumped whenever the dialog closes: a reveal answer that arrives after
+  // that is dropped, so no decrypted value outlives the dialog (RR-3).
+  const session = useRef(0);
+  // Bumped after a delete finished: once the row (and the Delete button that
+  // opened the confirmation) is gone, focus goes back into this dialog
+  // instead of <body> (STAFF-6).
+  const [deletedCount, setDeletedCount] = useState(0);
+  useEffect(() => {
+    if (deletedCount > 0) refocusInside(ref.current);
+  }, [deletedCount]);
 
   useEffect(() => {
     if (!open) {
+      session.current++;
+      setPendingDelete(null);
       // Closing drops every decrypted value.
       setRevealed(null);
       setVisible(new Set());
@@ -73,12 +88,14 @@ export function SharedVariablesDialog({ projectId, open, onClose }: { projectId:
   }
 
   async function remove(key: string) {
-    if (!window.confirm(`Delete the shared variable ${key}? Services that reference it will fail to deploy until the reference is removed.`)) return;
+    setPendingDelete(null);
     setError(null);
     setNotice(null);
     try {
       await apiFetch(`/projects/${projectId}/variables/${encodeURIComponent(key)}`, { method: "DELETE" });
       await load();
+      setNotice(sharedDeletedNotice(key));
+      setDeletedCount((n) => n + 1);
     } catch (err) {
       setError(humanizeApiError(err));
     }
@@ -89,13 +106,15 @@ export function SharedVariablesDialog({ projectId, open, onClose }: { projectId:
   async function toggle(key: string) {
     const hiding = visible.has(key);
     if (!hiding && revealed?.[key] === undefined) {
+      const mine = session.current;
       try {
         const data = await apiFetch<SharedVar[]>(`/projects/${projectId}/variables?reveal=true&keys=${encodeURIComponent(key)}`);
+        if (session.current !== mine) return; // closed meanwhile (RR-3)
         const v = data.find((x) => x.key === key);
         if (!v) return;
         setRevealed((prev) => ({ ...(prev ?? {}), [key]: v.value }));
       } catch (err) {
-        setError(humanizeApiError(err));
+        if (session.current === mine) setError(humanizeApiError(err));
         return;
       }
     }
@@ -212,7 +231,7 @@ export function SharedVariablesDialog({ projectId, open, onClose }: { projectId:
                         {copied === v.key ? "Copied" : "Copy ref"}
                       </button>
                       <button type="button" style={small} onClick={() => toggle(v.key)} aria-label={`${shown ? "Hide" : "Show"} ${v.key}`}>{shown ? "Hide" : "Show"}</button>
-                      <button type="button" style={{ ...buttonStyle("danger"), padding: "4px 10px", fontSize: fontSize.sm }} onClick={() => remove(v.key)} aria-label={`Delete ${v.key}`}>Delete</button>
+                      <button type="button" style={{ ...buttonStyle("danger"), padding: "4px 10px", fontSize: fontSize.sm }} onClick={() => setPendingDelete(v.key)} aria-label={`Delete ${v.key}`}>Delete</button>
                     </span>
                   </div>
                 );
@@ -220,6 +239,14 @@ export function SharedVariablesDialog({ projectId, open, onClose }: { projectId:
             </div>
           )}
         </div>
+        <ConfirmDialog
+          open={pendingDelete !== null}
+          title="Delete shared variable"
+          message={`Delete the shared variable ${pendingDelete ?? ""}? Services that reference it will fail to deploy until the reference is removed.`}
+          confirmLabel="Delete"
+          onConfirm={() => pendingDelete !== null && void remove(pendingDelete)}
+          onCancel={() => setPendingDelete(null)}
+        />
       </div>
     </div>
   );

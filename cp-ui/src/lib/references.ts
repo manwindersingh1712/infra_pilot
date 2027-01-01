@@ -358,6 +358,21 @@ export function suggestionExistsQuestion(s: Suggestion): string {
   return `${s.serviceName} already has ${s.key}. Replace it with ${s.value}?`;
 }
 
+// suggestionStep decides the canvas card's next step from the service's
+// current variables (P2-6 re-review RR-2): "add" when the key is not set,
+// "same" when it already holds exactly the suggested reference (a pure
+// reference is listed as written, so it can be compared; nothing to ask),
+// "ask" otherwise (the card switches to Replace / Keep).
+export function suggestionStep(current: { key: string; value: string; reference?: boolean }[], s: Suggestion): "add" | "same" | "ask" {
+  const v = current.find((x) => x.key === s.key);
+  if (!v) return "add";
+  return v.reference === true && v.value === s.value ? "same" : "ask";
+}
+
+export function suggestionSameText(s: Suggestion): string {
+  return `${s.serviceName} already has ${s.key} set to ${s.value}. Nothing to change.`;
+}
+
 export function suggestionKeptText(s: Suggestion): string {
   return `Kept the existing ${s.key} on ${s.serviceName}.`;
 }
@@ -382,4 +397,10 @@ export function generatedPasswordKey(serviceType: string): string {
 
 export function isGeneratedPassword(serviceType: string, key: string): boolean {
   return GENERATED_PASSWORD[serviceType] === key;
+}
+
+// sharedDeletedNotice is the notice after a shared variable is deleted
+// (Plan 4 P2-7 fix round, PROD-6).
+export function sharedDeletedNotice(key: string): string {
+  return `Deleted ${key}. Services that reference ${refExpr(SHARED_NAMESPACE, key)} will fail to deploy until the reference is removed.`;
 }

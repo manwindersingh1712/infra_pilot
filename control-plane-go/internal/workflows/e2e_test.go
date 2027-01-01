@@ -368,3 +368,35 @@ func TestE2ERecordDeployHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestE2ERecordImageDeployHistory records a real DeployWorkflow history of
+// an image service ("image-service" version 1, Plan 4 P2-7) into
+// imageHistory. It runs only with RECORD_IMAGE_HISTORY=1.
+func TestE2ERecordImageDeployHistory(t *testing.T) {
+	_ = e2eAddr(t)
+	if os.Getenv("RECORD_IMAGE_HISTORY") != "1" {
+		t.Skip("set RECORD_IMAGE_HISTORY=1 to rewrite " + imageHistory)
+	}
+	c := e2eClient(t)
+	tq, id := "e2e-record-"+rid(), "recordedimagedeploy1"
+	w := newWorld()
+	w.addRow(id, "recordedimageservice", store.StatusQueued)
+	w.rows[id].serviceType = store.TypeImage
+	startWorker(t, c, tq, w)
+	run := startDeploy(t, c, tq, id)
+	if err := getWithin(t, run); err != nil {
+		t.Fatalf("recorded deploy failed: %v", err)
+	}
+	if tr := w.trace(); !slices.Contains(tr, "pull:"+id) {
+		t.Fatalf("no pull in %v", tr)
+	}
+	iter := c.GetWorkflowHistory(context.Background(), run.GetID(), run.GetRunID(), false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+	b, err := temporalproto.CustomJSONMarshalOptions{Indent: "  "}.Marshal(historyFrom(t, iter))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b = stickyName.ReplaceAll(b, []byte(`"name": "sticky-queue"`))
+	if err := os.WriteFile(imageHistory, append(b, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -504,3 +504,52 @@ func stackID(databaseURL string) (string, error) {
 	sum := sha256.Sum256([]byte(c.Host + ":" + strconv.Itoa(int(c.Port)) + "/" + c.Database))
 	return "st" + hex.EncodeToString(sum[:6]), nil
 }
+
+// registryCheckTimeout bounds each startup registry check (a local pull of a
+// missing manifest).
+const registryCheckTimeout = 30 * time.Second
+
+// registryChecker is the part of runtime.Docker checkRegistry uses.
+type registryChecker interface {
+	CheckRegistryLogin(ctx context.Context) error
+	CheckRegistryProtected(ctx context.Context) error
+}
+
+// checkRegistry is the worker's startup check of the internal registry
+// (Plan 4 P2-7 fix round, SEC-1, CTO ruling 1): with credentials, an
+// authenticated request must be served ("manifest unknown", not 401): a
+// failure is fatal outside development and a WARN in development. Without
+// credentials (development only; config refuses it elsewhere) it WARNs that
+// image services are refused. Whether the registry refuses anonymous
+// requests is logged (WARN when it does not): image services check it again
+// before every pull.
+func checkRegistry(ctx context.Context, logger *slog.Logger, cfg config.Config, d registryChecker) error {
+	if cfg.RegistryUser == "" {
+		logger.Warn("internal registry: no REGISTRY_USER/REGISTRY_PASSWORD; built images are pushed without a login and image services are refused until the registry requires authentication (runbook prod-compose.md, dev rollout)",
+			"registryHost", cfg.RegistryHost)
+	} else {
+		lctx, cancel := context.WithTimeout(ctx, registryCheckTimeout)
+		err := d.CheckRegistryLogin(lctx)
+		cancel()
+		if err != nil {
+			if !cfg.IsDevelopment() {
+				return fmt.Errorf("internal registry login check failed (REGISTRY_USER/REGISTRY_PASSWORD, the registry's htpasswd file): %w", err)
+			}
+			logger.Warn("internal registry login check failed; builds cannot push until it works", "registryHost", cfg.RegistryHost, "err", err)
+		} else {
+			logger.Info("internal registry login ok", "registryHost", cfg.RegistryHost)
+		}
+	}
+	pctx, cancel := context.WithTimeout(ctx, registryCheckTimeout)
+	err := d.CheckRegistryProtected(pctx)
+	cancel()
+	switch {
+	case err == nil:
+		logger.Info("internal registry refuses anonymous requests", "registryHost", cfg.RegistryHost)
+	case errors.Is(err, runtime.ErrRegistryOpen):
+		logger.Warn("internal registry serves anonymous requests: image services are refused until it requires authentication", "registryHost", cfg.RegistryHost)
+	default:
+		logger.Warn("internal registry anonymous-access check failed", "registryHost", cfg.RegistryHost, "err", err)
+	}
+	return nil
+}

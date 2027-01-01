@@ -56,6 +56,10 @@ type Deps struct {
 	// ExposeManagedPorts (EXPOSE_MANAGED_PORTS, development only): the
 	// Connect route also returns the managed database's 127.0.0.1 URL.
 	ExposeManagedPorts bool
+	// RegistryHost (REGISTRY_HOST) is the internal registry holding every
+	// tenant's built images: an image service may never name its host
+	// (Plan 4 P2-7, SEC-5; imageref.Check).
+	RegistryHost string
 }
 
 type Server struct {
@@ -144,6 +148,7 @@ func (s *Server) routes(mux router) {
 
 	mux.Handle("POST /services", s.private(s.createService))
 	mux.Handle("GET /services", s.private(s.listServices))
+	mux.Handle("GET /services/{id}", s.private(s.getService))       // P2-7
 	mux.Handle("PATCH /services/{id}", s.private(s.renameService)) // P2-1
 	mux.Handle("DELETE /services/{id}", s.private(s.deleteService))
 	mux.Handle("POST /services/{id}/deploy", s.private(s.deployService))

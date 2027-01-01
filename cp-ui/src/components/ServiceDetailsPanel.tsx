@@ -6,11 +6,11 @@ import { ServiceSettingsTab } from "./ServiceSettingsTab";
 import { ConvertBanner } from "./ConvertBanner";
 import type { DetectResult } from "../lib/detect";
 import { TypeIcon } from "./TypeIcon";
-import { apiFetch, humanizeApiError, updateSettings } from "../lib/api";
+import { apiFetch, getService, humanizeApiError, updateSettings } from "../lib/api";
 import { codeMessage } from "../lib/errors";
 import {
-  deploymentBadge, deploymentsOf, hasTypeIcon, isManagedDb,
-  isLegacyBuildType, isRemovedBuilderType, pickConnectionDeployment, shouldClosePanel,
+  canDeploy, deployRequestBody, deploymentBadge, deploymentsOf, deploymentTitle, hasTypeIcon, isManagedDb,
+  isLegacyBuildType, isRemovedBuilderType, needsRepo, pickConnectionDeployment, shouldClosePanel, EMPTY_SERVICE_DEPLOY_HINT,
 } from "../lib/serviceActions";
 import { ConnectTab } from "./ConnectTab";
 import { VariablesTab } from "./VariablesTab";
@@ -93,6 +93,10 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
   const [expandedDeploymentIds, setExpandedDeploymentIds] = useState<Set<string>>(new Set());
   const [isHistoryExpanded, setIsHistoryExpanded] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  // PROD-4 (P2-7 fix round): whether a repo-built service has a repository,
+  // read with GET /services/:id when the Deployments tab shows (Settings may
+  // have added one since). Unknown (no entry) counts as deployable.
+  const [repoState, setRepoState] = useState<{ id: string; hasRepo: boolean } | null>(null);
   // Responses for a service the panel no longer shows are dropped.
   const shownServiceId = useRef<string | undefined>(undefined);
   shownServiceId.current = isOpen ? service?.id : undefined;
@@ -114,6 +118,25 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
     if (!isOpen) setActiveTab("deployments");
     else if (initialTab) setActiveTab(initialTab);
   }, [isOpen, initialTab]);
+
+  const shownId = service?.id;
+  const shownType = service?.serviceType;
+  useEffect(() => {
+    if (!shownId || !shownType || !isOpen || activeTab !== "deployments" || !needsRepo(shownType)) return;
+    const id = shownId;
+    let live = true;
+    getService(id)
+      .then((svc) => {
+        if (live && svc) setRepoState({ id, hasRepo: canDeploy(svc.serviceType, svc.repoUrl) });
+      })
+      .catch(() => {
+        // Unknown: Deploy stays offered and the API answers repo_url_required.
+      });
+    return () => {
+      live = false;
+    };
+  }, [shownId, shownType, isOpen, activeTab]);
+  const noRepo = service !== null && needsRepo(service.serviceType) && repoState?.id === service.id && !repoState.hasRepo;
 
   // Load deployments whenever service changes or panel opens
   useEffect(() => {
@@ -178,7 +201,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
       setError(null);
       await apiFetch(`/services/${service.id}/deploy`, {
         method: "POST",
-        body: JSON.stringify({ commitSha: "HEAD" })
+        body: JSON.stringify(deployRequestBody(service.serviceType))
       });
       await loadDeployments();
     } catch (err) {
@@ -478,6 +501,38 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
                 >
                   {codeMessage("builder_removed")}
                 </div>
+              ) : noRepo ? (
+                <div style={{ marginBottom: "20px" }}>
+                  <button
+                    type="button"
+                    disabled
+                    aria-describedby="deploy-no-repo"
+                    style={{
+                      width: "100%",
+                      padding: "12px",
+                      background: "rgba(139, 92, 246, 0.25)",
+                      color: "rgba(255,255,255,0.6)",
+                      border: "none",
+                      borderRadius: "8px",
+                      cursor: "not-allowed",
+                      fontSize: "14px",
+                      fontWeight: 500,
+                      marginBottom: "8px",
+                    }}
+                  >
+                    🚀 Deploy Latest
+                  </button>
+                  <div id="deploy-no-repo" data-testid="deploy-no-repo" style={{ fontSize: "13px", color: "#9ca3af" }}>
+                    {EMPTY_SERVICE_DEPLOY_HINT}{" "}
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("settings")}
+                      style={{ background: "none", border: "none", padding: 0, color: "#a78bfa", cursor: "pointer", fontSize: "13px", textDecoration: "underline" }}
+                    >
+                      Open Settings
+                    </button>
+                  </div>
+                </div>
               ) : (
               <button
                 onClick={triggerDeploy}
@@ -521,7 +576,11 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
                   }}
                 >
                   <p>No deployments yet.</p>
-                  {!deployBlocked && <p style={{ fontSize: "14px" }}>Click "Deploy Latest" to create your first deployment.</p>}
+                  {!deployBlocked && (
+                    <p style={{ fontSize: "14px" }}>
+                      {noRepo ? "Connect a repository in Settings to deploy this service." : 'Click "Deploy Latest" to create your first deployment.'}
+                    </p>
+                  )}
                 </div>
               ) : (
                 <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
@@ -646,7 +705,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
                                   </span>
                                   <div>
                                     <div style={{ fontSize: "14px", color: "#e5e7eb", fontWeight: 500 }}>
-                                      {deployment.commitSha.slice(0, 8)}
+                                      {deploymentTitle(deployment, service?.serviceType)}
                                     </div>
                                     <div style={{ fontSize: "12px", color: "#8b8b94" }}>
                                       {new Date(deployment.createdAt).toLocaleString()}

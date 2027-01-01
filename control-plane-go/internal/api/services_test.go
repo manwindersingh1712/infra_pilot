@@ -53,7 +53,7 @@ func TestCreateAndListServices(t *testing.T) {
 		body map[string]any
 		code string
 	}{
-		"app without repo": {map[string]any{"projectId": f.ProjectID, "name": "api"}, "repo_url_required"},
+		"branch without repo": {map[string]any{"projectId": f.ProjectID, "name": "api", "branch": "dev"}, "repo_url_required"},
 		"unknown type":     {good(map[string]any{"serviceType": "php"}), "invalid_request"},
 		"bad url":          {good(map[string]any{"repoUrl": "not a url"}), "invalid_repo_url"},
 		"short name":       {good(map[string]any{"name": "a"}), "invalid_request"},
@@ -112,39 +112,6 @@ func TestCreateAndListServices(t *testing.T) {
 	expectStatus(t, hs.do("GET", "/services", "", nil), 401)
 }
 
-// STAFF-2 / PROD-1: image is refused at create until the task that makes it
-// deployable (P2-7). postgres and mysql are created since P2-4 (below).
-// app builds like docker and is accepted.
-func TestCreateServiceRefusesUnavailableTypes(t *testing.T) {
-	hs := newHarness(t)
-	ctx := context.Background()
-	f := testutil.Seed(t, hs.st, store.TypeNodejs)
-	tok := hs.token(f.UserID)
-	for _, typ := range []string{store.TypeImage} {
-		for _, body := range []map[string]any{
-			{"projectId": f.ProjectID, "name": "new-" + typ, "serviceType": typ},
-			// Task 11 bodies: {database} for postgres/mysql, {image} for image.
-			createBodyFor(f.ProjectID, typ),
-		} {
-			rec := hs.do("POST", "/services", tok, body)
-			expectStatus(t, rec, 400)
-			expectBody(t, rec, `{"error":"service_type_not_available"}`)
-		}
-	}
-	var n int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM "Service" WHERE "name" LIKE 'new-%'`).Scan(&n); err != nil || n != 0 {
-		t.Fatalf("refused types created %d rows, err %v", n, err)
-	}
-
-	rec := hs.do("POST", "/services", tok, map[string]any{
-		"projectId": f.ProjectID, "name": "app", "serviceType": "app", "repoUrl": "https://github.com/x/y",
-	})
-	expectStatus(t, rec, 200)
-	if got := decode[map[string]any](t, rec)["serviceType"]; got != "app" {
-		t.Fatalf("app serviceType %v", got)
-	}
-}
-
 // Plan 4 P2-4 (STAFF-2 / PROD-1): postgres and mysql are created, by the
 // {database} body (name defaults to the type) and by serviceType; their
 // generated password key is reserved for the env API.
@@ -190,14 +157,6 @@ func TestCreateServicePostgresMySQL(t *testing.T) {
 			t.Fatalf("serviceType body %s: %v", typ, got)
 		}
 	}
-}
-
-// createBodyFor is the Plan 4 Task 11 create body of an unavailable type.
-func createBodyFor(projectID, typ string) map[string]any {
-	if typ == store.TypeImage {
-		return map[string]any{"projectId": projectID, "name": "new-" + typ, "image": "nginx:1.27"}
-	}
-	return map[string]any{"projectId": projectID, "name": "new-" + typ, "database": typ}
 }
 
 func TestCreateServiceBodyErrors(t *testing.T) {

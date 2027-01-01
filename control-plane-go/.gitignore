@@ -4,3 +4,5 @@ bin/
 !.env.production.example
 infra/nginx/conf.d/routes/*
 !infra/nginx/conf.d/routes/.gitkeep
+infra/registry/auth/*
+!infra/registry/auth/.gitkeep

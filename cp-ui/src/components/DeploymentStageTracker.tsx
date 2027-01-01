@@ -1,4 +1,4 @@
-import { deploymentBadge, isLegacyBuildType, isManagedDb } from "../lib/serviceActions";
+import { deploymentBadge, deploymentTitle, isLegacyBuildType, isManagedDb } from "../lib/serviceActions";
 import { builderBadge, parseDetectResult } from "../lib/detect";
 import { targetPortFromWarning } from "../lib/settings";
 
@@ -6,6 +6,7 @@ interface Deployment {
   id: string;
   status: string;
   commitSha: string;
+  image?: string | null;
   createdAt: string;
   stoppedAt?: string | null;
   runtimeUrl?: string | null;
@@ -182,7 +183,7 @@ export function DeploymentStageTracker({ deployment, isExpanded, onToggle, onVie
           {/* Commit Info */}
           <div>
             <div style={{ fontSize: "14px", color: "#e5e7eb", fontWeight: 500 }}>
-              {deployment.commitSha.slice(0, 8)}
+              {deploymentTitle(deployment, serviceType)}
             </div>
             <div style={{ fontSize: "12px", color: "#8b8b94" }}>
               {new Date(deployment.createdAt).toLocaleString()}

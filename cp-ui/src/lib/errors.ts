@@ -100,7 +100,16 @@ const CODE_MESSAGES: Record<string, string> = {
   service_type_retired:
     "This service type is no longer offered. Create the service from its GitHub repo: Infra Pilot detects a Dockerfile or the language automatically.",
   service_type_not_available: "This service type is coming soon.",
-  repo_url_required: "Enter the repository URL.",
+  repo_url_required: "This service has no repository yet. Enter a repository URL in Settings, then deploy.",
+  // Image services (Plan 4 P2-7; also the [code] tags of their [error] log lines).
+  image_required: "Enter the image, for example nginx:alpine.",
+  invalid_image:
+    "The image name is not valid. Use a public image such as nginx:alpine or ghcr.io/owner/app:tag.",
+  image_host_forbidden:
+    "The image's registry host was not found or is not allowed. Use a public registry such as Docker Hub or ghcr.io.",
+  image_not_found: "The image was not found, or it is private. Check the name and tag; private registries are not supported yet.",
+  image_platform: "The image has no version for this server's platform. Use a multi-platform tag.",
+  image_pull_failed: "Pulling the image failed; this may be a temporary registry problem. Try deploying again.",
   invalid_settings: "One of the settings is not valid. Check the highlighted field.",
   settings_not_supported: "Databases have no build or deploy settings.",
   detect_not_applicable: "Detection needs a service built from a repository.",

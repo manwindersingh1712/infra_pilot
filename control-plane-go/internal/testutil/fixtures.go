@@ -33,8 +33,13 @@ func Seed(t *testing.T, st *store.Store, serviceType string) Fixture {
 		repo := "https://github.com/example/app.git"
 		repoURL = &repo
 	}
+	var image *string
+	if serviceType == store.TypeImage {
+		img := "nginx:alpine"
+		image = &img
+	}
 	svc, err := st.CreateService(ctx, store.NewService{
-		ProjectID: p.ID, Name: "svc", ServiceType: serviceType, RepoURL: repoURL, Branch: "main",
+		ProjectID: p.ID, Name: "svc", ServiceType: serviceType, RepoURL: repoURL, Branch: "main", Image: image,
 	})
 	if err != nil {
 		t.Fatalf("seed service: %v", err)

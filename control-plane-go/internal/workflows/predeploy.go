@@ -99,7 +99,7 @@ func deployFailureLine(err error) string {
 	case "InvalidSpec":
 		return msgInvalidSpec
 	}
-	return ""
+	return imageFailureLine(err)
 }
 
 // deployNotice writes one of Infra Pilot's own lines ("[error] ...",
@@ -180,7 +180,15 @@ func (a *Activities) preDeploy(ctx context.Context, in PreDeployInput) error {
 	}
 	// The command has not run yet, so a failed pull is retried here
 	// (STAFF-6); the activity itself has one attempt (CTO-6).
-	if err := a.pullWithRetry(ctx, spec.Image); err != nil {
+	pull := a.Docker.Pull
+	if job.ServiceType == store.TypeImage {
+		// SEC-5: the registry host is checked before every pull (P2-7), per
+		// attempt (fix round, STAFF-1: a DNS blip is retried like the pull);
+		// then the open-registry check and the tenant context (SEC-1/SEC-2).
+		pull = func(ctx context.Context, image string) error { return a.guardedTenantPull(ctx, job.ServiceID, image) }
+		spec.Tenant = true
+	}
+	if err := a.pullWithRetry(ctx, spec.Image, pull); err != nil {
 		return err
 	}
 
@@ -244,14 +252,16 @@ const pullAttempts = 3
 
 // pullWithRetry pulls image up to pullAttempts times, waiting
 // PreDeployPullBackoff (default 5 s) times the attempt number in between.
-func (a *Activities) pullWithRetry(ctx context.Context, image string) error {
+// A non-retryable error (a refused image: guard, open registry) returns at
+// once.
+func (a *Activities) pullWithRetry(ctx context.Context, image string, pull func(context.Context, string) error) error {
 	backoff := a.Cfg.PreDeployPullBackoff
 	if backoff <= 0 {
 		backoff = 5 * time.Second
 	}
 	var err error
 	for i := 1; i <= pullAttempts; i++ {
-		if err = a.Docker.Pull(ctx, image); err == nil || ctx.Err() != nil {
+		if err = pull(ctx, image); err == nil || ctx.Err() != nil || isNonRetryableErr(err) {
 			return err
 		}
 		if i < pullAttempts {

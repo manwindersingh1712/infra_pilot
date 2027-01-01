@@ -207,12 +207,19 @@ func (a *Activities) teardownService(ctx context.Context, in TeardownInput) erro
 	if err := checkServiceID(in.ServiceID); err != nil {
 		return err
 	}
-	if _, err := a.deletedService(ctx, in.ServiceID); err != nil {
+	svc, err := a.deletedService(ctx, in.ServiceID)
+	if err != nil {
 		if errors.Is(err, errNoService) {
 			a.Log.Warn("teardown: service does not exist; nothing to do", "serviceId", in.ServiceID)
 			return nil
 		}
 		return err
+	}
+	// SEC-3 (P2-7 fix round): an image service's containers go with their
+	// anonymous volumes; named cp-vol-* volumes are never touched by -v.
+	remove, removeAll := a.Docker.Remove, a.Docker.RemoveServiceContainers
+	if svc.ServiceType == store.TypeImage {
+		remove, removeAll = a.Docker.RemoveWithVolumes, a.Docker.RemoveServiceContainersWithVolumes
 	}
 
 	// Deployments still queued/building/deploying will never run now.
@@ -225,13 +232,13 @@ func (a *Activities) teardownService(ctx context.Context, in TeardownInput) erro
 	}
 	ids := make([]string, 0, len(live))
 	for _, d := range live {
-		if err := a.Docker.Remove(ctx, ContainerName(d.ID)); err != nil {
+		if err := remove(ctx, ContainerName(d.ID)); err != nil {
 			return err
 		}
 		ids = append(ids, d.ID)
 	}
 	// Containers no row points at (a cancelled deploy that had started one).
-	if err := a.Docker.RemoveServiceContainers(ctx, in.ServiceID); err != nil {
+	if err := removeAll(ctx, in.ServiceID); err != nil {
 		return err
 	}
 	if err := a.Store.MarkStopped(ctx, ids); err != nil {

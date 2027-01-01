@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { refreshSession, withStorageLock, type RefreshCallResult, type RefreshDeps } from "../src/lib/refresh.ts";
 import { isValidProjectName, projectInitial, projectNameTooLong } from "../src/lib/projectName.ts";
 import { NAME_RESERVED, NAME_TOO_LONG, NAME_TOO_SHORT, nameProblem, nameTakenMessage, nextSlug, privateDomain, renamedMessage, renameNote, reservedProblem, slugCandidate, slugify, svcFallbackNote } from "../src/lib/serviceName.ts";
+import { defaultImageName, imageProblem, parseImage, IMAGE_HOST_MESSAGE, IMAGE_SHAPE_MESSAGE, IMAGE_URL_MESSAGE } from "../src/lib/imageRef.ts";
 import { repoUrlProblem, REPO_URL_SSH_MESSAGE, REPO_URL_FILE_MESSAGE, REPO_URL_HINT, REPO_URL_HTTP_MESSAGE } from "../src/lib/repoUrl.ts";
 import { newServiceOverlaps } from "../src/lib/canvasLayout.ts";
 import { buttonStyle, escapeClosesPanel, noticeStyle, tabKeyTarget } from "../src/lib/theme.ts";
@@ -37,8 +38,9 @@ import {
 import {
   applyCompletion, checkRefs, completionContext, completions, diffSummary, diffVars, findRefs, hasMalformedRef, isPureReference, keyProblem,
   MALFORMED_REF_TEXT, parseDotenv, parseRefData, parseSuggestions, refCheckText, refExpr, savedRowChecks, serializeDotenv, suggestionDoneText,
-  suggestionExistsQuestion, suggestionKeptText, suggestionQuestion, tabAccepts, type RefData,
+  sharedDeletedNotice, suggestionExistsQuestion, suggestionKeptText, suggestionQuestion, suggestionSameText, suggestionStep, tabAccepts, type RefData,
 } from "../src/lib/references.ts";
+import { canDeploy, deployRequestBody, deploymentTitle, shortImage, EMPTY_SERVICE_DEPLOY_HINT, MANAGED_DB_IMAGES } from "../src/lib/serviceActions.ts";
 
 let passed = 0;
 function check(name: string, fn: () => void | Promise<void>): Promise<void> {
@@ -1032,7 +1034,8 @@ await check("humanizeApiError matches the code before ':' and knows the Plan 4 c
     "detect_not_applicable", "detect_run_not_found", "invalid_port_variable", "detect_failed", "invalid_root_directory",
     "invalid_build_source", "repo_unreachable", "repo_host_forbidden", "repo_too_large", "worker_misconfigured", "detect_unavailable",
     "detect_timeout", "build_failed", "build_timeout", "predeploy_failed", "health_check_failed", "invalid_spec", "invalid_target_port",
-    "builder_removed",
+    "builder_removed", "image_required", "invalid_image", "image_host_forbidden", "image_not_found", "image_platform",
+    "image_pull_failed",
   ]) {
     const m = humanizeApiError(new ApiError(418, c));
     assert.notEqual(m, fallback, `${c} has no message of its own`);
@@ -1245,6 +1248,12 @@ await check("read-only repo-file fields show the effective value (STAFF-2); sour
   assert.equal(sourceProblem(form), null);
   assert.deepEqual(sourceProblem({ ...form, repoUrl: "  " }), { field: "repoUrl", text: "Enter the repository URL." });
   assert.deepEqual(sourceProblem({ ...form, branch: "" }), { field: "branch", text: "Enter a branch name." });
+  // P2-7: an empty service (no repo yet) may save without one; an image
+  // service needs its image and no repo.
+  assert.equal(sourceProblem({ ...form, repoUrl: "" }, { hadRepo: false }), null);
+  assert.deepEqual(sourceProblem({ ...form, repoUrl: "" }, { hadRepo: true }), { field: "repoUrl", text: "Enter the repository URL." });
+  assert.equal(sourceProblem({ ...form, repoUrl: "", branch: "", image: "nginx:alpine" }, { serviceType: "image" }), null);
+  assert.deepEqual(sourceProblem({ ...form, image: " " }, { serviceType: "image" }), { field: "image", text: "Enter the image, for example nginx:alpine." });
 });
 
 await check("defaultServiceName mirrors the API's derived name", () => {
@@ -1650,6 +1659,77 @@ await check("P2-6 STAFF-6: an existing key is asked about, never overwritten sil
   const s = { serviceId: "a", serviceName: "api", key: "DATABASE_URL", value: "${{db.DATABASE_URL}}" };
   assert.equal(suggestionExistsQuestion(s), "api already has DATABASE_URL. Replace it with ${{db.DATABASE_URL}}?");
   assert.equal(suggestionKeptText(s), "Kept the existing DATABASE_URL on api.");
+});
+
+await check("P2-6 RR-2: the suggestion card asks only when the key holds another value", () => {
+  const s = { serviceId: "a", serviceName: "api", key: "DATABASE_URL", value: "${{db.DATABASE_URL}}" };
+  assert.equal(suggestionStep([], s), "add");
+  assert.equal(suggestionStep([{ key: "OTHER", value: "x" }], s), "add");
+  assert.equal(suggestionStep([{ key: "DATABASE_URL", value: "${{db.DATABASE_URL}}", reference: true }], s), "same");
+  assert.equal(suggestionStep([{ key: "DATABASE_URL", value: "${{db.DATABASE_URL}}" }], s), "ask"); // masked row, not known to be the reference
+  assert.equal(suggestionStep([{ key: "DATABASE_URL", value: "********" }], s), "ask");
+  assert.equal(suggestionStep([{ key: "DATABASE_URL", value: "${{other.DATABASE_URL}}", reference: true }], s), "ask");
+  assert.equal(suggestionSameText(s), "api already has DATABASE_URL set to ${{db.DATABASE_URL}}. Nothing to change.");
+});
+
+await check("P2-7: image references mirror imageref.Parse/Check", () => {
+  for (const ok of [
+    "nginx", "nginx:alpine", "traefik/whoami", "library/nginx:1.27", "ghcr.io/owner/app:1.2", "docker.io/library/redis",
+    "registry.example.com:5000/team/app", "quay.io/a/b_c__d-e.f:v1.0-rc_1", "nginx@sha256:" + "a".repeat(64), // gitleaks:allow
+    "nginx:alpine@sha256:" + "0".repeat(64), // gitleaks:allow
+  ]) {
+    assert.ok(parseImage(ok), ok);
+    assert.equal(imageProblem(ok), null, ok);
+  }
+  for (const bad of ["Nginx", "nginx:", "-nginx", "nginx alpine", "a//b", "nginx@sha256:abc", "ghcr.io/", "nginx:-x", "a_/b", "ü"]) {
+    assert.equal(parseImage(bad), null, bad);
+    assert.equal(imageProblem(bad), IMAGE_SHAPE_MESSAGE, bad);
+  }
+  assert.equal(imageProblem(""), null);
+  assert.equal(imageProblem("https://ghcr.io/o/a"), IMAGE_URL_MESSAGE);
+  for (const internal of ["localhost:5001/app", "localhost/app", "127.0.0.1:5000/app", "10.0.0.1/app", "127.1/app", "registry:5000/app", "a.localhost/x"]) {
+    assert.equal(imageProblem(internal), IMAGE_HOST_MESSAGE, internal);
+  }
+  assert.deepEqual(parseImage("ghcr.io/owner/app:1.2"), { domain: "ghcr.io", path: "owner/app", tag: "1.2", digest: "" });
+  assert.deepEqual(parseImage("traefik/whoami"), { domain: "", path: "traefik/whoami", tag: "", digest: "" });
+  assert.equal(defaultImageName("ghcr.io/o/my_app:1"), "my-app");
+  assert.equal(defaultImageName("nginx:alpine"), "nginx");
+  assert.equal(defaultImageName("traefik/whoami"), "whoami");
+  assert.equal(defaultImageName("not valid"), "image");
+});
+
+await check("P2-7 fix round: SEC-5 a Docker Hub name with a port is refused", () => {
+  for (const bad of ["docker.io:5000/x", "index.docker.io:8443/library/nginx", "registry-1.docker.io:443/library/nginx:1", "DOCKER.IO:5000/x"]) {
+    assert.equal(parseImage(bad), null, bad);
+    assert.equal(imageProblem(bad), IMAGE_SHAPE_MESSAGE, bad);
+  }
+  assert.ok(parseImage("docker.io/library/nginx"));
+  assert.ok(parseImage("registry.example.com:5000/a"));
+});
+
+await check("P2-7 fix round: PROD-1 deployment titles and deploy bodies", () => {
+  const digest = "sha256:" + "25a0f3c1d2e3".padEnd(64, "0"); // gitleaks:allow
+  assert.equal(shortImage("nginx@" + digest), "nginx@sha256:25a0f3c1d2e3");
+  assert.equal(shortImage("ghcr.io/o/a:1"), "ghcr.io/o/a:1");
+  assert.equal(deploymentTitle({ commitSha: "latest", image: "nginx@" + digest }, "image"), "nginx@sha256:25a0f3c1d2e3");
+  assert.equal(deploymentTitle({ commitSha: "HEAD", image: null }, "image"), "Image");
+  assert.equal(deploymentTitle({ commitSha: "HEAD", image: null }, "postgres"), "postgres:16");
+  assert.equal(deploymentTitle({ commitSha: "latest" }, "redis"), MANAGED_DB_IMAGES.redis);
+  assert.equal(deploymentTitle({ commitSha: "0123456789abcdef" }, "app"), "01234567");
+  assert.equal(deploymentTitle({ commitSha: "HEAD" }), "HEAD");
+  assert.deepEqual(deployRequestBody("app"), { commitSha: "HEAD" });
+  assert.deepEqual(deployRequestBody("docker"), { commitSha: "HEAD" });
+  for (const t of ["image", "postgres", "mysql", "redis", "mongodb"]) assert.deepEqual(deployRequestBody(t), {}, t);
+});
+
+await check("P2-7 fix round: PROD-4 an empty service cannot deploy; PROD-6 delete notice", () => {
+  assert.equal(canDeploy("app", null), false);
+  assert.equal(canDeploy("app", ""), false);
+  assert.equal(canDeploy("app", "https://github.com/x/y"), true);
+  assert.equal(canDeploy("image", null), true);
+  assert.equal(canDeploy("postgres", undefined), true);
+  assert.equal(EMPTY_SERVICE_DEPLOY_HINT, "Add a repository in Settings to deploy.");
+  assert.equal(sharedDeletedNotice("API_KEY"), "Deleted API_KEY. Services that reference ${{shared.API_KEY}} will fail to deploy until the reference is removed.");
 });
 
 console.log(`ok: ${passed} checks passed`);

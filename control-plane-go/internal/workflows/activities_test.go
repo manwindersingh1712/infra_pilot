@@ -75,8 +75,53 @@ type fakeDocker struct {
 	onceOut      string
 	onceCode     int
 	onceErr      error
-	releaseErr   error // ReleaseAlias result (Plan 4 P2-3)
-	execFail     int   // failing Exec calls before one succeeds; -1 = always fail (Plan 4 P2-4)
+	releaseErr   error    // ReleaseAlias result (Plan 4 P2-3)
+	execFail     int      // failing Exec calls before one succeeds; -1 = always fail (Plan 4 P2-4)
+	pullErr      error    // every Pull returns it (Plan 4 P2-7)
+	digests      []string // RepoDigests result (Plan 4 P2-7)
+	// P2-7 fix round: digestsErr is RepoDigests' error; registryErr is
+	// CheckRegistryProtected's answer; tenantPulls records PullTenant's images.
+	digestsErr  error
+	registryErr error
+	tenantPulls []string
+	// registryHang makes CheckRegistryProtected wait for its context (RR-7).
+	registryHang bool
+}
+
+func (f *fakeDocker) RepoDigests(_ context.Context, image string) ([]string, error) {
+	f.rec("digests " + image)
+	return slices.Clone(f.digests), f.digestsErr
+}
+
+// PullTenant records "pull <image>" like Pull (the same failure knobs) and
+// the image in tenantPulls.
+func (f *fakeDocker) PullTenant(ctx context.Context, image string) error {
+	f.mu.Lock()
+	f.tenantPulls = append(f.tenantPulls, image)
+	f.mu.Unlock()
+	return f.Pull(ctx, image)
+}
+
+func (f *fakeDocker) CheckRegistryProtected(ctx context.Context) error {
+	f.rec("registry-check")
+	f.mu.Lock()
+	hang, err := f.registryHang, f.registryErr
+	f.mu.Unlock()
+	if hang {
+		<-ctx.Done()
+		return fmt.Errorf("internal registry check failed: %w", ctx.Err())
+	}
+	return err
+}
+
+func (f *fakeDocker) RemoveWithVolumes(_ context.Context, name string) error {
+	f.rec("remove-v " + name)
+	return nil
+}
+
+func (f *fakeDocker) RemoveServiceContainersWithVolumes(_ context.Context, serviceID string) error {
+	f.rec("rmservice-v " + serviceID)
+	return nil
 }
 
 func (f *fakeDocker) Exec(_ context.Context, container string, cmd []string) error {
@@ -143,6 +188,9 @@ func (f *fakeDocker) Pull(ctx context.Context, image string) error {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.pullErr != nil {
+		return f.pullErr
+	}
 	if f.pullFail != 0 {
 		if f.pullFail > 0 {
 			f.pullFail--

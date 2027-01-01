@@ -142,3 +142,7 @@ User actions later: create the dev GitHub App (runbook/github-app.md) before the
 - Running: Plan 5 Task 7 (GitHub screens; agent abc57916af474efda) and the redesign fixes (agent aeb47c24c4643024f), both in their own worktrees. Merge Task 7 first, then the fixes; conflicts are possible in ServiceDetailsPanel, ProjectCanvasPage and NewServiceMenu. Test in the `verify-merge` worktree before `go-migration`.
 - Then: review of Task 7 and of the UI fixes, the automatic part of the plan gate (full race suite, gosec, govulncheck, gitleaks, smoke-worker, e2e-temporal, smoke-prod), the record, and the list of user actions: migration 00008 with a backup and a restart, the dev GitHub App (`runbook/github-app.md`), the live checks, the push.
 - Next on the roadmap after the gate: the container reconciler ("Online although stopped", backlog).
+
+## Checkpoint 2027-01-02, 00:35
+- User approved migration 00008 on the dev DB: backup `~/cp-backups/pre-00008-20270102-0031.dump`, applied, API and worker restarted from `9b84335` (pids in `~/cp-logs/go-*.pid`; previous binaries in `~/cp-logs/bin/pre-00008/`). GitHub App still off. Not approved yet: the push, migration 00009, live checks with a tunnel.
+- Running: container status, Go agent a49da84af57435eec and UI agent a7f1a8ab9468b333c (plan `plans/2027-01-02-container-status.md`).

@@ -26,6 +26,7 @@ import (
 	"infrapilot/internal/secrets"
 	"infrapilot/internal/store"
 	"infrapilot/internal/worker/build"
+	"infrapilot/internal/worker/observe"
 	"infrapilot/internal/worker/outbox"
 	"infrapilot/internal/workflows"
 )
@@ -265,6 +266,12 @@ func run(cfg config.Config, logger *slog.Logger) error {
 	}
 	sup.Start(ctx, "outbox starter", func() error { publisher.Run(ctx); return nil })
 	sup.Start(ctx, "log flush", func() error { every(ctx, flushInterval, func() { flush(ctx, agg, logger) }); return nil })
+	sup.Start(ctx, "container status", func() error {
+		o := &observe.Observer{Store: st, Docker: docker, Metrics: m, Log: logger}
+		o.Round(ctx)
+		every(ctx, observe.Interval, func() { o.Round(ctx) })
+		return nil
+	})
 	sup.Start(ctx, "github delivery purge", func() error {
 		purge := func() { purgeDeliveries(ctx, st.PurgeDeliveries, logger) }
 		purge() // a worker restarted within the hour purges too

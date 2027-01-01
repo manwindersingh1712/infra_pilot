@@ -179,3 +179,15 @@ func TestTeardownActivityFailuresAreCountedPerStep(t *testing.T) {
 		t.Error("unknown step leaked into the label set")
 	}
 }
+
+func TestServicesNotRunningIsExposed(t *testing.T) {
+	m := NewWorker()
+	m.SetServicesNotRunning(3)
+	rec := httptest.NewRecorder()
+	m.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	if want := "cp_services_not_running 3"; !strings.Contains(rec.Body.String(), want) {
+		t.Fatalf("missing %q", want)
+	}
+	var nilWorker *Worker
+	nilWorker.SetServicesNotRunning(1)
+}

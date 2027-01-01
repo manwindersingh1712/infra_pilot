@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"testing"
+	"time"
 
 	"infrapilot/internal/store"
 	"infrapilot/internal/testutil"
@@ -21,7 +22,7 @@ func TestListDeploymentsIsOwnerScoped(t *testing.T) {
 	hs.st.CreateDeployment(context.Background(), other.ServiceID, "main")
 
 	list := decode[[]map[string]any](t, hs.do("GET", "/deployments?serviceId="+f.ServiceID, tok, nil))
-	if len(list) != 1 || list[0]["id"] != dep.ID || list[0]["status"] != "queued" || list[0]["stoppedAt"] != nil || len(list[0]) != 21 || list[0]["commitUrl"] != nil || list[0]["trigger"] != "manual" || list[0]["commitMessage"] != nil || list[0]["commitAuthor"] != nil || list[0]["builtCommitSha"] != nil ||
+	if len(list) != 1 || list[0]["id"] != dep.ID || list[0]["status"] != "queued" || list[0]["stoppedAt"] != nil || len(list[0]) != 24 || list[0]["containerState"] != nil || list[0]["containerExitCode"] != nil || list[0]["containerStateAt"] != nil || list[0]["commitUrl"] != nil || list[0]["trigger"] != "manual" || list[0]["commitMessage"] != nil || list[0]["commitAuthor"] != nil || list[0]["builtCommitSha"] != nil ||
 		list[0]["builder"] != nil || list[0]["buildInfo"] != nil || fmt.Sprint(list[0]["warnings"]) != "[]" {
 		t.Fatalf("list %v", list)
 	}
@@ -122,4 +123,64 @@ func TestListDeploymentsNewestFirstAndCappedAt50(t *testing.T) {
 			t.Fatalf("row %d is %v, want %s (newest first); the two oldest must be dropped", i, row["id"], want)
 		}
 	}
+}
+
+// Container status: shown only for a live deployment, to its owner, while the
+// worker's last completed round is younger than 2 minutes.
+func TestListDeploymentsContainerState(t *testing.T) {
+	hs := newHarness(t)
+	ctx := context.Background()
+	f := testutil.Seed(t, hs.st, store.TypeApp)
+	other := testutil.Seed(t, hs.st, store.TypeApp)
+	dep, _ := hs.st.CreateDeployment(ctx, f.ServiceID, "main")
+	if err := hs.st.MarkDeployed(ctx, dep.ID, store.DeployedInfo{ContainerID: "c1", ContainerPort: 8080}); err != nil {
+		t.Fatal(err)
+	}
+	row := func() map[string]any {
+		t.Helper()
+		l := decode[[]map[string]any](t, hs.do("GET", "/deployments?serviceId="+f.ServiceID, hs.token(f.UserID), nil))
+		if len(l) != 1 {
+			t.Fatalf("list %v", l)
+		}
+		return l[0]
+	}
+	isNull := func(what string) {
+		t.Helper()
+		r := row()
+		for _, k := range []string{"containerState", "containerExitCode", "containerStateAt"} {
+			if v, ok := r[k]; !ok || v != nil {
+				t.Fatalf("%s: %s = %v (present %v), want null", what, k, v, ok)
+			}
+		}
+	}
+	code := 137
+	if err := hs.st.RecordContainerRound(ctx); err != nil {
+		t.Fatal(err)
+	}
+	isNull("not observed")
+	if _, err := hs.st.SetContainerState(ctx, dep.ID, "c1", store.ContainerExited, &code); err != nil {
+		t.Fatal(err)
+	}
+	r := row()
+	at, _ := r["containerStateAt"].(string)
+	if _, err := time.Parse(time.RFC3339, at); err != nil || r["containerState"] != "exited" || r["containerExitCode"] != float64(137) || r["status"] != "deployed" {
+		t.Fatalf("row %v (%v)", r, err)
+	}
+	if l := decode[[]map[string]any](t, hs.do("GET", "/deployments?serviceId="+f.ServiceID, hs.token(other.UserID), nil)); len(l) != 0 {
+		t.Fatalf("another user sees %v", l)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE "WorkerRound" SET "completedAt" = now() - interval '3 minutes'`); err != nil {
+		t.Fatal(err)
+	}
+	isNull("old round")
+	if err := hs.st.RecordContainerRound(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if row()["containerState"] != "exited" {
+		t.Fatal("a new round shows the state again")
+	}
+	if err := hs.st.MarkStopped(ctx, []string{dep.ID}); err != nil {
+		t.Fatal(err)
+	}
+	isNull("retired")
 }

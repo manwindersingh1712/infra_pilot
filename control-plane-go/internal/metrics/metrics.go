@@ -22,6 +22,7 @@ type Worker struct {
 	deploy      prometheus.Histogram
 	outbox      *prometheus.GaugeVec
 	outboxLag   prometheus.Gauge
+	notRunning  prometheus.Gauge
 	teardownErr *prometheus.CounterVec
 	detects     *prometheus.CounterVec
 }
@@ -47,6 +48,9 @@ func NewWorker() *Worker {
 		outboxLag: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "cp_outbox_oldest_pending_age_seconds", Help: "Age of the oldest pending or publishing outbox row; 0 when none.",
 		}),
+		notRunning: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "cp_services_not_running", Help: "Services whose live container was last seen restarting, exited or missing.",
+		}),
 		teardownErr: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "cp_teardown_activity_failures_total",
 			Help: "Failed teardown activity attempts by step (cancel|teardown). Teardown retries without limit, so a count that keeps rising means a stuck teardown.",
@@ -55,7 +59,7 @@ func NewWorker() *Worker {
 	m.detects = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "cp_detect_runs_total", Help: "Finished detect previews by outcome (done, or the failure code).",
 	}, []string{"outcome"})
-	reg.MustRegister(m.deployments, m.build, m.deploy, m.outbox, m.outboxLag, m.teardownErr, m.detects,
+	reg.MustRegister(m.deployments, m.build, m.deploy, m.outbox, m.outboxLag, m.notRunning, m.teardownErr, m.detects,
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	return m
 }
@@ -108,6 +112,14 @@ func (m *Worker) SetOutbox(counts map[string]int) {
 	}
 	for _, status := range []string{"pending", "publishing", "published", "dead"} {
 		m.outbox.WithLabelValues(status).Set(float64(counts[status]))
+	}
+}
+
+// SetServicesNotRunning records how many services have a live container that
+// does not run.
+func (m *Worker) SetServicesNotRunning(n int) {
+	if m != nil {
+		m.notRunning.Set(float64(n))
 	}
 }
 

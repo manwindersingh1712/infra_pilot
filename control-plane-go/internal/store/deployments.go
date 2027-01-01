@@ -15,16 +15,20 @@ import (
 	"github.com/lucsky/cuid"
 )
 
-const deploymentCols = `"id", "serviceId", "commitSha", "image", "status"::text, "containerId", "hostPort", "containerPort", "runtimeUrl", "volumePath", "createdAt", "updatedAt", "stoppedAt", "builder", "buildInfo", "warnings", "builtCommitSha", "trigger", "commitMessage", "commitAuthor", "sourceRepo"`
+var deploymentCols = `"id", "serviceId", "commitSha", "image", "status"::text, "containerId", "hostPort", "containerPort", "runtimeUrl", "volumePath", "createdAt", "updatedAt", "stoppedAt", "builder", "buildInfo", "warnings", "builtCommitSha", "trigger", "commitMessage", "commitAuthor", "sourceRepo", ` + containerStateCols
 
 func scanDeployment(row pgx.Row) (Deployment, error) {
 	var d Deployment
-	var stopped *time.Time
+	var stopped, stateAt *time.Time
 	var info []byte
 	err := row.Scan(&d.ID, &d.ServiceID, &d.CommitSha, &d.Image, &d.Status, &d.ContainerID,
 		&d.HostPort, &d.ContainerPort, &d.RuntimeURL, &d.VolumePath, &d.CreatedAt.Time, &d.UpdatedAt.Time, &stopped,
 		&d.Builder, &info, &d.Warnings, &d.BuiltCommitSha,
-		&d.Trigger, &d.CommitMessage, &d.CommitAuthor, &d.SourceRepo)
+		&d.Trigger, &d.CommitMessage, &d.CommitAuthor, &d.SourceRepo,
+		&d.ContainerState, &d.ContainerExitCode, &stateAt)
+	if stateAt != nil {
+		d.ContainerStateAt = &Timestamp{*stateAt}
+	}
 	if stopped != nil {
 		d.StoppedAt = &Timestamp{*stopped}
 	}

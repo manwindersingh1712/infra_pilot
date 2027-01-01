@@ -198,6 +198,13 @@ type Deployment struct {
 	// BuiltCommitSha is the commit a repo build checked out (lower-case hex,
 	// migration 00007); nil without a build or before 00007.
 	BuiltCommitSha *string `json:"builtCommitSha"`
+	// What the worker last saw the container do (migration 00009): "running",
+	// "restarting", "exited" or "missing"; the exit code for restarting and
+	// exited. nil: not observed, not a live deployment, or no worker completed
+	// a round in the last 2 minutes.
+	ContainerState    *string    `json:"containerState"`
+	ContainerExitCode *int       `json:"containerExitCode"`
+	ContainerStateAt  *Timestamp `json:"containerStateAt"`
 	// Plan 5 (migration 00008): TriggerManual or TriggerPush; the commit's
 	// title and author are known for a push only.
 	Trigger       string  `json:"trigger"`

@@ -55,7 +55,7 @@ func TestCreateAndListDeployments(t *testing.T) {
 	b, _ := json.Marshal(first)
 	var m map[string]any
 	json.Unmarshal(b, &m)
-	if _, has := m["builtCommitSha"]; !has || len(m) != 20 { // PROD-3 added builtCommitSha, Plan 5 trigger, commitMessage and commitAuthor
+	if _, has := m["builtCommitSha"]; !has || len(m) != 23 { // PROD-3 added builtCommitSha, Plan 5 trigger, commitMessage and commitAuthor, 00009 the container state
 		t.Fatalf("JSON keys: %v", m)
 	}
 }

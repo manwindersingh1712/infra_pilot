@@ -116,6 +116,9 @@ export function relativePushed(pushedAt: string | null, now: number): string {
   return t && `pushed ${t}`;
 }
 
+// The worker's warning on a queued push that its service no longer wants.
+const PUSH_SETTINGS_CHANGED = "Not deployed: the service's repository, branch or auto-deploy setting changed after this push.";
+
 // lastPushText says what the last push did. deployment is the one it started,
 // when the page knows it: the stored outcome stays "queued" for good.
 export function lastPushText(lp: LastPush | null | undefined, deployment?: { status: string; warnings?: string[] | null }): string {
@@ -144,9 +147,9 @@ export function lastPushText(lp: LastPush | null | undefined, deployment?: { sta
     case "deployed":
       return `${head}deployed.`;
     case "failed":
-      return deployment.warnings?.some((w) => w.startsWith("Superseded by "))
-        ? `${head}not deployed, a newer deployment replaced it.`
-        : `${head}the deployment failed.`;
+      if (deployment.warnings?.some((w) => w.startsWith("Superseded by "))) return `${head}not deployed, a newer deployment replaced it.`;
+      if (deployment.warnings?.includes(PUSH_SETTINGS_CHANGED)) return `${head}not deployed, the service's repository, branch or auto-deploy setting changed after it.`;
+      return `${head}the deployment failed.`;
   }
   return `${head}a deployment was started.`;
 }
@@ -260,6 +263,36 @@ export async function findRepo(name: string, list: (q: string, page: number) => 
     if (!p.hasNext) return p.truncated ? "cut" : "none";
     if (page === MAX_REPO_PAGES) return "cut";
   }
+}
+
+export interface FoundRepo {
+  account: GitHubInstallation;
+  fullName: string;
+}
+
+// At most this many list requests per search: the API allows 30 a minute.
+const MAX_ID_REQUESTS = 12;
+
+// findRepoById looks for a repository by its id, which a rename, a transfer
+// and a renamed account keep, in the accounts in the given order. First by its
+// last known name (usually one request an account), then in the whole lists. An
+// account that cannot be read is passed over. null: not found.
+export async function findRepoById(repoId: number, fullName: string, accounts: GitHubInstallation[], list: (installationId: number, q: string, page: number) => Promise<GitHubRepoPage>): Promise<FoundRepo | null> {
+  const name = fullName.split("/").pop() ?? "";
+  let left = MAX_ID_REQUESTS;
+  for (const q of name ? [name, ""] : [""]) {
+    for (const account of accounts) {
+      if (account.suspended) continue;
+      for (let page = 1; page <= MAX_REPO_PAGES && left > 0; page++) {
+        left--;
+        const p = await list(account.installationId, q, page).catch(() => null);
+        const repo = p?.repos.find((r) => r.id === repoId);
+        if (repo) return { account, fullName: repo.fullName };
+        if (!p?.hasNext) break;
+      }
+    }
+  }
+  return null;
 }
 
 // matchingInstallation is the connected account that owns the repository.

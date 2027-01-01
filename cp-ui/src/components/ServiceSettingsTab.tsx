@@ -10,6 +10,7 @@ import {
   type FieldName, type ServiceJSON, type SettingsForm,
 } from "../lib/settings";
 import { unlinkedNotice } from "../lib/github";
+import { isTopModal } from "../hooks/useDialogFocus";
 import { useGitHub } from "../hooks/useGitHub";
 import { GitHubSourceCard } from "./github/GitHubSourceCard";
 import type { LeaveGuard } from "./github/ConnectGitHub";
@@ -184,13 +185,18 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
     wasSaving.current = saving;
   }, [saving, fieldError]);
 
-  // Cmd+S or Ctrl+S saves, unless a dialog is open over the panel.
+  // Cmd+S or Ctrl+S saves. Under another modal (a dialog, or the "Desktop
+  // required" notice that hides the page) it does nothing.
   const rootId = managed ? "settings-managed" : "settings-tab";
   const saveRef = useRef<() => void>(() => undefined);
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.key.toLowerCase() !== "s" || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || isImeKey(e)) return;
-      const panel = document.querySelector(`[data-testid="${rootId}"]`)?.closest('[role="dialog"]');
+      const panel = document.querySelector(`[data-testid="${rootId}"]`)?.closest<HTMLElement>('[role="dialog"]');
+      if (panel && !isTopModal(panel)) {
+        e.preventDefault();
+        return;
+      }
       if (panel && document.activeElement !== document.body && !panel.contains(document.activeElement)) return;
       e.preventDefault();
       saveRef.current();

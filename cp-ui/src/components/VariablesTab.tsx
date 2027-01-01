@@ -158,6 +158,8 @@ export function VariablesTab({ serviceId, serviceType, projectId, onDirtyChange 
   const [editing, setEditing] = useState<{ key: string; value: string; stored: string } | null>(null);
   const latest = useRef({ newKey, newValue, editing });
   latest.current = { newKey, newValue, editing };
+  // What to do once the user agreed to drop the unsaved text.
+  const [discard, setDiscard] = useState<{ go: () => void } | null>(null);
   const dirty = variablesDirty({ adding, newKey, newValue, editing, raw, rawStart });
   const reportDirty = useRef(onDirtyChange);
   reportDirty.current = onDirtyChange;
@@ -405,6 +407,13 @@ export function VariablesTab({ serviceId, serviceType, projectId, onDirtyChange 
     setRawStart(null);
   }
 
+  // Changing the view drops a draft or the changed raw text: ask first, like
+  // the panel does for a tab change.
+  function switchView(go: () => void) {
+    if (dirty) setDiscard({ go });
+    else go();
+  }
+
   const generated = (k: string) => isGeneratedPassword(serviceType, k);
   const parsed = raw === null ? null : parseDotenv(raw);
   const diff = parsed ? diffVars(rawBase, parsed.vars, generated) : null;
@@ -495,11 +504,11 @@ export function VariablesTab({ serviceId, serviceType, projectId, onDirtyChange 
         </div>
         {raw === null ? (
           <>
-            <Button variant="ghost" onClick={() => void openRaw()} disabled={loading || !loaded}>Raw editor</Button>
+            <Button variant="ghost" onClick={() => switchView(() => void openRaw())} disabled={loading || !loaded}>Raw editor</Button>
             <Button ref={newButton} icon={<PlusIcon size={14} />} onClick={() => setAdding(true)} disabled={adding || !loaded}>New variable</Button>
           </>
         ) : (
-          <Button variant="ghost" onClick={closeRaw} disabled={saving}>Table view</Button>
+          <Button variant="ghost" onClick={() => switchView(closeRaw)} disabled={saving}>Table view</Button>
         )}
       </div>
 
@@ -531,7 +540,7 @@ export function VariablesTab({ serviceId, serviceType, projectId, onDirtyChange 
           />
           <div style={{ display: "flex", alignItems: "center", gap: space.sm, marginTop: space.md }}>
             <Button variant="primary" onClick={() => void saveRaw()} disabled={rawBlocked} loading={saving}>{saving ? "Saving…" : "Save changes"}</Button>
-            <Button variant="ghost" onClick={closeRaw} disabled={saving}>Cancel</Button>
+            <Button variant="ghost" onClick={() => switchView(closeRaw)} disabled={saving}>Cancel</Button>
             <span style={{ fontSize: fontSize.sm, color: color.textMuted }}>{diffSummary(diff, rawBase)}</span>
           </div>
         </section>
@@ -672,6 +681,17 @@ export function VariablesTab({ serviceId, serviceType, projectId, onDirtyChange 
         </>
       )}
       <VariablesHelp serviceType={serviceType} />
+      <ConfirmDialog
+        open={discard !== null}
+        title="Discard changes?"
+        message="The changes you made in Variables are not saved."
+        confirmLabel="Discard changes"
+        onConfirm={() => {
+          setDiscard(null);
+          discard?.go();
+        }}
+        onCancel={() => setDiscard(null)}
+      />
       <ConfirmDialog
         open={pendingDelete !== null}
         title="Delete variable?"

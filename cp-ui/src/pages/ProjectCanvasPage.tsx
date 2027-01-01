@@ -38,6 +38,7 @@ import {
 import { DELETING_NOTICE, MANAGED_DB_TYPES, connectedServiceNames, deleteFailedNotice, isManagedDb, serviceTypeLabel } from "../lib/serviceActions";
 import { StageNews } from "../lib/stageNews";
 import { color, font, fontSize, layout, radius, shadow } from "../lib/theme";
+import type { LeaveGuard } from "../components/github/ConnectGitHub";
 
 // The zoom floor, for Fit all and the zoom controls: 0.2 fits about ten
 // services in a laptop-sized canvas (Part 2 gate PROD-2).
@@ -99,7 +100,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   const github = useGitHub();
   const addButton = useRef<HTMLButtonElement>(null);
   const [addAnchor, setAddAnchor] = useState<{ top: number; right: number } | undefined>(undefined);
-  const panelLeave = useRef<((go: () => void) => void) | null>(null);
+  const panelLeave = useRef<LeaveGuard | null>(null);
   const canvasBoxRef = useRef<HTMLDivElement | null>(null);
   const [isPanelOpen, setIsPanelOpen] = useState(false);
   // The tab the panel opens on (the New flow's "Open Settings").
@@ -617,8 +618,8 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   // new one, another page) through the panel's "Discard changes?" guard. The
   // panel provides the guard in panelLeave; a closed panel has nothing to lose.
   // Node clicks beside an open panel reach its backdrop, which has the guard.
-  function leavePanel(go: () => void) {
-    if (isPanelOpen && panelLeave.current) panelLeave.current(go);
+  function leavePanel(go: () => void, offSite = false) {
+    if (isPanelOpen && panelLeave.current) panelLeave.current(go, offSite);
     else go();
   }
 

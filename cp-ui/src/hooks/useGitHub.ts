@@ -97,7 +97,7 @@ export const refreshGitHub = (): void => void loadGitHub().catch(() => undefined
 // on GitHub. leave is the page's unsaved-changes guard; it asks only once the
 // link is there, so a failed request loses nothing. returnTo is where the
 // callback page goes back to, reconnect the disconnected account it names.
-export async function openGitHub(kind: "install" | "authorize", leave: (go: () => void) => void, returnTo: string, reconnect: number | null = null): Promise<void> {
+export async function openGitHub(kind: "install" | "authorize", leave: (go: () => void, offSite?: boolean) => void, returnTo: string, reconnect: number | null = null): Promise<void> {
   const s = await loadGitHub();
   const url = githubLinkUrl(kind === "install" ? s.installUrl : s.authorizeUrl);
   if (url === null) throw new ApiError(503, "unavailable");
@@ -105,5 +105,5 @@ export async function openGitHub(kind: "install" | "authorize", leave: (go: () =
     saveReturnPath(returnTo);
     saveReconnect(reconnect);
     window.location.assign(url);
-  });
+  }, true);
 }

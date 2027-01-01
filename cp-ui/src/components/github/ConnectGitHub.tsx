@@ -8,7 +8,8 @@ import { Button, type ButtonSize } from "../ui/Button";
 import { buttonLinkProps } from "../ui/buttonLink";
 import { useToast } from "../ui/toast";
 
-export type LeaveGuard = (go: () => void) => void;
+// The page's unsaved-changes guard. offSite: go leaves Infra Pilot.
+export type LeaveGuard = (go: () => void, offSite?: boolean) => void;
 
 // GitHubUnknown says that the server could not be asked about GitHub.
 export function GitHubUnknown() {

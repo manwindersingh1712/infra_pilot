@@ -8,6 +8,9 @@ const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), selec
 // delete dialog next to the service panel) instead of nested in it.
 const openModals: HTMLElement[] = [];
 
+// isTopModal: no other modal is open above el.
+export const isTopModal = (el: HTMLElement): boolean => openModals[openModals.length - 1] === el;
+
 // Surfaces shown beside a modal (toasts, the canvas suggestion card) carry
 // this attribute: keys pressed in them are theirs, not the modal's.
 const BESIDE_MODAL = "[data-beside-modal]";

@@ -1,12 +1,12 @@
 // Plan 5 Task 7: the pure helpers of the GitHub screens and the sentences of
 // every error code the GitHub routes can answer.
 import assert from "node:assert/strict";
-import { KNOWN_CODE_TAGS } from "../../src/lib/deployLogs.ts";
+import { buildLostAccess, KNOWN_CODE_TAGS } from "../../src/lib/deployLogs.ts";
 import { deploymentHeading } from "../../src/lib/deploymentLabel.ts";
 import { failedOutcome } from "../../src/lib/detect.ts";
 import { ApiError, codeMessage, humanizeApiError } from "../../src/lib/errors.ts";
 import {
-  accountTypeLabel, branchChoices, callbackView, commitByline, connectLines, findRepo, githubCreateError, githubLinkUrl, githubRepoName, lastPushText,
+  accountTypeLabel, branchChoices, callbackView, commitByline, connectLines, findRepo, findRepoById, githubCreateError, githubLinkUrl, githubRepoName, lastPushText,
   matchingInstallation, readCallbackParams, readReconnect, reconnectValue, relativePushed, safeReturnPath, shortSha, sourceCardState, unlinkedNotice,
   type GitHubInstallation, type ServiceGithub,
 } from "../../src/lib/github.ts";
@@ -88,6 +88,38 @@ await check("relativePushed", () => {
   assert.equal(relativePushed("nonsense", now), "");
 });
 
+await check("findRepoById: the id decides, by name first, then the whole lists", async () => {
+  const account = (installationId: number, suspended = false) => ({ installationId, accountLogin: `a${installationId}`, accountType: "User", suspended, linkedByLogin: "o", manageUrl: "" });
+  const repo = (id: number, fullName: string) => ({ id, fullName, private: true, defaultBranch: "main", pushedAt: null, archived: false, empty: false });
+  const asked: string[] = [];
+  const has = (repos: Record<number, ReturnType<typeof repo>[]>, hasNext = false) => async (i: number, q: string, page: number) => {
+    asked.push(`${i}:${q}:${page}`);
+    if (!repos[i]) throw new Error("github_access_revoked");
+    return { repos: repos[i].filter((r) => r.fullName.includes(q)), hasNext, truncated: false };
+  };
+  const accounts = [account(1), account(2, true), account(3)];
+  // Account renamed or repository transferred: the name finds it. An account
+  // that fails is passed over, a suspended one is not asked.
+  assert.equal((await findRepoById(7, "old/api", accounts, has({ 3: [repo(8, "x/api"), repo(7, "new/api")] })))?.fullName, "new/api");
+  assert.deepEqual(asked, ["1:api:1", "3:api:1"]);
+  // Renamed too: only the whole list has it.
+  assert.equal((await findRepoById(7, "old/api", accounts, has({ 1: [], 3: [repo(7, "new/web")] })))?.account.installationId, 3);
+  // The same name with another id is another repository.
+  assert.equal(await findRepoById(7, "old/api", accounts, has({ 1: [repo(9, "old/api")], 3: [] })), null);
+  asked.length = 0;
+  assert.equal(await findRepoById(7, "old/api", accounts, has({ 1: [], 3: [] }, true)), null);
+  assert.equal(asked.length, 12);
+});
+
+await check("buildLostAccess: only Infra Pilot's own error line counts", () => {
+  const line = (source: "build" | "stdout", message: string) => ({ deploymentId: "d", source, message, timestamp: "2027-01-01T00:00:00Z" });
+  const revoked = "[error] Infra Pilot can no longer read this repository on GitHub. Reconnect it in Settings > Source. [github_access_revoked]";
+  assert.equal(buildLostAccess([line("build", "[info] Attempt 1"), line("build", revoked)]), true);
+  assert.equal(buildLostAccess([line("stdout", revoked)]), false);
+  assert.equal(buildLostAccess([line("build", "[error] The build failed. [build_failed]")]), false);
+  assert.equal(buildLostAccess([]), false);
+});
+
 await check("lastPushText: every outcome, and the deployment's own state when it is known", () => {
   const lp = (outcome: string, deploymentId: string | null = null) => ({ sha: SHA, outcome, deploymentId, at: "2027-01-01T00:00:00Z" });
   assert.equal(lastPushText(null), "");
@@ -99,6 +131,7 @@ await check("lastPushText: every outcome, and the deployment's own state when it
   assert.equal(st("deployed"), "Last push a1b2c3d: deployed.");
   assert.equal(st("failed"), "Last push a1b2c3d: the deployment failed.");
   assert.equal(st("failed", ["Superseded by a newer push (b1b2c3d)."]), "Last push a1b2c3d: not deployed, a newer deployment replaced it.");
+  assert.equal(st("failed", ["Not deployed: the service's repository, branch or auto-deploy setting changed after this push."]), "Last push a1b2c3d: not deployed, the service's repository, branch or auto-deploy setting changed after it.");
   assert.equal(lastPushText(lp("skipped_ci")), "Last push a1b2c3d: not deployed, its commit message asks to skip it (for example [skip ci]).");
   assert.equal(lastPushText(lp("duplicate_commit")), "Last push a1b2c3d: not deployed again, this commit already had a deployment from an earlier push. Select Deploy to deploy it.");
   assert.equal(lastPushText(lp("rate_limited")), "Last push a1b2c3d: not deployed, too many pushes in 10 minutes. Select Deploy to deploy it.");

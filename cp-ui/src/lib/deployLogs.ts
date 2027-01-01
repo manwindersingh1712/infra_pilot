@@ -98,6 +98,12 @@ export function failureSummary(entries: LogEntry[]): string | null {
   return best === null ? null : best.e.message.slice(ERROR_PREFIX.length);
 }
 
+// buildLostAccess: the deployment failed because GitHub no longer lets Infra
+// Pilot read the repository.
+export function buildLostAccess(entries: LogEntry[]): boolean {
+  return failureSummary(entries)?.endsWith("[github_access_revoked]") ?? false;
+}
+
 // The text shown when a failed deployment's log holds no [error] line (the
 // head of a long log was trimmed, or the failure happened outside the log).
 // (Product D2 wording; Staff: tenants are pointed at the operator with the

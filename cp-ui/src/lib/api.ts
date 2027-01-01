@@ -1,4 +1,5 @@
 import { ApiError, parseErrorBody, parseRetryAfter, SESSION_EXPIRED_MESSAGE } from "./errors";
+import type { LogEntry } from "./logStream";
 import type { DetectRunJSON } from "./detect";
 import type { GitHubBranchPage, GitHubConnectResult, GitHubRepoPage, GitHubStatus } from "./github";
 import type { GithubPatch, ServiceJSON, SettingsPatch } from "./settings";
@@ -125,11 +126,15 @@ function refreshOnce(staleAccess: string): Promise<RefreshOutcome> {
   return inflight;
 }
 
-// Forced sign-out: tell the login page why, then leave.
+// Forced sign-out: tell the login page why, then leave. Requests whose 401
+// arrives together all end up here; only the one that still finds a session
+// leaves, so unsaved edits make the browser ask once, not once per request.
 function expireSession(): never {
-  clearSession();
-  setSessionNotice(SESSION_EXPIRED_MESSAGE);
-  if (window.location.pathname !== "/login") window.location.assign("/login");
+  if (getToken() || localStorage.getItem(REFRESH_KEY)) {
+    clearSession();
+    setSessionNotice(SESSION_EXPIRED_MESSAGE);
+    if (window.location.pathname !== "/login") window.location.assign("/login");
+  }
   throw new ApiError(401, "session_expired");
 }
 
@@ -245,6 +250,13 @@ export function disconnectGitHub(installationId: number): Promise<void> {
 
 export function listGitHubRepos(installationId: number, q: string, page: number): Promise<GitHubRepoPage> {
   return apiFetch<GitHubRepoPage>(`/github/repos?${new URLSearchParams({ installationId: String(installationId), q, page: String(page) })}`);
+}
+
+// listDeploymentErrors reads the log lines that can say why a deployment
+// failed: the build's and Infra Pilot's own.
+export async function listDeploymentErrors(deploymentId: string): Promise<LogEntry[]> {
+  const res = await apiFetch<{ logs: LogEntry[] }>(`/logs/deployments/${encodeURIComponent(deploymentId)}?sources=build,system&limit=200`);
+  return res.logs;
 }
 
 export function listGitHubBranches(installationId: number, repoId: number, page: number): Promise<GitHubBranchPage> {

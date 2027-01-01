@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { getService, humanizeApiError, listGitHubRepos, updateSettings } from "../../lib/api";
-import { findRepo, githubCreateError, githubRepoName, lastPushText, matchingInstallation, sourceCardState } from "../../lib/github";
+import { findRepo, findRepoById, githubCreateError, githubRepoName, lastPushText, matchingInstallation, sourceCardState } from "../../lib/github";
 import { settingsError, type GithubPatch, type ServiceJSON } from "../../lib/settings";
 import { color, fontSize, helpStyle, noticeStyle, radius, weight } from "../../lib/theme";
 import { useGitHub, useGitHubReturns } from "../../hooks/useGitHub";
+import { useFoundRepo, useLostAccess } from "../../hooks/useRepoAccess";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { GitHubMark } from "../brand/icons";
 import type { Deployment } from "../deployments/types";
@@ -72,6 +73,20 @@ export function GitHubSourceCard({ service, deployments, sourceDirty, leave, onC
   }, [busy]);
 
   const state = sourceCardState(service, installations);
+  const github = service.github ?? null;
+  const name = github?.fullName || githubRepoName(service.repoUrl) || "";
+  const match = matchingInstallation(service.repoUrl, installations);
+  const inst = (github && installations.find((i) => i.installationId === github.installationId)) ?? null;
+  // Where the linked repository can be, the likely accounts first.
+  const likely = [inst, match].filter((i) => i !== null);
+  const accounts = [...new Set([...likely, ...installations])];
+  const found = useFoundRepo(configured && (state === "lost" || state === "suspended"), github?.repoId ?? null, name, accounts, returns);
+  // The stored link can look fine while GitHub refuses it: its event may not
+  // have arrived. Then only the last build knows.
+  const newest = deployments[0];
+  const lostAccess = useLostAccess(state === "linked" && newest?.status === "failed" && !newest.builtCommitSha ? newest.id : null);
+  // The newest deployment when the repository was reconnected here.
+  const [reconnected, setReconnected] = useState<string | null>(null);
   if (state === "none") return null;
   if (failed) return <GitHubUnknown />;
   if (!configured) return null;
@@ -96,10 +111,8 @@ export function GitHubSourceCard({ service, deployments, sourceDirty, leave, onC
     }
   }
 
-  const github = service.github ?? null;
-  const name = github?.fullName || githubRepoName(service.repoUrl) || "";
   const owner = name.split("/")[0];
-  const match = matchingInstallation(service.repoUrl, installations);
+  const manage = inst ?? match;
   const noAccess = `Infra Pilot has no access to ${name || "this repository"}. Add it to the app on GitHub, then try again.`;
   const notInFirst = `${name} could not be found in the first 1,000 repositories of @${match?.accountLogin}. On GitHub, limit the app to the repositories you need, this one included, then try again.`;
   const isApp = service.serviceType === "app";
@@ -116,6 +129,21 @@ export function GitHubSourceCard({ service, deployments, sourceDirty, leave, onC
       return { github: { installationId: match.installationId, repoId: repo.id } };
     });
 
+  // reconnect links the same repository id again, through the account that can
+  // read it now. The API checks it with GitHub and stores the current URL.
+  async function reconnect() {
+    const done = await patch("link", async () => {
+      if (!github) return null;
+      const to = (found ?? (await findRepoById(github.repoId, name, accounts, listGitHubRepos)))?.account ?? likely.find((i) => !i.suspended);
+      if (!to) {
+        if (alive.current) setError(noAccess);
+        return null;
+      }
+      return { github: { installationId: to.installationId, repoId: github.repoId } };
+    });
+    if (done && alive.current) setReconnected(newest?.id ?? "");
+  }
+
   async function linkChosen(c: RepoChoice) {
     if (await patch("link", () => Promise.resolve({ github: { installationId: c.installationId, repoId: c.repoId, branch: c.branch }, autoDeploy: c.autoDeploy }))) closePicker();
   }
@@ -125,7 +153,7 @@ export function GitHubSourceCard({ service, deployments, sourceDirty, leave, onC
     setError(null);
   }
 
-  const problem = error && !choosing && <div role="alert" data-testid="github-source-error" style={{ ...helpStyle, color: color.dangerText }}>{error}{match && (error === noAccess || error === notInFirst) && <> <ManageOnGitHub href={match.manageUrl} /></>}</div>;
+  const problem = error && !choosing && <div role="alert" data-testid="github-source-error" style={{ ...helpStyle, color: color.dangerText }}>{error}{manage && (error === noAccess || error === notInFirst) && <> <ManageOnGitHub href={manage.manageUrl} /></>}</div>;
   const card = { border: `1px solid ${color.border}`, borderRadius: radius.card, background: color.surfaceRaised, padding: 16, display: "flex", flexDirection: "column", gap: 12, outline: "none" } as const;
 
   if (!github) {
@@ -171,9 +199,11 @@ export function GitHubSourceCard({ service, deployments, sourceDirty, leave, onC
     );
   }
 
-  const inst = installations.find((i) => i.installationId === github.installationId) ?? null;
   const pushed = service.lastPush?.deploymentId ? deployments.find((d) => d.id === service.lastPush?.deploymentId) : undefined;
   const push = lastPushText(service.lastPush, pushed);
+  const canReconnect = Boolean(found) || (state === "lost" && match !== null && !match.suspended);
+  const connectFirst = state === "lost" && !match && found === null;
+  const reconnectButton = <Button size="sm" data-testid="github-relink" loading={busy === "link"} disabled={busy !== null} onClick={() => void reconnect()}>{busy === "link" ? "Reconnecting…" : "Reconnect repository"}</Button>;
   return (
     <div ref={box} tabIndex={-1} data-testid="github-source" data-state={state} role="group" aria-label="GitHub" style={card}>
       <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
@@ -187,18 +217,28 @@ export function GitHubSourceCard({ service, deployments, sourceDirty, leave, onC
       {state !== "linked" && (
         <div role="note" data-testid="github-lost" style={{ ...noticeStyle("warning"), display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
           <span style={{ flex: "1 1 240px" }}>
-            {state === "suspended"
+            {found
+              ? `Infra Pilot can no longer read this repository through its old connection, but @${found.account.accountLogin} has it${found.fullName.toLowerCase() === name.toLowerCase() ? "" : ` as ${found.fullName}`}. Reconnect it to build and deploy on push again.`
+              : state === "suspended"
               ? `Access to @${github.accountLogin} is suspended on GitHub, so this repository cannot be read. Unsuspend the Infra Pilot app there.`
               : "Infra Pilot can no longer read this repository. Reconnect GitHub or give the app access to it."}
           </span>
-          {state === "suspended" && inst && <ManageOnGitHub look="button" href={inst.manageUrl} />}
-          {state === "lost" && match && <ManageOnGitHub look="button" href={match.manageUrl} />}
-          {state === "lost" && (match && !match.suspended
-            ? <Button size="sm" data-testid="github-relink" loading={busy === "link"} disabled={busy !== null} onClick={() => void patch("link", () => Promise.resolve({ github: { installationId: match.installationId, repoId: github.repoId } }))}>{busy === "link" ? "Reconnecting…" : "Reconnect repository"}</Button>
-            : !match && <ConnectGitHubButton size="sm" leave={leave} testId="github-connect">Connect GitHub</ConnectGitHubButton>)}
-          {state === "lost" && !match && <FinishConnecting leave={leave} />}
+          {!found && state === "suspended" && inst && <ManageOnGitHub look="button" href={inst.manageUrl} />}
+          {!found && state === "lost" && match && <ManageOnGitHub look="button" href={match.manageUrl} />}
+          {canReconnect && reconnectButton}
+          {connectFirst && <ConnectGitHubButton size="sm" leave={leave} testId="github-connect">Connect GitHub</ConnectGitHubButton>}
+          {state === "lost" && !match && found === undefined && <span role="status" style={{ color: color.textMuted }}>Looking in your connected accounts…</span>}
+          {connectFirst && <FinishConnecting leave={leave} />}
         </div>
       )}
+      {state === "linked" && lostAccess && reconnected !== newest?.id && (
+        <div role="note" data-testid="github-last-build" style={{ ...noticeStyle("warning"), display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
+          <span style={{ flex: "1 1 240px" }}>The last build could not read this repository. Give the app access to it on GitHub, then reconnect it.</span>
+          {inst && <ManageOnGitHub look="button" href={inst.manageUrl} />}
+          {reconnectButton}
+        </div>
+      )}
+      {state === "linked" && reconnected === (newest?.id ?? "") && <div role="status" data-testid="github-reconnected" style={{ fontSize: fontSize.sm, color: color.textMuted }}>Repository reconnected. Deploy the service to build it.</div>}
       <AutoDeployCheckbox
         checked={service.autoDeploy === true}
         // Without the connection it can only be turned off.

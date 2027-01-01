@@ -25,8 +25,9 @@ import { canvasNodeIdAt } from "../lib/canvasLayout";
 import { noteRename, pendingRunningSlug, type PendingRename } from "../lib/serviceName";
 import { color, escapeClosesPanel, font, fontSize, layout, motion, radius, shadow, weight, z } from "../lib/theme";
 import { useDialogFocus } from "../hooks/useDialogFocus";
-import { useUnsavedGuard } from "../hooks/useUnsavedGuard";
+import { leaveSite, useUnsavedGuard } from "../hooks/useUnsavedGuard";
 import { usePrefersReducedMotion } from "../hooks/usePrefersReducedMotion";
+import type { LeaveGuard } from "./github/ConnectGitHub";
 
 // nodeUnderBackdrop looks through the backdrop for a canvas node at the
 // click point (the backdrop covers the canvas, so the node never gets it).
@@ -52,7 +53,7 @@ interface ServiceDetailsPanelProps {
   onSwitchService?: (serviceId: string) => void;
   // Gives the page the "Discard changes?" guard, for what leaves the open
   // service from outside the panel (the command palette).
-  leaveRef?: Ref<(go: () => void) => void>;
+  leaveRef?: Ref<LeaveGuard>;
   // What the panel's live region says: the stages of a deployment.
   announcement?: string;
   // Called after the API accepted the delete of service `id`; the page refreshes the canvas.
@@ -87,12 +88,13 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService,
   const onDialogKeyDown = useDialogFocus(panelRef, isOpen && !!service, () => leave(onClose));
   const reducedMotion = usePrefersReducedMotion();
   // Settings has unsaved changes: closing, or switching service or tab, asks
-  // first. discard holds what to do once the user agreed.
+  // first. discard holds what to do once the user agreed; offSite: it leaves
+  // for another site, so the edits stay unsaved here (Back may show them again).
   const [settingsDirty, setSettingsDirty] = useState(false);
-  const [discard, setDiscard] = useState<{ go: () => void } | null>(null);
+  const [discard, setDiscard] = useState<{ go: () => void; offSite: boolean } | null>(null);
   const unsaved = isOpen && settingsDirty && (activeTab === "settings" || activeTab === "env");
-  function leave(go: () => void) {
-    if (unsaved) setDiscard({ go });
+  function leave(go: () => void, offSite = false) {
+    if (unsaved) setDiscard({ go, offSite });
     else go();
   }
   useUnsavedGuard(unsaved, leave);
@@ -317,10 +319,13 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService,
         confirmLabel="Discard changes"
         onCancel={() => setDiscard(null)}
         onConfirm={() => {
-          const go = discard?.go;
           setDiscard(null);
+          if (discard?.offSite) {
+            leaveSite(discard.go);
+            return;
+          }
           setSettingsDirty(false);
-          go?.();
+          discard?.go();
         }}
       />
       {open && deleteOpen && (

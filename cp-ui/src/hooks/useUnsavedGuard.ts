@@ -37,6 +37,31 @@ export function installHistoryGuard() {
   });
 }
 
+// The user agreed to leave the site with unsaved edits: the browser must not
+// ask again. Only for this one move. The edits stay unsaved, so a page that is
+// still here, or comes back from the back/forward cache, is guarded as before.
+const LEAVE_MS = 2000;
+let leavingSite = false;
+let leaveTimer: ReturnType<typeof setTimeout> | undefined;
+
+function stayOnSite() {
+  clearTimeout(leaveTimer);
+  leavingSite = false;
+}
+window.addEventListener("pageshow", stayOnSite);
+
+export function leaveSite(go: () => void) {
+  stayOnSite();
+  leavingSite = true;
+  leaveTimer = setTimeout(stayOnSite, LEAVE_MS);
+  try {
+    go();
+  } catch (err) {
+    stayOnSite();
+    throw err;
+  }
+}
+
 // useUnsavedGuard protects unsaved edits from the browser. Back and Forward
 // are put to `ask`, which runs `go` once the user agreed to leave. Reload and
 // closing the tab can only show the browser's own question.
@@ -49,7 +74,9 @@ export function useUnsavedGuard(unsaved: boolean, ask: (go: () => void) => void)
   useEffect(() => {
     if (!unsaved) return;
     const release = setHistoryGuard((go) => latestAsk.current(go));
-    const onBeforeUnload = (e: BeforeUnloadEvent) => e.preventDefault();
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (!leavingSite) e.preventDefault();
+    };
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => {
       release();

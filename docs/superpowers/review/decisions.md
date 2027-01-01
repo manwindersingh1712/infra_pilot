@@ -1048,3 +1048,7 @@ Review: `plan5/task-6-review.md`. Part B (Task 4 fixes) is approved.
 
 - **Toasts sit bottom left**, not bottom right as the spec says: on the right they covered the panel's Save and Delete service buttons.
 - **"Desktop required" at 200 % zoom** (a 1440 px window is 720 px wide, under the 768 px limit): backlog, a product decision for the user.
+
+## 2027-01-01 Plan 5 Task 8 ruling (orchestrator)
+
+- **Two host copies of the GitHub App key** (`GITHUB_APP_API_KEY_FILE` owned by 65532, `GITHUB_APP_WORKER_KEY_FILE` owned by root, both 0400): accepted. One file would need `CAP_DAC_READ_SEARCH` on the worker, which also opens other host files.

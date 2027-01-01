@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
-import { createService, deployService, humanizeApiError, updateSettings } from "../lib/api";
+import { createService, deployService, humanizeApiError } from "../lib/api";
 import { ApiError } from "../lib/errors";
-import { autoDeployOffFailed, githubCreateError } from "../lib/github";
+import { githubCreateError } from "../lib/github";
 import { NAME_TOO_SHORT, nameTakenMessage, nameProblem as serviceNameProblem, reservedProblem, svcFallbackNote } from "../lib/serviceName";
 import { serviceTypeLabel } from "../lib/serviceActions";
 import { REPO_URL_GENERIC_MESSAGE, REPO_URL_HINT, repoUrlProblem } from "../lib/repoUrl";
@@ -19,7 +19,6 @@ import { TypeIcon } from "./TypeIcon";
 import { Button } from "./ui/Button";
 import { IconButton } from "./ui/IconButton";
 import { Input } from "./ui/Input";
-import { useToast } from "./ui/toast";
 import { DetectCard } from "./DetectCard";
 import { HelpText } from "./HelpText";
 import type { DetectResult } from "../lib/detect";
@@ -158,7 +157,6 @@ function SourceList({ onPick, inputRef, github }: { github: boolean; onPick: (st
 export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSettings, anchor, start, leave }: NewServiceMenuProps) {
   const [step, setStep] = useState<Step>(start?.step ?? "menu");
   const github = useGitHub();
-  const toast = useToast();
   const [picked, setPicked] = useState<PickedRepo | null>(null);
   const [repoUrl, setRepoUrl] = useState("");
   const [branch, setBranch] = useState("main");
@@ -256,23 +254,20 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
 
   // createThenDeploy: databases and images are deployed right away; a failed
   // deploy keeps the created service and lets Deploy retry only the deploy.
-  // autoDeployOff: the service is created with auto-deploy on; turning it off
-  // comes first, also when the menu was closed meanwhile.
-  async function createThenDeploy(mine: number, body: () => Parameters<typeof createService>[0], what: string, serviceType: string, autoDeployOff = false) {
+  async function createThenDeploy(mine: number, body: () => Parameters<typeof createService>[0], what: string, serviceType: string) {
     let id = createdId;
     if (id === null) {
       const svc = await createService(body());
       id = svc.id;
       onCreated(id);
       if (generation.current === mine) setCreatedId(id);
-      if (autoDeployOff && !(await turnAutoDeployOff(mine, id))) return;
       if (generation.current !== mine) return;
       // The account was disconnected while the service was created.
       if (svc.github && !svc.github.connected) {
         setError("The service was created, but its GitHub account was disconnected meanwhile. Close this dialog and reconnect it in the service's Settings > Source.");
         return;
       }
-    } else if (autoDeployOff && !(await turnAutoDeployOff(mine, id))) return;
+    }
     if (generation.current !== mine) return;
     try {
       await deployService(id, serviceType);
@@ -284,29 +279,14 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
     if (generation.current === mine) close();
   }
 
-  // turnAutoDeployOff is true when the server has stored it. A failure is
-  // said in the menu, or in a toast when the menu is closed.
-  async function turnAutoDeployOff(mine: number, id: string): Promise<boolean> {
-    try {
-      await updateSettings(id, { autoDeploy: false });
-      return true;
-    } catch (err) {
-      const open = generation.current === mine;
-      const text = autoDeployOffFailed(err, humanizeApiError(err), open);
-      if (open) setError(text);
-      else toast({ tone: "danger", title: "Auto-deploy is not turned off", detail: text, durationMs: 60_000 });
-      return false;
-    }
-  }
-
-  // A repository of a connected account: auto-deploy starts on with the
-  // service, so an unticked box turns it off before the first deploy.
+  // A repository of a connected account. The auto-deploy choice is part of the
+  // create, so it holds whatever happens to the menu or the tab afterwards.
   function submitGithub(c: RepoChoice) {
     setNameTouched(true);
     if (nameCheck) return;
     const { installationId, repoId, branch } = c;
     void run((mine) =>
-      createThenDeploy(mine, () => ({ projectId, github: { installationId, repoId, branch }, ...withName }), "service", "app", !c.autoDeploy));
+      createThenDeploy(mine, () => ({ projectId, github: { installationId, repoId, branch }, autoDeploy: c.autoDeploy, ...withName }), "service", "app"));
   }
 
   function submitRepo(e: FormEvent) {

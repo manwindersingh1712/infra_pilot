@@ -6,7 +6,7 @@ import { deploymentHeading } from "../../src/lib/deploymentLabel.ts";
 import { failedOutcome } from "../../src/lib/detect.ts";
 import { ApiError, codeMessage, humanizeApiError } from "../../src/lib/errors.ts";
 import {
-  accountTypeLabel, autoDeployOffFailed, branchChoices, callbackView, commitByline, connectLines, findRepo, githubCreateError, githubLinkUrl, githubRepoName, lastPushText,
+  accountTypeLabel, branchChoices, callbackView, commitByline, connectLines, findRepo, githubCreateError, githubLinkUrl, githubRepoName, lastPushText,
   matchingInstallation, readCallbackParams, readReconnect, reconnectValue, relativePushed, safeReturnPath, shortSha, sourceCardState, unlinkedNotice,
   type GitHubInstallation, type ServiceGithub,
 } from "../../src/lib/github.ts";
@@ -76,14 +76,6 @@ await check("findRepo reads on to the exact name", async () => {
   asked.length = 0;
   assert.equal(await findRepo("acme/api", pages(Infinity, false)), "cut");
   assert.equal(asked.length, 10);
-});
-
-await check("a failed auto-deploy change says what is on and where to turn it off", () => {
-  const err = new ApiError(500, "internal_error");
-  const open = autoDeployOffFailed(err, "Why.", true);
-  assert.match(open, /service was created.*is still on\. Nothing was deployed\. Why\. Select Deploy to try again, or turn it off in the service's Settings > Source\.$/);
-  assert.doesNotMatch(autoDeployOffFailed(err, "Why.", false), /Select Deploy/);
-  assert.match(autoDeployOffFailed(new ApiError(0, "timeout"), "Why.", false), /may still be on/);
 });
 
 await check("relativePushed", () => {

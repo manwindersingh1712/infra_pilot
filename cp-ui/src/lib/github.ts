@@ -308,16 +308,6 @@ export function unlinkedNotice(
   return `Saved. The new repository is not connected through GitHub${before.autoDeploy ? ", so auto-deploy is off" : ""}. Changes apply to the next deployment.`;
 }
 
-// autoDeployOffFailed is the message when a new service's auto-deploy could
-// not be turned off; nothing was deployed then. menuOpen: the New menu still
-// shows the service, so its Deploy button tries again. Without an answer
-// (status 0) the server may have turned it off all the same.
-export function autoDeployOffFailed(err: unknown, reason: string, menuOpen: boolean): string {
-  const on = err instanceof ApiError && err.status === 0 ? "may still be on" : "is still on";
-  const next = menuOpen ? "Select Deploy to try again, or turn it off in the service's Settings > Source." : "Turn it off in the service's Settings > Source.";
-  return `The service was created, but auto-deploy could not be turned off and ${on}. Nothing was deployed. ${reason} ${next}`;
-}
-
 // githubCreateError is the message for a branch the API refused; the create
 // answer names only the field. null: humanizeApiError has the sentence.
 export function githubCreateError(err: unknown): string | null {

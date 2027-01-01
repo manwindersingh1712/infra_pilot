@@ -78,9 +78,11 @@ func (s *Server) ownsProject(w http.ResponseWriter, r *http.Request, projectID s
 //   - {projectId, repoUrl, branch?, name?}: an app built from the repo
 //     (Dockerfile or Railpack, decided at build time); name defaults to the
 //     repo's last path segment without .git, slugified.
-//   - {projectId, github: {installationId, repoId, branch}, name?}: an app
-//     built from a repository of one of the caller's GitHub installations
-//     (Plan 5 Task 4), linked to it, with auto-deploy on (CTO-8).
+//   - {projectId, github: {installationId, repoId, branch}, autoDeploy?,
+//     name?}: an app built from a repository of one of the caller's GitHub
+//     installations (Plan 5 Task 4), linked to it, with auto-deploy on
+//     (CTO-8) unless autoDeploy is false. autoDeploy on any other body is
+//     400 invalid_request.
 //   - {projectId, database, name?}: a managed database (redis, mongodb,
 //     postgres, mysql).
 //   - {projectId, image, name?}: an image service (Plan 4 P2-7): the image
@@ -107,13 +109,14 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 		Image       *string       `json:"image"`
 		Database    *string       `json:"database"`
 		Github      *githubSource `json:"github"`
+		AutoDeploy  *bool         `json:"autoDeploy"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeDecodeError(w, err, "invalid_request")
 		return
 	}
 	typ, code := createType(body.ServiceType, body.RepoURL, body.Image, body.Database, body.Github != nil)
-	if code == "" && (body.ProjectID == "" || body.Github != nil &&
+	if code == "" && (body.ProjectID == "" || body.AutoDeploy != nil && body.Github == nil || body.Github != nil &&
 		(body.Branch != nil || body.Github.InstallationID <= 0 || body.Github.RepoID <= 0)) {
 		code = "invalid_request"
 	}
@@ -181,7 +184,8 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		in.RepoURL, in.Branch = &repo.HTMLURL, body.Github.Branch
-		in.GithubRepoID, in.GithubInstallationID, in.AutoDeploy = &repo.ID, &body.Github.InstallationID, true
+		in.GithubRepoID, in.GithubInstallationID = &repo.ID, &body.Github.InstallationID
+		in.AutoDeploy = body.AutoDeploy == nil || *body.AutoDeploy
 	}
 	if autoName {
 		name = defaultServiceName(typ, in.RepoURL, body.Image)

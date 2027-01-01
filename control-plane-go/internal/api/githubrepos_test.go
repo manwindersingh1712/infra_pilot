@@ -492,6 +492,28 @@ func TestCreateFromGithubSetsLinkAndAutoDeploy(t *testing.T) {
 	}
 }
 
+// The choice travels with the create, so no push can deploy in between.
+func TestCreateFromGithubAutoDeployChoice(t *testing.T) {
+	g := newRepoHarness(t)
+	f, tok := g.seed(store.TypeApp)
+	link := map[string]any{"installationId": 77, "repoId": 1, "branch": "dev"}
+	for _, on := range []bool{false, true} {
+		rec := g.do("POST", "/services", tok, map[string]any{"projectId": f.ProjectID, "github": link, "autoDeploy": on})
+		expectStatus(t, rec, 200)
+		svc := decode[ghService](t, rec)
+		if got := g.get(tok, svc.ID); svc.AutoDeploy != on || got.AutoDeploy != on || !got.linked(1, 77) {
+			t.Errorf("autoDeploy %v: answered %v, stored %+v", on, svc.AutoDeploy, got)
+		}
+	}
+	for name, body := range map[string]map[string]any{
+		"without github": {"projectId": f.ProjectID, "repoUrl": "https://github.com/acme/web", "autoDeploy": false},
+		"database":       {"projectId": f.ProjectID, "database": "redis", "autoDeploy": true},
+		"not a boolean":  {"projectId": f.ProjectID, "github": link, "autoDeploy": "no"},
+	} {
+		t.Run(name, func(t *testing.T) { expectError(t, g.do("POST", "/services", tok, body), 400, "invalid_request") })
+	}
+}
+
 func TestCreateFromGithubRefused(t *testing.T) {
 	g := newRepoHarness(t)
 	f, tok := g.seed(store.TypeApp)

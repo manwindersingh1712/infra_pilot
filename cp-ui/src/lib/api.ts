@@ -198,7 +198,7 @@ export type CreateServiceBody =
   | { projectId: string; database: "postgres" | "mysql" | "redis" | "mongodb"; name?: string }
   | { projectId: string; image: string; name?: string }
   // A repository of a connected GitHub account (Plan 5); auto-deploy starts on.
-  | { projectId: string; github: { installationId: number; repoId: number; branch: string }; name?: string }
+  | { projectId: string; github: { installationId: number; repoId: number; branch: string }; autoDeploy: boolean; name?: string }
   // An empty service (Plan 4 P2-7): an app without a repo yet.
   | { projectId: string; name?: string };
 

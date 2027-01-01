@@ -226,7 +226,7 @@ func TestDetectActivityFailureCodes(t *testing.T) {
 			[]string{"Root Directory does not exist, is not a directory or is outside the repository. Fix it in Settings."}},
 		{"root", &build.InvalidRootError{Reason: "must not contain .."}, false, "invalid_root_directory", []string{"Root Directory must not contain ... Fix it in Settings."}},
 		{"bad source", gitsrc.ErrInvalid, false, "invalid_build_source", []string{"The repository or branch is not valid. Check the repository URL and branch in Settings."}},
-		{"not found", &build.RepoUnreachableError{Reason: build.ReasonRepoNotFound}, false, "repo_unreachable", []string{"Repository not found, or it is private. Check the URL and branch; private repositories are not supported yet."}},
+		{"not found", &build.RepoUnreachableError{Reason: build.ReasonRepoNotFound}, false, "repo_unreachable", []string{"Repository not found, or it is private. Check the URL and branch; a private repository must be connected through GitHub."}},
 		{"branch not found (PROD-2)", &build.RepoUnreachableError{Reason: build.ReasonBranchNotFound}, false, "repo_unreachable", []string{"Branch not found in the repository. Check the branch name in Settings."}},
 		{"forbidden", gitsrc.ErrHostForbidden, false, "repo_unreachable", []string{"The repository host was not found or is not allowed. Check the repository URL; use a public Git host such as GitHub or GitLab."}},
 		{"nxdomain", &gitsrc.ResolveError{NotFound: true, Err: errors.New("no such host 10.9.9.9")}, false, "repo_unreachable", []string{"The repository host was not found or is not allowed. Check the repository URL; use a public Git host such as GitHub or GitLab."}},

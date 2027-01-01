@@ -571,7 +571,7 @@ const (
 	msgGithubRevoked      = "Infra Pilot can no longer read this repository on GitHub. Reconnect it in Settings > Source. [github_access_revoked]"
 	msgGithubRetry        = "GitHub did not answer; retrying. [github_unavailable]"
 	msgGithubUnavailable  = "GitHub did not answer. Try deploying again in a few minutes. [github_unavailable]"
-	msgRepoNotFound       = "Repository not found, or it is private. Check the URL and branch; private repositories are not supported yet. [repo_unreachable]"
+	msgRepoNotFound       = "Repository not found, or it is private. Check the URL and branch; a private repository must be connected through GitHub. [repo_unreachable]"
 	msgRepoRedirect       = "The repository URL redirects (the repository was moved or renamed). Enter its current URL in Settings. [repo_unreachable]"
 	msgBranchNotFound     = "Branch not found in the repository. Check the branch name in Settings. [repo_unreachable]"
 	msgRepoHost           = "The repository host was not found or is not allowed. Check the repository URL; use a public Git host such as GitHub or GitLab. [repo_unreachable]"

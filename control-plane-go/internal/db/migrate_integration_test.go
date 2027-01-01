@@ -970,3 +970,100 @@ func TestMigration00006RailwayData(t *testing.T) {
 		}
 	}
 }
+
+// 00008 (Plan 5 Task 1) adds the GitHub tables, the service link columns and
+// the deployment provenance. Existing rows get the defaults, the migration
+// reverses to the 00007 schema and re-applies to the identical one.
+func TestMigration00008Github(t *testing.T) {
+	ctx := t.Context()
+	_, pool := testutil.FreshDB(t, adminURL)
+	if err := db.MigrateTo(ctx, pool, 7); err != nil {
+		t.Fatal(err)
+	}
+	before := describeAll(t, pool)
+	exec := func(q string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	refused := func(q string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q); err == nil {
+			t.Fatalf("accepted: %s", q)
+		}
+	}
+	for _, q := range []string{
+		`INSERT INTO "User" ("id","email","password","updatedAt") VALUES ('u1','m@x.co','h', now())`,
+		`INSERT INTO "Project" ("id","name","ownerUserId") VALUES ('p1','proj','u1')`,
+		`INSERT INTO "Service" ("id","projectId","name","slug","serviceType","repoUrl") VALUES ('s1','p1','web','web','app','https://github.com/x/y')`,
+		`INSERT INTO "Deployment" ("id","serviceId","commitSha","status","updatedAt") VALUES ('d1','s1','main','deployed', now())`,
+	} {
+		exec(q)
+	}
+	if err := db.MigrateTo(ctx, pool, 8); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		var trigger string
+		var auto bool
+		var message, author, lastPush *string
+		var repoID, instID *int64
+		if err := pool.QueryRow(ctx, `SELECT d."trigger", d."commitMessage", d."commitAuthor",
+				s."githubRepoId", s."githubInstallationId", s."autoDeploy", s."lastPush"::text
+			FROM "Service" s JOIN "Deployment" d ON d."serviceId" = s."id" WHERE s."id" = 's1'`).
+			Scan(&trigger, &message, &author, &repoID, &instID, &auto, &lastPush); err != nil {
+			t.Fatal(err)
+		}
+		if trigger != "manual" || message != nil || author != nil || repoID != nil || instID != nil || auto || lastPush != nil {
+			t.Fatalf("existing rows: trigger=%s message=%v author=%v repo=%v installation=%v auto=%v lastPush=%v",
+				trigger, message, author, repoID, instID, auto, lastPush)
+		}
+		refused(`UPDATE "Deployment" SET "trigger" = 'cron' WHERE "id" = 'd1'`)
+		refused(`UPDATE "Service" SET "githubInstallationId" = 1 WHERE "id" = 's1'`)
+		exec(`INSERT INTO "GithubInstallation" ("id","userId","installationId","accountLogin","accountType","linkedByGithubUserId","linkedByLogin","updatedAt")
+			VALUES ('i1','u1',5000000000,'octo','User',7,'octo', now())`)
+		refused(`INSERT INTO "GithubInstallation" ("id","userId","installationId","accountLogin","accountType","linkedByGithubUserId","linkedByLogin","updatedAt")
+			VALUES ('i2','u1',5000000000,'octo','User',7,'octo', now())`)
+		exec(`UPDATE "Service" SET "githubRepoId" = 6000000000, "githubInstallationId" = 5000000000 WHERE "id" = 's1'`)
+		exec(`INSERT INTO "GithubDelivery" ("deliveryId","event","outcome") VALUES ('x1','push','received')`)
+		refused(`INSERT INTO "GithubDelivery" ("deliveryId","event","outcome") VALUES ('x1','push','received')`)
+		exec(`DELETE FROM "GithubInstallation"`)
+		if err := pool.QueryRow(ctx, `SELECT "githubRepoId", "githubInstallationId" FROM "Service" WHERE "id" = 's1'`).
+			Scan(&repoID, &instID); err != nil || repoID == nil || instID != nil {
+			t.Fatalf("after deleting the installation: repo=%v installation=%v, %v", repoID, instID, err)
+		}
+		// Clean up so the next round starts the same.
+		exec(`DELETE FROM "GithubDelivery"`)
+		exec(`UPDATE "Service" SET "githubRepoId" = NULL WHERE "id" = 's1'`)
+	}
+	check()
+	after := describeAll(t, pool)
+
+	// Down has no data guard: linked services lose the link, keep the URL.
+	exec(`UPDATE "Service" SET "githubRepoId" = 1, "autoDeploy" = true WHERE "id" = 's1'`)
+	if err := db.MigrateDownTo(ctx, pool, 7); err != nil {
+		t.Fatal(err)
+	}
+	down := describeAll(t, pool)
+	for kind := range before {
+		if !slices.Equal(down[kind], before[kind]) {
+			t.Errorf("%s after down differ from 00007:\n got %v\nwant %v", kind, down[kind], before[kind])
+		}
+	}
+	var url string
+	if err := pool.QueryRow(ctx, `SELECT "repoUrl" FROM "Service" WHERE "id" = 's1'`).Scan(&url); err != nil || url != "https://github.com/x/y" {
+		t.Fatalf("repo URL after down: %q, %v", url, err)
+	}
+	if err := db.MigrateTo(ctx, pool, 8); err != nil {
+		t.Fatalf("up again: %v", err)
+	}
+	check()
+	again := describeAll(t, pool)
+	for kind := range after {
+		if !slices.Equal(again[kind], after[kind]) {
+			t.Errorf("%s differ after down+up:\n got %v\nwant %v", kind, again[kind], after[kind])
+		}
+	}
+}

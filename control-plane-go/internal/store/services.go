@@ -11,7 +11,8 @@ import (
 )
 
 // Every query below hides soft-deleted services ("deletedAt" IS NOT NULL).
-const serviceCols = `"id", "projectId", "name", "slug", "serviceType"::text, "repoUrl", "branch", "createdAt", "positionX", "positionY", ` + settingsCols
+const serviceCols = `"id", "projectId", "name", "slug", "serviceType"::text, "repoUrl", "branch", "createdAt", "positionX", "positionY", ` +
+	`"githubRepoId", "githubInstallationId", "autoDeploy", "lastPush", ` + settingsCols
 
 // settingsCols are the ServiceSettings columns, in scanSettings order.
 const settingsCols = `"rootDirectory", "builder", "dockerfilePath", "buildCommand", "startCommand", "preDeployCommand", ` +
@@ -35,7 +36,8 @@ func settingsDest(v *ServiceSettings) []any {
 // serviceDest returns the scan destinations for serviceCols.
 func serviceDest(v *Service) []any {
 	return append([]any{&v.ID, &v.ProjectID, &v.Name, &v.Slug, &v.ServiceType, &v.RepoURL, &v.Branch,
-		&v.CreatedAt.Time, &v.PositionX, &v.PositionY}, settingsDest(&v.Settings)...)
+		&v.CreatedAt.Time, &v.PositionX, &v.PositionY,
+		&v.GithubRepoID, &v.GithubInstallationID, &v.AutoDeploy, (*[]byte)(&v.LastPush)}, settingsDest(&v.Settings)...)
 }
 
 func scanService(row pgx.Row) (Service, error) {

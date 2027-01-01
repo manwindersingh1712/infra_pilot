@@ -22,6 +22,12 @@ const (
 	StatusFailed    = "failed"
 )
 
+// Deployment triggers ("Deployment"."trigger").
+const (
+	TriggerManual = "manual"
+	TriggerPush   = "push"
+)
+
 const (
 	// Legacy build types (Node era). Task 13 converts them to TypeApp.
 	TypeDocker = "docker"
@@ -108,6 +114,12 @@ type Service struct {
 	PositionX   float64         `json:"positionX"`
 	PositionY   float64         `json:"positionY"`
 	Settings    ServiceSettings `json:"settings"`
+	// Plan 5 (migration 00008). GithubRepoID set with a nil
+	// GithubInstallationID: access to the repo was removed (CTO-8).
+	GithubRepoID         *int64          `json:"githubRepoId"`
+	GithubInstallationID *int64          `json:"githubInstallationId"`
+	AutoDeploy           bool            `json:"autoDeploy"`
+	LastPush             json.RawMessage `json:"lastPush"` // {sha, outcome, at}; nil encodes as null
 }
 
 // ServiceSettings are the per-service build and deploy settings (Railway's
@@ -185,6 +197,11 @@ type Deployment struct {
 	// BuiltCommitSha is the commit a repo build checked out (lower-case hex,
 	// migration 00007); nil without a build or before 00007.
 	BuiltCommitSha *string `json:"builtCommitSha"`
+	// Plan 5 (migration 00008): TriggerManual or TriggerPush; the commit's
+	// title and author are known for a push only.
+	Trigger       string  `json:"trigger"`
+	CommitMessage *string `json:"commitMessage"`
+	CommitAuthor  *string `json:"commitAuthor"`
 }
 
 type ServiceConnection struct {

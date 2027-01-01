@@ -508,10 +508,7 @@ func (s *Server) deployService(w http.ResponseWriter, r *http.Request) {
 	var dep store.Deployment
 	err := s.Store.InTx(ctx, func(tx *store.Store) error {
 		var err error
-		if dep, err = tx.CreateDeployment(ctx, svc.ID, sha); err != nil {
-			return err
-		}
-		_, err = tx.CreateOutboxEvent(ctx, event, map[string]string{"deploymentId": dep.ID})
+		dep, err = tx.QueueDeployment(ctx, store.QueueInput{ServiceID: svc.ID, Ref: sha, Event: event, Trigger: store.TriggerManual})
 		return err
 	})
 	if errors.Is(err, store.ErrNotFound) {

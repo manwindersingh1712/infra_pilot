@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -13,7 +14,7 @@ import (
 	"github.com/lucsky/cuid"
 )
 
-const deploymentCols = `"id", "serviceId", "commitSha", "image", "status"::text, "containerId", "hostPort", "containerPort", "runtimeUrl", "volumePath", "createdAt", "updatedAt", "stoppedAt", "builder", "buildInfo", "warnings", "builtCommitSha"`
+const deploymentCols = `"id", "serviceId", "commitSha", "image", "status"::text, "containerId", "hostPort", "containerPort", "runtimeUrl", "volumePath", "createdAt", "updatedAt", "stoppedAt", "builder", "buildInfo", "warnings", "builtCommitSha", "trigger", "commitMessage", "commitAuthor"`
 
 func scanDeployment(row pgx.Row) (Deployment, error) {
 	var d Deployment
@@ -21,7 +22,8 @@ func scanDeployment(row pgx.Row) (Deployment, error) {
 	var info []byte
 	err := row.Scan(&d.ID, &d.ServiceID, &d.CommitSha, &d.Image, &d.Status, &d.ContainerID,
 		&d.HostPort, &d.ContainerPort, &d.RuntimeURL, &d.VolumePath, &d.CreatedAt.Time, &d.UpdatedAt.Time, &stopped,
-		&d.Builder, &info, &d.Warnings, &d.BuiltCommitSha)
+		&d.Builder, &info, &d.Warnings, &d.BuiltCommitSha,
+		&d.Trigger, &d.CommitMessage, &d.CommitAuthor)
 	if stopped != nil {
 		d.StoppedAt = &Timestamp{*stopped}
 	}
@@ -34,15 +36,67 @@ func scanDeployment(row pgx.Row) (Deployment, error) {
 	return d, noRows(err)
 }
 
-// CreateDeployment inserts a queued deployment. "updatedAt" has no DB default
+// CreateDeployment inserts a queued manual deployment. "updatedAt" has no DB default
 // (Prisma set it in app code), so it is set explicitly. A missing or
 // soft-deleted service yields ErrNotFound and inserts nothing.
 func (s *Store) CreateDeployment(ctx context.Context, serviceID, commitSha string) (Deployment, error) {
+	return s.insertDeployment(ctx, QueueInput{ServiceID: serviceID, Ref: commitSha, Trigger: TriggerManual})
+}
+
+func (s *Store) insertDeployment(ctx context.Context, in QueueInput) (Deployment, error) {
 	return scanDeployment(s.db.QueryRow(ctx,
-		`INSERT INTO "Deployment" ("id", "serviceId", "commitSha", "status", "updatedAt")
-		 SELECT $1, s."id", $3, 'queued', now() FROM "Service" s
+		`INSERT INTO "Deployment" ("id", "serviceId", "commitSha", "status", "trigger", "commitMessage", "commitAuthor", "updatedAt")
+		 SELECT $1, s."id", $3, 'queued', $4, $5, $6, now() FROM "Service" s
 		 WHERE s."id" = $2 AND s."deletedAt" IS NULL RETURNING `+deploymentCols,
-		cuid.New(), serviceID, commitSha))
+		cuid.New(), in.ServiceID, in.Ref, in.Trigger, in.CommitMessage, in.CommitAuthor))
+}
+
+// QueueInput is one deployment to queue. Ref is the requested revision
+// ("commitSha"), Event the outbox event type (EventBuildRequested, or
+// EventDeployRequested when nothing is built), Trigger TriggerManual or
+// TriggerPush. CommitMessage and CommitAuthor are cleaned by the caller.
+type QueueInput struct {
+	ServiceID, Ref, Event, Trigger string
+	CommitMessage, CommitAuthor    *string
+}
+
+// QueueDeployment inserts a queued deployment and the outbox event that
+// starts its workflow. Call it on the store InTx passes, so both are written
+// or neither. A missing or soft-deleted service is ErrNotFound.
+func (s *Store) QueueDeployment(ctx context.Context, in QueueInput) (Deployment, error) {
+	d, err := s.insertDeployment(ctx, in)
+	if err != nil {
+		return Deployment{}, err
+	}
+	if _, err := s.CreateOutboxEvent(ctx, in.Event, map[string]string{"deploymentId": d.ID}); err != nil {
+		return Deployment{}, err
+	}
+	return d, nil
+}
+
+// supersededByPush is the warning of a push deployment a newer push replaced.
+func supersededByPush(sha string) string {
+	return "Superseded by a newer push (" + sha[:min(7, len(sha))] + ")."
+}
+
+const supersededByManual = "Superseded by a newer deployment."
+
+// SupersedeQueuedPush marks the service's queued push deployments failed
+// with a "Superseded by a newer push" warning (AddDeploymentWarning's cap and
+// dedupe rules) and returns how many (CTO-5). Queued covers a built row
+// waiting for ClaimDeploy, too: MarkBuilt returns rows to queued. Building
+// rows and manual deployments are untouched. Call it in the transaction that
+// holds the service's lock (PushTargets), before QueueDeployment: ClaimDeploy
+// takes the same lock, so it never claims a row superseded here.
+func (s *Store) SupersedeQueuedPush(ctx context.Context, serviceID, newSha string) (int, error) {
+	tag, err := s.db.Exec(ctx,
+		`UPDATE "Deployment" SET "status" = 'failed', "updatedAt" = now(),
+		        "warnings" = CASE WHEN jsonb_array_length("warnings") < $4
+		                           AND NOT "warnings" @> jsonb_build_array(left($2::text, $3))
+		                     THEN "warnings" || to_jsonb(left($2::text, $3)) ELSE "warnings" END
+		 WHERE "serviceId" = $1 AND "trigger" = 'push' AND "status" = 'queued'`,
+		serviceID, supersededByPush(newSha), MaxDeploymentWarningChars, MaxDeploymentWarnings)
+	return int(tag.RowsAffected()), err
 }
 
 func (s *Store) GetDeployment(ctx context.Context, id string) (Deployment, error) {
@@ -112,8 +166,11 @@ const DeployingStaleAfter = 4 * time.Hour
 // one service (other services are unaffected) but, unlike FOR UPDATE, does not
 // block the FOR KEY SHARE that Deployment inserts take on the Service foreign
 // key. A row already deploying is this deployment's own
-// retry or resumed run and wins again. Otherwise a queued row wins unless
-// another deployment of the service is deploying and was updated within
+// retry or resumed run and wins again. A queued push deployment that a newer
+// deployment of the service overtook (supersededBy) is marked failed with a
+// warning and lost (Plan 5 Q1 ruling), before the busy check so it never
+// waits behind the newer one. Otherwise a queued row wins unless another
+// deployment of the service is deploying and was updated within
 // DeployingStaleAfter.
 func (s *Store) ClaimDeploy(ctx context.Context, id string) (ClaimResult, error) {
 	res := ClaimLost
@@ -145,6 +202,16 @@ func (s *Store) ClaimDeploy(ctx context.Context, id string) (ClaimResult, error)
 		default:
 			return nil
 		}
+		warning, err := tx.supersededBy(ctx, id)
+		if err != nil {
+			return err
+		}
+		if warning != "" {
+			if err := tx.AddDeploymentWarning(ctx, id, warning); err != nil {
+				return err
+			}
+			return tx.SetDeploymentStatus(ctx, id, StatusFailed)
+		}
 		var busy bool
 		if err := tx.db.QueryRow(ctx,
 			`SELECT EXISTS (SELECT 1 FROM "Deployment" WHERE "serviceId" = $1 AND "id" <> $2
@@ -167,6 +234,31 @@ func (s *Store) ClaimDeploy(ctx context.Context, id string) (ClaimResult, error)
 		return ClaimLost, err
 	}
 	return res, nil
+}
+
+// supersededBy returns the warning for a push deployment when a newer
+// deployment of its service, of either trigger, is deploying or deployed
+// (retired included), and "" otherwise. Newer is arrival order at Infra
+// Pilot ("createdAt", then "id"), not commit order. Manual deployments are
+// never superseded, and a newer queued, building or failed row does not
+// count: it deploys later, or never did.
+func (s *Store) supersededBy(ctx context.Context, id string) (string, error) {
+	var trigger, sha string
+	err := s.db.QueryRow(ctx,
+		`SELECT n."trigger", n."commitSha" FROM "Deployment" d JOIN "Deployment" n ON n."serviceId" = d."serviceId"
+		 WHERE d."id" = $1 AND d."trigger" = 'push' AND n."status" IN ('deploying', 'deployed')
+		   AND (n."createdAt", n."id") > (d."createdAt", d."id")
+		 ORDER BY n."createdAt" DESC, n."id" DESC LIMIT 1`, id).Scan(&trigger, &sha)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if trigger == TriggerPush {
+		return supersededByPush(sha), nil
+	}
+	return supersededByManual, nil
 }
 
 func (s *Store) SetDeploymentStatus(ctx context.Context, id, status string) error {
@@ -412,6 +504,11 @@ type Job struct {
 	// until a build ran. CommitSha is the requested ref (a branch name, HEAD
 	// or a commit).
 	GitCommitSha string `json:",omitempty"`
+	// GithubRepoID and GithubInstallationID are the service's GitHub link
+	// (Plan 5), 0 when unset. Ids only, never a credential: a Job is stored
+	// in workflow histories.
+	GithubRepoID         int64 `json:",omitempty"`
+	GithubInstallationID int64 `json:",omitempty"`
 }
 
 // GetJob returns ErrNotFound for a deployment whose service is soft-deleted, so
@@ -419,7 +516,8 @@ type Job struct {
 func (s *Store) GetJob(ctx context.Context, id string) (Job, error) {
 	var j Job
 	dest := append([]any{&j.DeploymentID, &j.Status, &j.CommitSha, &j.Image, &j.VolumePath,
-		&j.ServiceID, &j.ServiceType, &j.RepoURL, &j.Branch, &j.ProjectID, &j.Providers, &j.ServiceName, &j.Slug},
+		&j.ServiceID, &j.ServiceType, &j.RepoURL, &j.Branch, &j.ProjectID, &j.Providers, &j.ServiceName, &j.Slug,
+		&j.GithubRepoID, &j.GithubInstallationID},
 		settingsDest(&j.Settings)...)
 	err := s.db.QueryRow(ctx,
 		`SELECT d."id", d."status"::text, d."commitSha", d."image", d."volumePath",
@@ -429,7 +527,7 @@ func (s *Store) GetJob(ctx context.Context, id string) (Job, error) {
 		                        FROM jsonb_array_elements(d."buildInfo"->'providers') WITH ORDINALITY AS p(e, n)
 		                        WHERE jsonb_typeof(e) = 'string' ORDER BY n)
 		             ELSE '{}'::text[] END,
-		        s."name", s."slug",
+		        s."name", s."slug", COALESCE(s."githubRepoId", 0), COALESCE(s."githubInstallationId", 0),
 		        `+settingsColsOf("s")+`
 		 FROM "Deployment" d JOIN "Service" s ON s."id" = d."serviceId"
 		 WHERE d."id" = $1 AND s."deletedAt" IS NULL`, id).

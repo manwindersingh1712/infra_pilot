@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -54,7 +55,7 @@ func TestCreateAndListDeployments(t *testing.T) {
 	b, _ := json.Marshal(first)
 	var m map[string]any
 	json.Unmarshal(b, &m)
-	if _, has := m["builtCommitSha"]; !has || len(m) != 17 { // PROD-3 added builtCommitSha
+	if _, has := m["builtCommitSha"]; !has || len(m) != 20 { // PROD-3 added builtCommitSha, Plan 5 trigger, commitMessage and commitAuthor
 		t.Fatalf("JSON keys: %v", m)
 	}
 }
@@ -765,5 +766,259 @@ func TestSetBuiltCommitSha(t *testing.T) {
 	list, err := st.ListDeployments(ctx, f.ServiceID)
 	if err != nil || len(list) != 1 || list[0].BuiltCommitSha == nil || *list[0].BuiltCommitSha != sha {
 		t.Fatalf("list = %+v, %v", list, err)
+	}
+}
+
+// Plan 5 Task 1: QueueDeployment writes what deployService wrote before it
+// was extracted: one queued row and one pending outbox event with the payload
+// {"deploymentId"}, both or neither.
+func TestQueueDeploymentMatchesManualPath(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	queue := func(in store.QueueInput) (d store.Deployment, err error) {
+		err = st.InTx(ctx, func(tx *store.Store) error {
+			d, err = tx.QueueDeployment(ctx, in)
+			return err
+		})
+		return d, err
+	}
+	event := func(id string) (typ string) {
+		t.Helper()
+		var status string
+		var keys int
+		if err := pool.QueryRow(ctx, `SELECT "type", "status"::text, (SELECT count(*) FROM jsonb_object_keys("payload"::jsonb))
+			FROM "OutboxEvent" WHERE "payload"::jsonb->>'deploymentId' = $1`, id).Scan(&typ, &status, &keys); err != nil {
+			t.Fatal(err)
+		}
+		if status != "pending" || keys != 1 {
+			t.Fatalf("event status %s with %d payload keys", status, keys)
+		}
+		return typ
+	}
+
+	plain, err := st.CreateDeployment(ctx, f.ServiceID, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range []string{store.EventBuildRequested, store.EventDeployRequested} {
+		d, err := queue(store.QueueInput{ServiceID: f.ServiceID, Ref: "main", Event: ev, Trigger: store.TriggerManual})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := event(d.ID); got != ev {
+			t.Fatalf("event type %s, want %s", got, ev)
+		}
+		same := d
+		same.ID, same.CreatedAt, same.UpdatedAt = plain.ID, plain.CreatedAt, plain.UpdatedAt
+		if !reflect.DeepEqual(same, plain) || d.Status != store.StatusQueued || d.Trigger != store.TriggerManual ||
+			d.CommitMessage != nil || d.CommitAuthor != nil {
+			t.Fatalf("queued row %+v differs from CreateDeployment's %+v", d, plain)
+		}
+	}
+
+	push, err := queue(store.QueueInput{ServiceID: f.ServiceID, Ref: pushSHA, Event: store.EventBuildRequested,
+		Trigger: store.TriggerPush, CommitMessage: ptr("Fix login"), CommitAuthor: ptr("octo")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetDeployment(ctx, push.ID)
+	if err != nil || got.CommitSha != pushSHA || got.Trigger != store.TriggerPush || got.CommitMessage == nil || *got.CommitMessage != "Fix login" ||
+		got.CommitAuthor == nil || *got.CommitAuthor != "octo" {
+		t.Fatalf("push row %+v, %v", got, err)
+	}
+	if _, err := queue(store.QueueInput{ServiceID: f.ServiceID, Ref: "x", Event: store.EventBuildRequested, Trigger: "cron"}); err == nil {
+		t.Fatal("an unknown trigger was stored")
+	}
+	before, _ := st.CountOutboxByStatus(ctx)
+	if _, err := queue(store.QueueInput{ServiceID: "missing", Ref: "main", Event: store.EventBuildRequested, Trigger: store.TriggerManual}); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("missing service err = %v, want ErrNotFound", err)
+	}
+	if after, _ := st.CountOutboxByStatus(ctx); after["pending"] != before["pending"] {
+		t.Fatal("an event was written without a deployment")
+	}
+}
+
+const pushSHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9001122334"
+
+// CTO-5: a newer push fails only the service's queued push deployments,
+// built ones waiting for the deploy claim included.
+func TestSupersedeQueuedPushOnlyQueuedPush(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	other := testutil.Seed(t, st, store.TypeApp)
+	queued := queuePush(t, st, f.ServiceID, "1")
+	built := queuePush(t, st, f.ServiceID, "2")
+	building := queuePush(t, st, f.ServiceID, "3")
+	full := queuePush(t, st, f.ServiceID, "4")
+	foreign := queuePush(t, st, other.ServiceID, "5")
+	manual, err := st.CreateDeployment(ctx, f.ServiceID, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{built.ID, building.ID} {
+		if !mustClaim(t, st, id, store.StatusQueued, store.StatusBuilding) {
+			t.Fatal("claim lost")
+		}
+	}
+	if err := st.MarkBuilt(ctx, built.ID, "reg/s:2", "dockerfile", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddDeploymentWarning(ctx, built.ID, "earlier warning"); err != nil {
+		t.Fatal(err)
+	}
+	for i := range store.MaxDeploymentWarnings {
+		if err := st.AddDeploymentWarning(ctx, full.ID, fmt.Sprintf("w%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if n, err := st.SupersedeQueuedPush(ctx, f.ServiceID, pushSHA); err != nil || n != 3 {
+		t.Fatalf("superseded %d, %v, want 3", n, err)
+	}
+	const msg = "Superseded by a newer push (a1b2c3d)."
+	for _, c := range []struct {
+		name, id, status string
+		warnings         []string
+	}{
+		{"queued push", queued.ID, store.StatusFailed, []string{msg}},
+		{"built push", built.ID, store.StatusFailed, []string{"earlier warning", msg}},
+		{"building push", building.ID, store.StatusBuilding, []string{}},
+		{"queued manual", manual.ID, store.StatusQueued, []string{}},
+		{"other service", foreign.ID, store.StatusQueued, []string{}},
+	} {
+		d, err := st.GetDeployment(ctx, c.id)
+		if err != nil || d.Status != c.status || !slices.Equal(d.Warnings, c.warnings) {
+			t.Errorf("%s: status %s warnings %v, %v; want %s %v", c.name, d.Status, d.Warnings, err, c.status, c.warnings)
+		}
+	}
+	// The warnings cap holds; the row still fails.
+	if d, _ := st.GetDeployment(ctx, full.ID); d.Status != store.StatusFailed || len(d.Warnings) != store.MaxDeploymentWarnings {
+		t.Errorf("row at the warnings cap: %s, %d warnings", d.Status, len(d.Warnings))
+	}
+	if n, err := st.SupersedeQueuedPush(ctx, f.ServiceID, pushSHA); err != nil || n != 0 {
+		t.Fatalf("second supersede = %d, %v, want 0", n, err)
+	}
+}
+
+// Q1 ruling (Plan 5 Task 0): at the deploy claim an older push loses to a
+// newer deployment, of either trigger, that is deploying or deployed.
+func TestClaimDeploySupersededPush(t *testing.T) {
+	const byPush, byOther = "Superseded by a newer push (a1b2c3d).", "Superseded by a newer deployment."
+	for _, c := range []struct {
+		name                    string
+		olderTrigger            string
+		olderStatus             string // default queued
+		newerTrigger            string
+		newerStatus             string
+		retired                 bool
+		sameCreatedAt, swapAges bool
+		want                    store.ClaimResult
+		warning                 string // "" = not superseded
+	}{
+		{name: "newer push deployed", olderTrigger: "push", newerTrigger: "push", newerStatus: "deployed", want: store.ClaimLost, warning: byPush},
+		{name: "newer push deploying, checked before busy", olderTrigger: "push", newerTrigger: "push", newerStatus: "deploying", want: store.ClaimLost, warning: byPush},
+		{name: "newer manual deploying", olderTrigger: "push", newerTrigger: "manual", newerStatus: "deploying", want: store.ClaimLost, warning: byOther},
+		{name: "newer manual deployed", olderTrigger: "push", newerTrigger: "manual", newerStatus: "deployed", want: store.ClaimLost, warning: byOther},
+		{name: "newer deployed and retired", olderTrigger: "push", newerTrigger: "push", newerStatus: "deployed", retired: true, want: store.ClaimLost, warning: byPush},
+		{name: "same createdAt, greater id", olderTrigger: "push", newerTrigger: "push", newerStatus: "deployed", sameCreatedAt: true, want: store.ClaimLost, warning: byPush},
+		{name: "same createdAt, smaller id", olderTrigger: "push", newerTrigger: "push", newerStatus: "deployed", sameCreatedAt: true, swapAges: true, want: store.ClaimWon},
+		{name: "newer push failed", olderTrigger: "push", newerTrigger: "push", newerStatus: "failed", want: store.ClaimWon},
+		{name: "newer push building", olderTrigger: "push", newerTrigger: "push", newerStatus: "building", want: store.ClaimWon},
+		{name: "newer push queued", olderTrigger: "push", newerTrigger: "push", newerStatus: "queued", want: store.ClaimWon},
+		{name: "older manual, newer push deployed", olderTrigger: "manual", newerTrigger: "push", newerStatus: "deployed", want: store.ClaimWon},
+		{name: "older manual, newer push deploying", olderTrigger: "manual", newerTrigger: "push", newerStatus: "deploying", want: store.ClaimBusy},
+		{name: "deploying push is its own retry", olderTrigger: "push", olderStatus: "deploying", newerTrigger: "push", newerStatus: "deployed", want: store.ClaimWon},
+		{name: "the other one is older and deployed", olderTrigger: "push", newerTrigger: "push", newerStatus: "deployed", swapAges: true, want: store.ClaimWon},
+		{name: "the other one is older and deploying", olderTrigger: "push", newerTrigger: "push", newerStatus: "deploying", swapAges: true, want: store.ClaimBusy},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st, ctx := newStore(t), context.Background()
+			f := testutil.Seed(t, st, store.TypeApp)
+			insert := func(id, trigger, status string, age int, retired bool) {
+				t.Helper()
+				if _, err := pool.Exec(ctx, `INSERT INTO "Deployment"
+					("id","serviceId","commitSha","status","trigger","createdAt","updatedAt","stoppedAt")
+					VALUES ($1,$2,$3,$4::text::"DeploymentStatus",$5, date_trunc('hour', now()) - $6::int * interval '1 minute', now(),
+					        CASE WHEN $7 THEN now() END)`,
+					id, f.ServiceID, pushSHA, status, trigger, age, retired); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.olderStatus == "" {
+				c.olderStatus = store.StatusQueued
+			}
+			olderID, newerID, olderAge, newerAge := "d-a", "d-b", 2, 1
+			if c.swapAges {
+				olderID, newerID, olderAge, newerAge = "d-b", "d-a", 1, 2
+			}
+			if c.sameCreatedAt {
+				olderAge, newerAge = 1, 1
+			}
+			insert(olderID, c.olderTrigger, c.olderStatus, olderAge, false)
+			insert(newerID, c.newerTrigger, c.newerStatus, newerAge, c.retired)
+
+			got, err := st.ClaimDeploy(ctx, olderID)
+			if err != nil || got != c.want {
+				t.Fatalf("ClaimDeploy = %v, %v, want %v", got, err, c.want)
+			}
+			d, err := st.GetDeployment(ctx, olderID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			status, warnings := store.StatusFailed, []string{c.warning}
+			if c.warning == "" {
+				warnings = []string{}
+				status = map[store.ClaimResult]string{store.ClaimWon: store.StatusDeploying, store.ClaimBusy: store.StatusQueued}[c.want]
+			}
+			if d.Status != status || !slices.Equal(d.Warnings, warnings) {
+				t.Fatalf("older row: %s %v, want %s %v", d.Status, d.Warnings, status, warnings)
+			}
+			if n, _ := st.GetDeployment(ctx, newerID); n.Status != c.newerStatus || len(n.Warnings) != 0 {
+				t.Fatalf("newer row changed: %s %v", n.Status, n.Warnings)
+			}
+			if c.warning != "" {
+				// An activity retry after the commit: still lost, one warning.
+				if r, err := st.ClaimDeploy(ctx, olderID); err != nil || r != store.ClaimLost {
+					t.Fatalf("retried claim = %v, %v, want ClaimLost", r, err)
+				}
+				if d, _ = st.GetDeployment(ctx, olderID); len(d.Warnings) != 1 {
+					t.Fatalf("warnings after a retry: %v", d.Warnings)
+				}
+			}
+		})
+	}
+}
+
+// Another service's newer deployment never supersedes a push.
+func TestClaimDeploySupersedeIsPerService(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	a := testutil.Seed(t, st, store.TypeApp)
+	b := testutil.Seed(t, st, store.TypeApp)
+	older := queuePush(t, st, a.ServiceID, pushSHA)
+	newer := queuePush(t, st, b.ServiceID, pushSHA)
+	if r, err := st.ClaimDeploy(ctx, newer.ID); err != nil || r != store.ClaimWon {
+		t.Fatalf("other service's claim = %v, %v", r, err)
+	}
+	if r, err := st.ClaimDeploy(ctx, older.ID); err != nil || r != store.ClaimWon {
+		t.Fatalf("claim = %v, %v, want ClaimWon", r, err)
+	}
+}
+
+// Plan 5: the clone credentials are minted from the service's GitHub ids.
+func TestGetJobReadsGithubIDs(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	d, _ := st.CreateDeployment(ctx, f.ServiceID, "main")
+	j, err := st.GetJob(ctx, d.ID)
+	if err != nil || j.GithubRepoID != 0 || j.GithubInstallationID != 0 {
+		t.Fatalf("unlinked job: %+v, %v", j, err)
+	}
+	if b, _ := json.Marshal(j); strings.Contains(string(b), "Github") {
+		t.Fatalf("an unlinked job's workflow value changed: %s", b)
+	}
+	mustLink(t, st, f.UserID, 100)
+	mustSetGithub(t, st, f.ServiceID, 55, 100, true)
+	if j, err = st.GetJob(ctx, d.ID); err != nil || j.GithubRepoID != 55 || j.GithubInstallationID != 100 {
+		t.Fatalf("linked job: %+v, %v", j, err)
 	}
 }

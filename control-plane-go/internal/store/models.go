@@ -116,9 +116,9 @@ type Service struct {
 	Settings    ServiceSettings `json:"settings"`
 	// Plan 5 (migration 00008). GithubRepoID set with a nil
 	// GithubInstallationID: access to the repo was removed (CTO-8). The
-	// stored ids only: to use the installation, read ServiceGithubAccess.
-	GithubRepoID         *int64          `json:"githubRepoId"`
-	GithubInstallationID *int64          `json:"githubInstallationId"`
+	// stored ids only, which the API answers as its github object (T1-3): to use the installation, read ServiceGithubAccess.
+	GithubRepoID         *int64          `json:"-"`
+	GithubInstallationID *int64          `json:"-"`
 	AutoDeploy           bool            `json:"autoDeploy"`
 	LastPush             json.RawMessage `json:"lastPush"` // {sha, outcome, at}; nil encodes as null
 }

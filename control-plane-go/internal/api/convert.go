@@ -70,10 +70,8 @@ func (s *Server) convertService(w http.ResponseWriter, r *http.Request) {
 		out.ServiceType, out.Settings = store.TypeApp, res.Proposal.Settings
 		s.Log.Info("service converted", "serviceId", svc.ID, "userId", userID(r), "from", res.Before.ServiceType)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"service":  publicService(out),
-		"proposal": res.Proposal,
-		"applied":  res.Applied,
+	s.writeService(w, r, out, func(a serviceAnswer) any {
+		return map[string]any{"service": a, "proposal": res.Proposal, "applied": res.Applied}
 	})
 }
 

@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -43,18 +44,51 @@ func (s *Store) CreateDeployment(ctx context.Context, serviceID, commitSha strin
 	return s.insertDeployment(ctx, QueueInput{ServiceID: serviceID, Ref: commitSha, Trigger: TriggerManual})
 }
 
+// maxCommitText is the most characters kept of a commit's title or author.
+const maxCommitText = 200
+
+// commitText makes text from a commit, written by whoever can push, safe to
+// store and show: its first line that is not blank, without control and
+// bidirectional-override characters or invalid UTF-8, cut to maxCommitText
+// characters. nil when nothing is left.
+func commitText(s *string) *string {
+	if s == nil {
+		return nil
+	}
+	line := strings.TrimSpace(strings.ToValidUTF8(*s, ""))
+	if i := strings.IndexAny(line, "\r\n"); i >= 0 {
+		line = line[:i]
+	}
+	line = strings.TrimSpace(strings.Map(func(r rune) rune {
+		switch {
+		case r == '\t':
+			return ' '
+		case unicode.IsControl(r), unicode.Is(unicode.Bidi_Control, r), r == '\u2028', r == '\u2029':
+			return -1
+		}
+		return r
+	}, line))
+	if rs := []rune(line); len(rs) > maxCommitText {
+		line = strings.TrimSpace(string(rs[:maxCommitText]))
+	}
+	if line == "" {
+		return nil
+	}
+	return &line
+}
+
 func (s *Store) insertDeployment(ctx context.Context, in QueueInput) (Deployment, error) {
 	return scanDeployment(s.db.QueryRow(ctx,
 		`INSERT INTO "Deployment" ("id", "serviceId", "commitSha", "status", "trigger", "commitMessage", "commitAuthor", "updatedAt")
 		 SELECT $1, s."id", $3, 'queued', $4, $5, $6, now() FROM "Service" s
 		 WHERE s."id" = $2 AND s."deletedAt" IS NULL RETURNING `+deploymentCols,
-		cuid.New(), in.ServiceID, in.Ref, in.Trigger, in.CommitMessage, in.CommitAuthor))
+		cuid.New(), in.ServiceID, in.Ref, in.Trigger, commitText(in.CommitMessage), commitText(in.CommitAuthor)))
 }
 
 // QueueInput is one deployment to queue. Ref is the requested revision
 // ("commitSha"), Event the outbox event type (EventBuildRequested, or
 // EventDeployRequested when nothing is built), Trigger TriggerManual or
-// TriggerPush. CommitMessage and CommitAuthor are cleaned by the caller.
+// TriggerPush. CommitMessage and CommitAuthor are stored through commitText.
 type QueueInput struct {
 	ServiceID, Ref, Event, Trigger string
 	CommitMessage, CommitAuthor    *string

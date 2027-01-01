@@ -59,6 +59,11 @@ type NewService struct {
 	// then takes the first free slugCandidate instead of answering
 	// ErrNameTaken (CTO P2-1 ruling 1).
 	AutoName bool
+	// Plan 5 Task 4: the GitHub link. An installation that is no longer
+	// linked to the project's owner is stored as NULL, which is what a
+	// disconnect right after the insert leaves (CTO-8).
+	GithubRepoID, GithubInstallationID *int64
+	AutoDeploy                         bool
 }
 
 // slugIndex is migration 00006's partial unique index on live slugs.
@@ -173,9 +178,13 @@ func (s *Store) CreateService(ctx context.Context, n NewService) (Service, error
 
 func (s *Store) insertService(ctx context.Context, n NewService, name, slug string) (Service, error) {
 	svc, err := scanService(s.db.QueryRow(ctx,
-		`INSERT INTO "Service" ("id", "projectId", "name", "slug", "serviceType", "repoUrl", "branch", "image")
-		 VALUES ($1, $2, $3, $4, $5::"ServiceType", $6, $7, $8) RETURNING `+serviceCols,
-		cuid.New(), n.ProjectID, name, slug, n.ServiceType, n.RepoURL, n.Branch, n.Image))
+		`INSERT INTO "Service" ("id", "projectId", "name", "slug", "serviceType", "repoUrl", "branch", "image",
+		        "githubRepoId", "githubInstallationId", "autoDeploy")
+		 VALUES ($1, $2, $3, $4, $5::"ServiceType", $6, $7, $8, $9,
+		         (SELECT i."installationId" FROM "GithubInstallation" i JOIN "Project" p ON p."ownerUserId" = i."userId"
+		          WHERE p."id" = $2 AND i."installationId" = $10 AND i."removedAt" IS NULL), $11) RETURNING `+serviceCols,
+		cuid.New(), n.ProjectID, name, slug, n.ServiceType, n.RepoURL, n.Branch, n.Image,
+		n.GithubRepoID, n.GithubInstallationID, n.AutoDeploy))
 	if isUniqueViolationOf(err, slugIndex) {
 		return Service{}, ErrNameTaken
 	}

@@ -202,9 +202,13 @@ func TestSetServiceGithub(t *testing.T) {
 	if err := json.Unmarshal(body, &m); err != nil {
 		t.Fatal(err)
 	}
-	if lp, _ := m["lastPush"].(map[string]any); lp["sha"] != "abc" || m["autoDeploy"] != true ||
-		m["githubRepoId"] != float64(repo) || m["githubInstallationId"] != float64(inst) {
+	if lp, _ := m["lastPush"].(map[string]any); lp["sha"] != "abc" || m["autoDeploy"] != true {
 		t.Fatalf("service JSON: %s", body)
+	}
+	for _, k := range []string{"githubRepoId", "githubInstallationId"} { // only the API's github object has them (T1-3)
+		if _, has := m[k]; has {
+			t.Errorf("%s is in the service JSON", k)
+		}
 	}
 
 	// Unlink (CTO-8): a nil URL keeps the stored one.

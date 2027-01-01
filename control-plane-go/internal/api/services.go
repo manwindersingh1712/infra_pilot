@@ -22,10 +22,9 @@ const (
 	maxLegacyKey = 1024 // longest key a delete will look up (Node-era rows were unchecked)
 )
 
-// publicService is the only way a service leaves the API: the repo URL goes
-// through gitsrc.RedactURL so a token in the userinfo or query never reaches a
-// response. Every handler that returns a service (create, list, canvas, ...)
-// must use it.
+// publicService passes the repo URL through gitsrc.RedactURL so a token in the
+// userinfo or query never reaches a response. Handlers answer a service with
+// writeService or serviceAnswers, which use it.
 func publicService(s store.Service) store.Service {
 	if s.RepoURL != nil {
 		redacted := gitsrc.RedactURL(*s.RepoURL)
@@ -74,11 +73,14 @@ func (s *Server) ownsProject(w http.ResponseWriter, r *http.Request, projectID s
 	return true
 }
 
-// createService creates a service from one of three bodies (Plan 4 Task 11):
+// createService creates a service from one of these bodies (Plan 4 Task 11):
 //
 //   - {projectId, repoUrl, branch?, name?}: an app built from the repo
 //     (Dockerfile or Railpack, decided at build time); name defaults to the
 //     repo's last path segment without .git, slugified.
+//   - {projectId, github: {installationId, repoId, branch}, name?}: an app
+//     built from a repository of one of the caller's GitHub installations
+//     (Plan 5 Task 4), linked to it, with auto-deploy on (CTO-8).
 //   - {projectId, database, name?}: a managed database (redis, mongodb,
 //     postgres, mysql).
 //   - {projectId, image, name?}: an image service (Plan 4 P2-7): the image
@@ -97,20 +99,22 @@ func (s *Server) ownsProject(w http.ResponseWriter, r *http.Request, projectID s
 // service_type_retired for new services.
 func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ProjectID   string  `json:"projectId"`
-		Name        *string `json:"name"`
-		ServiceType *string `json:"serviceType"`
-		RepoURL     *string `json:"repoUrl"`
-		Branch      *string `json:"branch"`
-		Image       *string `json:"image"`
-		Database    *string `json:"database"`
+		ProjectID   string        `json:"projectId"`
+		Name        *string       `json:"name"`
+		ServiceType *string       `json:"serviceType"`
+		RepoURL     *string       `json:"repoUrl"`
+		Branch      *string       `json:"branch"`
+		Image       *string       `json:"image"`
+		Database    *string       `json:"database"`
+		Github      *githubSource `json:"github"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeDecodeError(w, err, "invalid_request")
 		return
 	}
-	typ, code := createType(body.ServiceType, body.RepoURL, body.Image, body.Database)
-	if code == "" && body.ProjectID == "" {
+	typ, code := createType(body.ServiceType, body.RepoURL, body.Image, body.Database, body.Github != nil)
+	if code == "" && (body.ProjectID == "" || body.Github != nil &&
+		(body.Branch != nil || body.Github.InstallationID <= 0 || body.Github.RepoID <= 0)) {
 		code = "invalid_request"
 	}
 	if code != "" {
@@ -126,6 +130,13 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, code)
 			return
 		}
+	}
+	badGithubBranch := func() {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "field": "branch"})
+	}
+	if body.Github != nil && gitsrc.ValidBranch(body.Github.Branch) != nil {
+		badGithubBranch()
+		return
 	}
 	branch := "main"
 	if body.Branch != nil {
@@ -158,16 +169,25 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid_request")
 			return
 		}
-	} else {
-		name = defaultServiceName(typ, body.RepoURL, body.Image)
 	}
 	if !s.ownsProject(w, r, body.ProjectID) {
 		return
 	}
-	svc, err := s.Store.CreateService(r.Context(), store.NewService{
-		ProjectID: body.ProjectID, Name: name, ServiceType: typ, RepoURL: body.RepoURL, Branch: branch,
-		Image: body.Image, AutoName: autoName,
-	})
+	in := store.NewService{ProjectID: body.ProjectID, ServiceType: typ, RepoURL: body.RepoURL, Branch: branch,
+		Image: body.Image, AutoName: autoName}
+	if body.Github != nil {
+		repo, ok := s.readGithubSource(w, r, *body.Github, badGithubBranch)
+		if !ok {
+			return
+		}
+		in.RepoURL, in.Branch = &repo.HTMLURL, body.Github.Branch
+		in.GithubRepoID, in.GithubInstallationID, in.AutoDeploy = &repo.ID, &body.Github.InstallationID, true
+	}
+	if autoName {
+		name = defaultServiceName(typ, in.RepoURL, body.Image)
+	}
+	in.Name = name
+	svc, err := s.Store.CreateService(r.Context(), in)
 	switch {
 	case errors.Is(err, store.ErrNameTaken):
 		// P2-1: another live service of the project has the same slug (a
@@ -182,7 +202,7 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, publicService(svc))
+	s.writeService(w, r, svc, nil)
 }
 
 // renameService is PATCH /services/{id} (P2-1, CTO-5 ruling): body {name}
@@ -235,7 +255,9 @@ func (s *Server) renameService(w http.ResponseWriter, r *http.Request) {
 	if updated.Slug != svc.Slug {
 		referencedBy = s.referencingServices(r, svc)
 	}
-	writeJSON(w, http.StatusOK, renameAnswer{Service: publicService(updated), ReferencedBy: referencedBy})
+	s.writeService(w, r, updated, func(a serviceAnswer) any {
+		return renameAnswer{serviceAnswer: a, ReferencedBy: referencedBy}
+	})
 }
 
 // renameAnswer is the renamed service plus referencedBy (GATE-STAFF-1): the
@@ -244,7 +266,7 @@ func (s *Server) renameService(w http.ResponseWriter, r *http.Request) {
 // not finish (RC-SEC-1 cap, or a read error): the UI then shows its generic
 // text.
 type renameAnswer struct {
-	store.Service
+	serviceAnswer
 	ReferencedBy *[]string `json:"referencedBy,omitempty"`
 }
 
@@ -327,13 +349,16 @@ func writeNameReserved(w http.ResponseWriter) {
 }
 
 // createType picks the new service's type from the create body, or the
-// error code to answer: at most one of repoUrl, image and database names the
+// error code to answer: at most one of repoUrl, image, database and github names the
 // source; serviceType, when present, must agree with it. A body with none of
 // them is an empty app service (Plan 4 P2-7: created without a repo; its
 // deploy answers 409 repo_url_required until a repo is set in Settings), or
 // the type serviceType names.
-func createType(serviceType, repoURL, image, database *string) (string, string) {
+func createType(serviceType, repoURL, image, database *string, github bool) (string, string) {
 	sources := 0
+	if github {
+		sources++
+	}
 	for _, p := range []*string{repoURL, image, database} {
 		if p != nil {
 			sources++
@@ -441,7 +466,7 @@ func (s *Server) getService(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, publicService(svc))
+	s.writeService(w, r, svc, nil)
 }
 
 func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
@@ -456,10 +481,12 @@ func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	for i := range svcs {
-		svcs[i] = publicService(svcs[i])
+	out, err := s.serviceAnswers(r, svcs...)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
 	}
-	writeJSON(w, http.StatusOK, svcs)
+	writeJSON(w, http.StatusOK, out)
 }
 
 // deployService records a queued deployment and its outbox event atomically.

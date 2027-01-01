@@ -1143,3 +1143,67 @@ func TestSupersedeQueuedPushSparesRowsNewerThanTheTransaction(t *testing.T) {
 		})
 	}
 }
+
+// The commit's title and author come from whoever can push: only one short
+// line of printable text is stored (Plan 5 Task 4).
+func TestCommitMessageSanitised(t *testing.T) {
+	st := store.New(testutil.NeedDB(t, pool))
+	ctx := context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	for in, want := range map[string]string{
+		"Fix login\n\nLong text":         "Fix login",
+		"\n\r\n  Fix\tlogin  \r\nx":      "Fix login",
+		"a\x00b\x1b[31mred\x7f":          "ab[31mred",
+		"safe\u202egnp.exe\u2066\u2028x": "safegnp.exex",
+		"bad \xff byte":                  "bad  byte",
+		strings.Repeat("é", 300):         strings.Repeat("é", 200),
+		" \n\x00 ":                       "",
+	} {
+		d, err := st.QueueDeployment(ctx, store.QueueInput{ServiceID: f.ServiceID, Ref: pushSHA, Event: store.EventBuildRequested,
+			Trigger: store.TriggerPush, CommitMessage: &in, CommitAuthor: &in})
+		if err != nil {
+			t.Fatalf("%q: %v", in, err)
+		}
+		for _, got := range []*string{d.CommitMessage, d.CommitAuthor} {
+			if want == "" && got != nil || want != "" && (got == nil || *got != want) {
+				t.Errorf("%q stored as %v, want %q", in, got, want)
+			}
+		}
+	}
+}
+
+func TestCreateServiceWithGithub(t *testing.T) {
+	st := store.New(testutil.NeedDB(t, pool))
+	ctx := context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	other := testutil.Seed(t, st, store.TypeApp)
+	for uid, id := range map[string]int64{f.UserID: 100, other.UserID: 200} {
+		if err := st.LinkInstallation(ctx, uid, store.GithubInstallation{InstallationID: id, AccountLogin: "a", AccountType: "User", LinkedByLogin: "a"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create := func(name string, inst int64) store.Service {
+		t.Helper()
+		repo := int64(5)
+		svc, err := st.CreateService(ctx, store.NewService{ProjectID: f.ProjectID, Name: name, ServiceType: store.TypeApp, Branch: "main",
+			GithubRepoID: &repo, GithubInstallationID: &inst, AutoDeploy: true})
+		if err != nil || svc.GithubRepoID == nil || *svc.GithubRepoID != 5 || !svc.AutoDeploy {
+			t.Fatalf("%+v %v", svc, err)
+		}
+		return svc
+	}
+	if svc := create("one", 100); svc.GithubInstallationID == nil || *svc.GithubInstallationID != 100 {
+		t.Errorf("own installation: %+v", svc)
+	}
+	// Not the owner's, or disconnected since the caller checked it: the row
+	// is what a disconnect leaves behind.
+	if svc := create("two", 200); svc.GithubInstallationID != nil {
+		t.Errorf("another user's installation %d was stored", *svc.GithubInstallationID)
+	}
+	if err := st.UnlinkInstallation(ctx, f.UserID, 100); err != nil {
+		t.Fatal(err)
+	}
+	if svc := create("three", 100); svc.GithubInstallationID != nil {
+		t.Errorf("removed installation %d was stored", *svc.GithubInstallationID)
+	}
+}

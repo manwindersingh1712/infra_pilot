@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 
+	"infrapilot/internal/github"
 	"infrapilot/internal/gitsrc"
 	"infrapilot/internal/store"
 	"infrapilot/internal/svcconfig"
@@ -263,6 +264,11 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 		writeSettingsInvalid(w, inv)
 		return
 	}
+	gh, gerr := takeGithub(patch, svc.ServiceType)
+	if errors.As(gerr, &inv) {
+		writeSettingsInvalid(w, inv)
+		return
+	}
 	image, ierr := takeImage(patch, svc.ServiceType, s.RegistryHost)
 	if errors.As(ierr, &inv) {
 		writeSettingsInvalid(w, inv)
@@ -285,6 +291,26 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 		!bytes.Equal(bytes.TrimSpace(raw), jsonNull) {
 		writeSettingsInvalid(w, &settingsInvalid{Field: "targetPort", Message: msgTargetPortLegacy})
 		return
+	}
+
+	// GitHub is read before the service row is locked; applySource checks
+	// the service again under the lock.
+	var repo github.Repo
+	if gh.link != nil {
+		repoURL := svc.RepoURL
+		if src.repoURL != nil {
+			repoURL = src.repoURL
+		}
+		if inv := gh.branchProblem(repoURL, src); inv != nil {
+			writeSettingsInvalid(w, inv)
+			return
+		}
+		repo, ok = s.readGithubSource(w, r, *gh.link, func() {
+			writeSettingsInvalid(w, &settingsInvalid{Field: "branch", Message: msgBranchNotInRepo})
+		})
+		if !ok {
+			return
+		}
 	}
 
 	ctx := r.Context()
@@ -312,17 +338,8 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 		if err := tx.UpdateServiceSettings(ctx, svc.ID, merged); err != nil {
 			return err
 		}
-		if src.set() {
-			repoURL, branch := cur.RepoURL, cur.Branch
-			if src.repoURL != nil {
-				repoURL = src.repoURL
-			}
-			if src.branch != nil {
-				branch = *src.branch
-			}
-			if err := tx.UpdateServiceSource(ctx, svc.ID, repoURL, branch); err != nil {
-				return err
-			}
+		if err := applySource(ctx, tx, userID(r), cur, src, gh, repo); err != nil {
+			return err
 		}
 		// R2-1: a preview of the old settings or source is superseded, and
 		// a finished one can no longer convert the service (Task 13 STAFF-2).
@@ -336,6 +353,9 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 	case errors.As(err, &inv):
 		writeSettingsInvalid(w, inv)
 		return
+	case errors.Is(err, errInstallationGone):
+		writeError(w, http.StatusNotFound, "github_installation_not_found")
+		return
 	case errors.Is(err, store.ErrNotFound):
 		// Deleted between the ownership check and the lock.
 		writeError(w, http.StatusNotFound, "service_not_found")
@@ -344,5 +364,5 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, publicService(updated))
+	s.writeService(w, r, updated, nil)
 }

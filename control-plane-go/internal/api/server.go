@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"infrapilot/internal/auth"
+	"infrapilot/internal/github"
 	"infrapilot/internal/logs"
 	"infrapilot/internal/metrics"
 	"infrapilot/internal/secrets"
@@ -76,7 +77,12 @@ type Server struct {
 	// state) and POST /github/installations.
 	githubStatusLimit  *ipLimiter
 	githubConnectLimit *ipLimiter
-	streams            *streamSlots
+	// Plan 5 Task 4, keyed by user: the two picker lists together, and the
+	// creates and links that read from GitHub.
+	githubListLimit *ipLimiter
+	githubLinkLimit *ipLimiter
+	githubTokens    *github.TokenCache // nil while GitHub is off
+	streams         *streamSlots
 }
 
 // newServer builds the Server with its two rate limiters (defaults applied).
@@ -97,6 +103,10 @@ func newServer(d Deps) *Server {
 		l.trusted = d.TrustedProxies
 		return l
 	}
+	var tokens *github.TokenCache
+	if d.GitHub != nil {
+		tokens = github.NewTokenCache(d.GitHub.App)
+	}
 	return &Server{Deps: d,
 		authLimit:          lim(strict, strictEvery),
 		refreshLimit:       lim(refresh, refreshEvery),
@@ -105,6 +115,9 @@ func newServer(d Deps) *Server {
 		detectLimit:        newIPLimiter(detectBurst, detectEvery),
 		githubStatusLimit:  newIPLimiter(githubStatusBurst, githubStatusEvery),
 		githubConnectLimit: newIPLimiter(githubConnectBurst, githubConnectEvery),
+		githubListLimit:    newIPLimiter(githubListBurst, githubListEvery),
+		githubLinkLimit:    newIPLimiter(githubLinkBurst, githubLinkEvery),
+		githubTokens:       tokens,
 		streams:            newStreamSlots(d.Stream)}
 }
 
@@ -185,6 +198,9 @@ func (s *Server) routes(mux router) {
 	mux.Handle("GET /github/status", s.private(s.needsGitHub(userLimited(s.githubStatusLimit, s.githubStatus))))
 	mux.Handle("POST /github/installations", strict(s.private(s.needsGitHub(userLimited(s.githubConnectLimit, s.connectGitHub))).ServeHTTP))
 	mux.Handle("DELETE /github/installations/{installationId}", s.private(s.needsGitHub(s.disconnectGitHub)))
+
+	mux.Handle("GET /github/repos", s.private(s.needsGitHub(userLimited(s.githubListLimit, s.listGithubRepos))))
+	mux.Handle("GET /github/repos/{repoId}/branches", s.private(s.needsGitHub(userLimited(s.githubListLimit, s.listGithubBranches))))
 
 	mux.Handle("GET /deployments", s.private(s.listDeployments))
 

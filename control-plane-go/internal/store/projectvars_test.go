@@ -108,3 +108,52 @@ func TestSetProjectVarRefusesPlaintext(t *testing.T) {
 		t.Fatalf("stored: %v", m)
 	}
 }
+
+// GATE-SEC-1 / GATE-STAFF-1: the key-filtered reads return only the named
+// keys (no keys: no rows), and the per-project variable reads see only the
+// project's live services.
+func TestKeyFilteredAndProjectWideEnvReads(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	other := testutil.Seed(t, st, store.TypeApp)
+	gone, err := st.CreateService(ctx, store.NewService{ProjectID: f.ProjectID, Name: "gone", ServiceType: store.TypeRedis, Branch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kv := range []struct{ id, k, v string }{
+		{f.ServiceID, "A", "enc:v1:a"}, {f.ServiceID, "B", "enc:v1:b"},
+		{gone.ID, "G", "enc:v1:g"}, {other.ServiceID, "O", "enc:v1:o"},
+	} {
+		if _, err := st.UpsertEnvVar(ctx, kv.id, kv.k, kv.v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.SoftDeleteService(ctx, gone.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"X", "Y"} {
+		if _, err := st.SetProjectVar(ctx, f.ProjectID, k, "enc:v1:"+k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if m, err := st.EnvMapKeys(ctx, f.ServiceID, []string{"B", "NOPE"}); err != nil || len(m) != 1 || m["B"] != "enc:v1:b" {
+		t.Fatalf("EnvMapKeys %v %v", m, err)
+	}
+	if m, err := st.EnvMapKeys(ctx, f.ServiceID, nil); err != nil || len(m) != 0 {
+		t.Fatalf("EnvMapKeys(nil) %v %v", m, err)
+	}
+	if m, err := st.ProjectVarMapKeys(ctx, f.ProjectID, []string{"Y"}); err != nil || len(m) != 1 || m["Y"] != "enc:v1:Y" {
+		t.Fatalf("ProjectVarMapKeys %v %v", m, err)
+	}
+	if m, err := st.ProjectVarMapKeys(ctx, other.ProjectID, []string{"Y"}); err != nil || len(m) != 0 {
+		t.Fatalf("ProjectVarMapKeys other project %v %v", m, err)
+	}
+	keys, err := st.ProjectEnvKeys(ctx, f.ProjectID)
+	if err != nil || len(keys) != 1 || strings.Join(keys[f.ServiceID], ",") != "A,B" {
+		t.Fatalf("ProjectEnvKeys %v %v", keys, err)
+	}
+	vals, err := st.ProjectEnvValues(ctx, f.ProjectID)
+	if err != nil || len(vals) != 1 || len(vals[f.ServiceID]) != 2 || vals[f.ServiceID]["A"] != "enc:v1:a" {
+		t.Fatalf("ProjectEnvValues %v %v", vals, err)
+	}
+}

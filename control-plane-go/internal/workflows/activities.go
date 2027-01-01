@@ -1570,6 +1570,12 @@ func (a *Activities) MarkFailed(ctx context.Context, deploymentID string) error 
 }
 
 func (a *Activities) RemoveContainer(ctx context.Context, name string) error {
+	// GATE-STAFF-2: a pre-deploy container (the deploy's failure cleanup)
+	// goes with its anonymous volumes, like RunOnce removes it; it never
+	// mounts a named volume.
+	if strings.HasPrefix(name, PreDeployContainerName("")) {
+		return a.Docker.RemoveWithVolumes(ctx, name)
+	}
 	return a.Docker.Remove(ctx, name)
 }
 
@@ -1578,6 +1584,19 @@ func (a *Activities) decryptedEnv(ctx context.Context, serviceID string) (map[st
 	if err != nil {
 		return nil, err
 	}
+	return a.decryptEnv(serviceID, raw)
+}
+
+// decryptedEnvKeys is decryptedEnv limited to keys (GATE-SEC-1).
+func (a *Activities) decryptedEnvKeys(ctx context.Context, serviceID string, keys []string) (map[string]string, error) {
+	raw, err := a.Store.EnvMapKeys(ctx, serviceID, keys)
+	if err != nil {
+		return nil, err
+	}
+	return a.decryptEnv(serviceID, raw)
+}
+
+func (a *Activities) decryptEnv(serviceID string, raw map[string]string) (map[string]string, error) {
 	out := make(map[string]string, len(raw))
 	for k, v := range raw {
 		if store.IsSystemVarKey(k) {

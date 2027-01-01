@@ -274,3 +274,37 @@ func TestRunContainerReferenceTooLarge(t *testing.T) {
 		t.Fatalf("system lines %q", lines)
 	}
 }
+
+// GATE-SEC-1: a deploy decrypts only the variables its references name (and
+// a referenced database's password), never every shared variable of the
+// project or every variable of a referenced service. A row that cannot be
+// decrypted and is not referenced therefore does not fail the deploy.
+func TestRunContainerDecryptsOnlyReferencedKeys(t *testing.T) {
+	e := newEnv(t)
+	j, db := refJob(t, e)
+	ctx := context.Background()
+	const broken = "enc:v1:not-a-ciphertext"
+	api := addService(t, e, j.ProjectID, "api", store.TypeApp)
+	seedVar(t, e, api.ID, "TOKEN_NAME", "api-token-name")
+	mustT(t, upsertErr(e.st.UpsertEnvVar(ctx, api.ID, "OTHER", broken)))
+	mustT(t, upsertErr(e.st.UpsertEnvVar(ctx, db.ID, "UNRELATED", broken)))
+	_, err := e.st.SetProjectVar(ctx, j.ProjectID, "REGION", mustEnc(t, e, "eu-west"))
+	mustT(t, err)
+	_, err = e.st.SetProjectVar(ctx, j.ProjectID, "UNUSED", broken)
+	mustT(t, err)
+	seedVar(t, e, j.ServiceID, "DATABASE_URL", "${{db.DATABASE_URL}}")
+	seedVar(t, e, j.ServiceID, "T", "${{api.TOKEN_NAME}}/${{shared.REGION}}")
+	if _, err := e.run(t, e.acts.RunContainer, RunInput{Job: j, Network: "n"}); err != nil {
+		t.Fatal(err)
+	}
+	env := e.docker.specs[0].Env
+	if env["DATABASE_URL"] != "postgresql://postgres:"+sentinelPW+"@db.internal:5432/app" || env["T"] != "api-token-name/eu-west" {
+		t.Fatalf("env %q %q", env["DATABASE_URL"], env["T"])
+	}
+
+	// A referenced row that cannot be decrypted still fails (key named).
+	seedVar(t, e, j.ServiceID, "U", "${{shared.UNUSED}}")
+	if _, err := e.run(t, e.acts.RunContainer, RunInput{Job: j, Network: "n"}); err == nil || !strings.Contains(err.Error(), "UNUSED") {
+		t.Fatalf("err %v", err)
+	}
+}

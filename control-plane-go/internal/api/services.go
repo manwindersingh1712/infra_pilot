@@ -13,6 +13,7 @@ import (
 	"infrapilot/internal/imageref"
 	"infrapilot/internal/refs"
 	"infrapilot/internal/runtime"
+	"infrapilot/internal/secrets"
 	"infrapilot/internal/store"
 )
 
@@ -231,7 +232,72 @@ func (s *Server) renameService(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, publicService(updated))
+	referencedBy := []string{}
+	if updated.Slug != svc.Slug {
+		referencedBy = s.referencingServices(r, svc)
+	}
+	writeJSON(w, http.StatusOK, renameAnswer{Service: publicService(updated), ReferencedBy: referencedBy})
+}
+
+// renameAnswer is the renamed service plus referencedBy (GATE-STAFF-1): the
+// names of the project's other live services whose variables reference the
+// old slug, which must be updated by hand.
+type renameAnswer struct {
+	store.Service
+	ReferencedBy []string `json:"referencedBy"`
+}
+
+// referencingServices lists, sorted without regard to case, the names of
+// the other live services of old's project with a variable that holds
+// ${{<old.Slug>.…}}. Only names leave this function. It runs after the
+// rename committed, so a read or decrypt failure is logged (no value) and
+// skipped: the answer is a best-effort hint, never a reason to fail.
+func (s *Server) referencingServices(r *http.Request, old store.Service) []string {
+	out := []string{}
+	ctx := r.Context()
+	values, err := s.Store.ProjectEnvValues(ctx, old.ProjectID)
+	if err != nil {
+		s.Log.Warn("rename: could not list referencing services", "requestId", requestID(r), "serviceId", old.ID, "error", err)
+		return out
+	}
+	svcs, err := s.Store.ListServices(ctx, old.ProjectID)
+	if err != nil {
+		s.Log.Warn("rename: could not list referencing services", "requestId", requestID(r), "serviceId", old.ID, "error", err)
+		return out
+	}
+	for _, other := range svcs {
+		if other.ID == old.ID || !referencesSlug(s.Secrets, values[other.ID], old.Slug) {
+			continue
+		}
+		out = append(out, other.Name)
+	}
+	slices.SortFunc(out, func(a, b string) int {
+		if c := strings.Compare(strings.ToLower(a), strings.ToLower(b)); c != 0 {
+			return c
+		}
+		return strings.Compare(a, b)
+	})
+	return out
+}
+
+// referencesSlug reports whether any of the encrypted values holds a
+// reference to slug. A value that does not decrypt is skipped.
+func referencesSlug(box *secrets.Box, values map[string]string, slug string) bool {
+	for k, v := range values {
+		if store.IsSystemVarKey(k) {
+			continue // never resolved (P2-2)
+		}
+		plain, err := box.Decrypt(v)
+		if err != nil {
+			continue
+		}
+		for _, ref := range refs.Find(plain) {
+			if !ref.IsShared() && ref.Namespace == slug {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // writeNameReserved answers a typed name whose slug is reserved ("shared",

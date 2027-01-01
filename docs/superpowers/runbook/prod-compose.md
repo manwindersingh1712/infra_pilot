@@ -113,6 +113,8 @@ Before every image-service pull the worker checks that the registry refuses an a
 
 **Never `docker login` into the worker's own docker config** (the operator config: `~/.docker` of the user running `go run ./cmd/worker`, or the prod `worker_docker_config` volume), not for Docker Hub's rate limit, not for ghcr.io (review RR-1). buildx runs in that context and BuildKit pulls a tenant Dockerfile's `FROM` images with its logins, so a tenant could build `FROM` your private images. The registry login lives only in the worker's own registry config; a login for base images waits for the backlog item "buildx with a no-login docker config".
 
+**New development machine (fresh clone)**: the registry cannot start until its htpasswd file exists (the bind mount has `create_host_path: false`). Before the first `docker compose up -d` in `control-plane-go/`: put `REGISTRY_USER=infrapilot` and `REGISTRY_PASSWORD=<openssl rand -hex 24>` in `control-plane-go/.env` (next to `DATABASE_URL` and `ENV_ENCRYPTION_KEY`), run `go run ./cmd/migrate registry-htpasswd` (writes `infra/registry/auth/htpasswd`, 0600, git-ignored), then `docker compose up -d`. The rollout below is only for a stack that was started before registry authentication.
+
 **Development stack rollout** (a separate, approved step; the dev `cp_registry` is recreated, its images stay in its volume):
 
 > **Until this rollout is done, never run a bare `docker compose up -d` in `control-plane-go/`** (review RR-4). The base compose file now starts the registry with authentication and bind-mounts `infra/registry/auth/htpasswd` with `create_host_path: false`: without that file a bare `up` fails with `bind source path does not exist` and leaves the old `cp_registry` running; with the file but without the worker's credentials, the registry is recreated with auth and every build push and built-image pull fails. Name the services instead (`docker compose up -d postgres redis clickhouse nginx temporal`), and do not write the htpasswd file except in step 3 below. **Never `docker compose down -v`**: the `registry_data` volume holds every built image (and the database and logs volumes go with it).
@@ -122,18 +124,20 @@ Before every image-service pull the worker checks that the registry refuses an a
    ```bash
    cd control-plane-go
    test ! -e infra/registry/auth/htpasswd || echo "htpasswd already exists: check who wrote it"
-   docker ps --filter name='^cp-' --format '{{.Names}} {{.ID}} {{.Status}}' | sort > /tmp/cp-before-ps.txt
+   # Every cp-* app container and every cp_* infra container (cp_registry is the only one that may change).
+   docker ps --filter name='^cp[-_]' --format '{{.Names}} {{.ID}} {{.Status}}' | sort > /tmp/cp-before-ps.txt
    curl -s 'http://127.0.0.1:5001/v2/_catalog?n=1000' > /tmp/cp-before-catalog.json
-   docker inspect -f '{{range .Mounts}}{{.Name}} {{end}}' cp_registry   # control-plane_registry_data
+   # A bind mount has no .Name, so print the volume name or the bind source of each mount.
+   docker inspect -f '{{range .Mounts}}{{.Type}}:{{if .Name}}{{.Name}}{{else}}{{.Source}}{{end}} {{end}}' cp_registry   # volume:control-plane_registry_data
    ```
 2. Add `REGISTRY_USER=infrapilot` and `REGISTRY_PASSWORD=<openssl rand -hex 24>` to `control-plane-go/.env` (in development the worker only WARNs without them, and image services are then refused).
 3. `go run ./cmd/migrate registry-htpasswd` (writes `infra/registry/auth/htpasswd`, mode 0600, git-ignored; the password is never printed). `test -s infra/registry/auth/htpasswd` must succeed.
-4. `docker compose up -d registry` (only the registry: recreates `cp_registry` with `REGISTRY_AUTH=htpasswd` and the same `registry_data` volume); `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:5001/v2/` answers `401`.
+4. `docker compose up -d --no-deps registry` (only the registry: recreates `cp_registry` with `REGISTRY_AUTH=htpasswd` and the same `registry_data` volume, and `--no-deps` starts or recreates nothing else); `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:5001/v2/` answers `401`.
 5. Check nothing else changed and the stored images are still served:
 
    ```bash
-   docker ps --filter name='^cp-' --format '{{.Names}} {{.ID}} {{.Status}}' | sort | diff /tmp/cp-before-ps.txt -   # same names and IDs (uptimes differ)
-   docker inspect -f '{{range .Mounts}}{{.Name}} {{end}}' cp_registry   # still control-plane_registry_data
+   docker ps --filter name='^cp[-_]' --format '{{.Names}} {{.ID}} {{.Status}}' | sort | diff /tmp/cp-before-ps.txt -   # only the cp_registry line differs (new ID); uptimes differ
+   docker inspect -f '{{range .Mounts}}{{.Type}}:{{if .Name}}{{.Name}}{{else}}{{.Source}}{{end}} {{end}}' cp_registry   # volume:control-plane_registry_data plus bind:<…>/infra/registry/auth/htpasswd
    # The password is read without echo and passed to curl on stdin (-K -), never in argv.
    read -r -p 'registry user: ' RU; read -rs -p 'registry password: ' RP; echo
    printf 'user = "%s:%s"\n' "$RU" "$RP" | curl -s -K - 'http://127.0.0.1:5001/v2/_catalog?n=1000' > /tmp/cp-after-catalog.json
@@ -141,7 +145,7 @@ Before every image-service pull the worker checks that the registry refuses an a
    diff /tmp/cp-before-catalog.json /tmp/cp-after-catalog.json && echo "catalog unchanged"
    ```
 
-   The app containers (`cp-<deploymentId>`) keep running: only `cp_registry` was recreated. Then start the worker again and check for `internal registry login ok` and `internal registry refuses anonymous requests`; redeploy one app and one image service.
+   The app containers (`cp-<deploymentId>`) and the other `cp_*` infra containers keep running: only `cp_registry` was recreated. Then start the worker again and check for `internal registry login ok` and `internal registry refuses anonymous requests`. If the API runs an older build than the worker (a `git pull` since it started), restart the API too (`go run ./cmd/api`), so both run the same build. Redeploy one app and one image service.
 
 **Changing the dev password**: edit `.env`, rerun `go run ./cmd/migrate registry-htpasswd`, then `docker compose restart registry` (the file is bind-mounted; the registry reads it at start), then restart the worker.
 
@@ -220,7 +224,7 @@ dcp exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -Fc temporal_visibility'
 ```
 
 Also back up, off the host:
-- `.env.production`, above all `ENV_ENCRYPTION_KEY`: without it the stored env vars and generated managed-DB passwords in the dump cannot be decrypted. Keep a copy in a password manager, separate from the dumps.
+- `.env.production`, above all `ENV_ENCRYPTION_KEY`: without it the stored env vars (`"EnvVar"`), the projects' shared variables (`"ProjectVariable"`, always `enc:v1:`) and the generated managed-DB passwords in the dump cannot be decrypted. No key-rotation tool exists; any future rotation must re-encrypt both tables. Keep a copy in a password manager, separate from the dumps.
 - the `caddy_data` volume (certificates and ACME account; Caddy can re-issue them, but Let's Encrypt rate limits apply);
 - `REGISTRY_PASSWORD` lives in `.env.production`; the `registry_auth` volume is regenerated from it on every `up`.
 - if you need them: the `registry_data` volume (images can be rebuilt by redeploying), the managed services' `cp-vol-<serviceId>` volumes (`docker run --rm -v cp-vol-<id>:/v:ro -v "$PWD":/b alpine tar czf /b/cp-vol-<id>.tgz -C /v .`) and `clickhouse_data` (historical logs). Route files are regenerated by deploys.

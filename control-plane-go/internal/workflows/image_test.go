@@ -520,3 +520,22 @@ func TestImageServiceContainersRemovedWithVolumes(t *testing.T) {
 		}
 	}
 }
+
+// GATE-STAFF-2: the deploy's failure cleanup removes a leftover pre-deploy
+// container (cp-pre-<id>, created from the tenant image) with its anonymous
+// volumes; the new app container keeps the per-type rule of RetirePrevious.
+func TestRemoveContainerPreDeployWithVolumes(t *testing.T) {
+	for name, want := range map[string]string{
+		PreDeployContainerName("d1"): "remove-v cp-pre-d1",
+		ContainerName("d1"):          "remove cp-d1",
+	} {
+		fd := &fakeDocker{}
+		a := &Activities{Docker: fd}
+		if err := a.RemoveContainer(context.Background(), name); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(fd.calls, []string{want}) {
+			t.Fatalf("%s: %v", name, fd.calls)
+		}
+	}
+}

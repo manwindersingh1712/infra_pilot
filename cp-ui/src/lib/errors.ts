@@ -99,7 +99,6 @@ const CODE_MESSAGES: Record<string, string> = {
   // Plan 4: creating services, settings and detection (Task 11 Product texts).
   service_type_retired:
     "This service type is no longer offered. Create the service from its GitHub repo: Infra Pilot detects a Dockerfile or the language automatically.",
-  service_type_not_available: "This service type is coming soon.",
   repo_url_required: "This service has no repository yet. Enter a repository URL in Settings, then deploy.",
   // Image services (Plan 4 P2-7; also the [code] tags of their [error] log lines).
   image_required: "Enter the image, for example nginx:alpine.",
@@ -110,6 +109,16 @@ const CODE_MESSAGES: Record<string, string> = {
   image_not_found: "The image was not found, or it is private. Check the name and tag; private registries are not supported yet.",
   image_platform: "The image has no version for this server's platform. Use a multi-platform tag.",
   image_pull_failed: "Pulling the image failed; this may be a temporary registry problem. Try deploying again.",
+  image_services_unavailable:
+    "Image services are turned off on this server until its internal registry requires a password. Contact the operator.",
+  image_not_built_yet: "This deployment had no image to run; this is not a problem with your app. Deploy again.",
+  // Connect tab and references (Plan 4 P2-5/P2-6; GATE-STAFF-5).
+  connect_not_applicable: "Only databases have connection details.",
+  unknown_reference:
+    "A variable references a service or variable that does not exist in this project. Check the ${{…}} references under Variables.",
+  unresolved_reference:
+    "A variable references a database that has not been deployed yet. Deploy the database first, then deploy this service again.",
+  reference_too_large: "A variable is too large once its references are filled in (the limits are 32 KiB per variable and 1 MiB for all of them). Shorten it under Variables.",
   invalid_settings: "One of the settings is not valid. Check the highlighted field.",
   settings_not_supported: "Databases have no build or deploy settings.",
   detect_not_applicable: "Detection needs a service built from a repository.",

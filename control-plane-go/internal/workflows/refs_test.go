@@ -162,13 +162,13 @@ func TestResolveRefsScrubList(t *testing.T) {
 
 // Values without a reference never need the scope (no store reads).
 func TestRefSlugs(t *testing.T) {
-	slugs, shared := refNamespaces(map[string]string{"A": "${{db.X}} ${{shared.Y}}", "B": "${{api.Z}}${{db.Q}}", "C": "plain"})
-	if !slices.Equal(slugs, []string{"api", "db"}) || !shared {
-		t.Fatalf("%v %v", slugs, shared)
+	bySlug, shared := refKeys(map[string]string{"A": "${{db.X}} ${{shared.Y}}", "B": "${{api.Z}}${{db.Q}}${{db.X}}", "C": "plain"})
+	if len(bySlug) != 2 || !slices.Equal(bySlug["db"], []string{"Q", "X"}) || !slices.Equal(bySlug["api"], []string{"Z"}) || !slices.Equal(shared, []string{"Y"}) {
+		t.Fatalf("%v %v", bySlug, shared)
 	}
-	slugs, shared = refNamespaces(map[string]string{"A": "plain"})
-	if len(slugs) != 0 || shared {
-		t.Fatalf("%v %v", slugs, shared)
+	bySlug, shared = refKeys(map[string]string{"A": "plain"})
+	if len(bySlug) != 0 || len(shared) != 0 {
+		t.Fatalf("%v %v", bySlug, shared)
 	}
 }
 

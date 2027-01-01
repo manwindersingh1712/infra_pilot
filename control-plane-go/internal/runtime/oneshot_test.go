@@ -187,7 +187,7 @@ func TestRunOnceArgvEnvAndOutput(t *testing.T) {
 		}
 	}
 	want := []string{
-		"docker rm -f cp-pre-d1",
+		"docker rm -f -v cp-pre-d1",
 		"docker create --name cp-pre-d1 --network cp-proj-p1 --memory 512m --cpus 0.5 --pids-limit 256 " +
 			"--cap-drop ALL --cap-add CHOWN --security-opt no-new-privileges " +
 			"--label com.docker.compose.project= --label com.docker.compose.service= " +
@@ -195,7 +195,7 @@ func TestRunOnceArgvEnvAndOutput(t *testing.T) {
 		"docker start cp-pre-d1",
 		"docker logs -f cp-pre-d1",
 		"docker wait cp-pre-d1",
-		"docker rm -f cp-pre-d1",
+		"docker rm -f -v cp-pre-d1",
 	}
 	if got := r.Commands(); !slices.Equal(got, want) {
 		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -256,7 +256,7 @@ func TestRunOnceExitCodes(t *testing.T) {
 		if c.wantNoOut && (out.Len() != 0 || strings.Contains(strings.Join(c.r.Commands(), " "), "logs")) {
 			t.Errorf("%s: docker's failure must not stream anything: %q", c.name, out.String())
 		}
-		if cmds := c.r.Commands(); cmds[len(cmds)-1] != "docker rm -f cp-pre-d1" {
+		if cmds := c.r.Commands(); cmds[len(cmds)-1] != "docker rm -f -v cp-pre-d1" {
 			t.Errorf("%s: the container must be removed at the end: %v", c.name, cmds)
 		}
 	}
@@ -311,7 +311,7 @@ func TestRunOnceTimeoutRemovesTheContainer(t *testing.T) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if last := r.cmds[len(r.cmds)-1]; last != "docker rm -f cp-pre-d1" || r.rmCtx != nil || slices.ContainsFunc(r.cmds, func(c string) bool { return strings.HasPrefix(c, "docker wait") }) {
+	if last := r.cmds[len(r.cmds)-1]; last != "docker rm -f -v cp-pre-d1" || r.rmCtx != nil || slices.ContainsFunc(r.cmds, func(c string) bool { return strings.HasPrefix(c, "docker wait") }) {
 		t.Fatalf("cmds %v rmCtx %v", r.cmds, r.rmCtx)
 	}
 
@@ -326,7 +326,7 @@ func TestRunOnceTimeoutRemovesTheContainer(t *testing.T) {
 	}
 	r2.mu.Lock()
 	defer r2.mu.Unlock()
-	if last := r2.cmds[len(r2.cmds)-1]; last != "docker rm -f cp-pre-d1" || r2.rmCtx != nil {
+	if last := r2.cmds[len(r2.cmds)-1]; last != "docker rm -f -v cp-pre-d1" || r2.rmCtx != nil {
 		t.Fatalf("cmds %v rmCtx %v", r2.cmds, r2.rmCtx)
 	}
 }
@@ -345,7 +345,7 @@ func TestSweepOneShots(t *testing.T) {
 	d.Stack = "st0123456789"
 	n, err := d.SweepOneShots(context.Background())
 	want := []string{"docker ps -a -q --filter label=cp.oneshot=true --filter label=cp.stack=st0123456789",
-		"docker rm -f 0123456789ab", "docker rm -f abcdef012345"}
+		"docker rm -f -v 0123456789ab", "docker rm -f -v abcdef012345"}
 	if err != nil || n != 2 || !slices.Equal(r.Commands(), want) {
 		t.Fatalf("n=%d err=%v cmds %v", n, err, r.Commands())
 	}
@@ -408,7 +408,7 @@ func TestRunOnceStartFailureExitCode(t *testing.T) {
 		if code != c.code || (err != nil) != c.wantErr || out.Len() != 0 {
 			t.Errorf("inspect %q/%v: code=%d err=%v out=%q", c.inspect, c.inspectErr, code, err, out.String())
 		}
-		if !slices.Contains(r.Commands(), "docker inspect -f {{.State.ExitCode}} cp-pre-d1") || r.Commands()[len(r.Commands())-1] != "docker rm -f cp-pre-d1" {
+		if !slices.Contains(r.Commands(), "docker inspect -f {{.State.ExitCode}} cp-pre-d1") || r.Commands()[len(r.Commands())-1] != "docker rm -f -v cp-pre-d1" {
 			t.Errorf("cmds %v", r.Commands())
 		}
 	}

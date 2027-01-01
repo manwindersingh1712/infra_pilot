@@ -50,7 +50,7 @@ func ParseListening(content string) Listening {
 		switch a := addr.Unmap(); {
 		case !ok || a == dockerDNS:
 		case a.IsLoopback():
-			loop[netip.AddrPortFrom(a, uint16(port))] = true
+			loop[netip.AddrPortFrom(a, uint16(port))] = true // #nosec G115 -- localAddrPort parses a 4-hex-digit field, 0..65535
 		default:
 			seen[port] = true
 		}

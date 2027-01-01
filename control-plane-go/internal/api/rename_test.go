@@ -127,3 +127,66 @@ func TestRenameService(t *testing.T) {
 	}
 	expectStatus(t, hs.do("PATCH", path, "", map[string]any{"name": "no token"}), 401)
 }
+
+// GATE-STAFF-1: a rename that changes the slug answers referencedBy, the
+// names of the project's other live services whose variables reference the
+// old slug (${{<old>.KEY}}); a rename that keeps the slug answers []. Other
+// projects, deleted services, shared and look-alike namespaces never count.
+func TestRenameListsReferencingServices(t *testing.T) {
+	hs := newHarness(t)
+	ctx := context.Background()
+	f := testutil.Seed(t, hs.st, store.TypeApp) // "svc"
+	tok := hs.token(f.UserID)
+	create := func(projectID, name string, body map[string]any) string {
+		t.Helper()
+		body["projectId"], body["name"] = projectID, name
+		rec := hs.do("POST", "/services", tok, body)
+		expectStatus(t, rec, 200)
+		return decode[map[string]any](t, rec)["id"].(string)
+	}
+	setVar := func(id, key, value string) {
+		t.Helper()
+		expectStatus(t, hs.do("POST", "/services/"+id+"/env", tok, map[string]any{"key": key, "value": value}), 200)
+	}
+	db := create(f.ProjectID, "db", map[string]any{"database": "postgres"})
+	api := create(f.ProjectID, "api", map[string]any{"repoUrl": "https://github.com/x/api.git"})
+	web := create(f.ProjectID, "Web", map[string]any{"repoUrl": "https://github.com/x/web.git"})
+	lookalike := create(f.ProjectID, "other", map[string]any{"repoUrl": "https://github.com/x/o.git"})
+	gone := create(f.ProjectID, "gone", map[string]any{"repoUrl": "https://github.com/x/g.git"})
+	setVar(api, "DATABASE_URL", "${{db.DATABASE_URL}}")
+	setVar(web, "H", "host=${{ db.PGHOST }} port=${{db.PGPORT}}")
+	setVar(lookalike, "A", "${{dbx.X}} ${{shared.db}} db.PGHOST ${{db}}")
+	setVar(gone, "B", "${{db.PGHOST}}")
+	if err := hs.st.SoftDeleteService(ctx, gone); err != nil {
+		t.Fatal(err)
+	}
+	// Another project of the same owner with its own "db" reference.
+	rec := hs.do("POST", "/projects", tok, map[string]any{"name": "p2"})
+	expectStatus(t, rec, 200)
+	p2 := decode[map[string]any](t, rec)["id"].(string)
+	elsewhere := create(p2, "api", map[string]any{"repoUrl": "https://github.com/x/api.git"})
+	setVar(elsewhere, "X", "${{db.PGHOST}}")
+
+	rename := func(id, name string) []any {
+		t.Helper()
+		rec := hs.do("PATCH", "/services/"+id, tok, map[string]any{"name": name})
+		expectStatus(t, rec, 200)
+		got := decode[map[string]any](t, rec)
+		refs, ok := got["referencedBy"].([]any)
+		if !ok || got["id"] != id {
+			t.Fatalf("answer %v", got)
+		}
+		return refs
+	}
+	if got := rename(db, "Main DB"); len(got) != 2 || got[0] != "api" || got[1] != "Web" {
+		t.Fatalf("referencedBy %v", got)
+	}
+	// The slug stays main-db: nothing to update.
+	if got := rename(db, "main db"); len(got) != 0 {
+		t.Fatalf("cosmetic rename referencedBy %v", got)
+	}
+	// Nobody references "api".
+	if got := rename(api, "backend"); len(got) != 0 {
+		t.Fatalf("referencedBy %v", got)
+	}
+}

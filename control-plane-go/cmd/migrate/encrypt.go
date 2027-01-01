@@ -117,6 +117,11 @@ type encryptResult struct {
 
 // encryptEnv encrypts every plain-text env var value in place.
 //
+// Only "EnvVar" is scanned: "ProjectVariable" (shared variables, Plan 4
+// P2-1/P2-6) is enc:v1: from its first write (store.SetProjectVar refuses
+// plain text). GATE-SEC-4: a future key rotation must re-encrypt both
+// "EnvVar" and "ProjectVariable" under the new ENV_ENCRYPTION_KEY.
+//
 // It walks the whole EnvVar table in id order, one short read per batch, and
 // updates each row with a compare-and-swap (UPDATE ... WHERE value = <what was
 // read>), so a value saved through the API after the read is never overwritten:

@@ -96,19 +96,32 @@ export function renameNote(currentSlug: string | undefined, draft: string, saved
   const unchanged = savedName !== undefined && draft.trim() === savedName;
   if (!currentSlug || unchanged || nameProblem(draft) !== null || reservedProblem(draft, currentSlug) !== null) {
     return currentSlug
-      ? `Other services in this project reach this one at \`${privateDomain(currentSlug)}\`. The private domain follows the name: a rename changes it on the next deploy.`
+      ? `Other services in this project reach this one at \`${privateDomain(currentSlug)}\` and use its variables as \`${refExpr(currentSlug)}\`. Both follow the name: a rename changes the domain on the next deploy, and other services' references must then be updated by hand.`
       : "Other services in this project reach this one at its private domain, which follows the name: a rename changes it on the next deploy.";
   }
   const next = nextSlug(currentSlug, draft);
   if (next === currentSlug) return `The private domain stays \`${privateDomain(currentSlug)}\`.`;
   const svc = svcFallbackNote(draft);
-  return `Renaming changes the private domain from \`${privateDomain(currentSlug)}\` to \`${privateDomain(next)}\`. The new domain takes effect on the next deploy.${svc ? ` ${svc}` : ""}`;
+  // GATE-STAFF-1: references are bound to the slug, so other services keep
+  // the old one until their owner edits them.
+  return `Renaming changes the private domain from \`${privateDomain(currentSlug)}\` to \`${privateDomain(next)}\`. The new domain takes effect on the next deploy.${svc ? ` ${svc}` : ""} Other services that use \`${refExpr(currentSlug)}\` or \`${privateDomain(currentSlug)}\` must be updated to \`${refExpr(next)}\` and \`${privateDomain(next)}\`, and reach this service there only after it is redeployed.`;
 }
 
-// renamedMessage is the success line after a rename (PROD-4).
-export function renamedMessage(oldSlug: string | undefined, newSlug: string): string {
+// refExpr is how other services reference this one's variables.
+function refExpr(slug: string): string {
+  return `\${{${slug}.…}}`;
+}
+
+// renamedMessage is the success line after a rename (PROD-4). referencedBy
+// is the rename answer's list of the other services whose variables
+// reference the old slug (GATE-STAFF-1); undefined when the server did not
+// send it.
+export function renamedMessage(oldSlug: string | undefined, newSlug: string, referencedBy?: readonly string[]): string {
   // PROD-R1-4: the slug had not loaded yet, so whether it changed is unknown.
   if (!oldSlug) return `Renamed. The private domain is \`${privateDomain(newSlug)}\` from the next deploy.`;
   if (oldSlug === newSlug) return `Renamed. The private domain stays \`${privateDomain(newSlug)}\`.`;
-  return `Renamed. The private domain becomes \`${privateDomain(newSlug)}\` on the next deploy; until then the running service keeps \`${privateDomain(oldSlug)}\`.`;
+  const base = `Renamed. The private domain becomes \`${privateDomain(newSlug)}\` on the next deploy; until then the running service keeps \`${privateDomain(oldSlug)}\`.`;
+  if (referencedBy === undefined) return `${base} Update other services' references to \`${refExpr(oldSlug)}\` and \`${privateDomain(oldSlug)}\`.`;
+  if (referencedBy.length === 0) return `${base} No other service's variables reference \`${refExpr(oldSlug)}\`.`;
+  return `${base} Update the references to \`${refExpr(oldSlug)}\` in ${referencedBy.join(", ")} to \`${refExpr(newSlug)}\`; they reach \`${privateDomain(newSlug)}\` only after this service is redeployed.`;
 }

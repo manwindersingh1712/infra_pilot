@@ -79,7 +79,7 @@ function NameSection({ serviceId, name, slug, onRenamed, onSlugChanged }: { serv
       setSaved({ name: updated.name, slug: updated.slug });
       setDraft(updated.name);
       setTouched(false);
-      setMsg({ tone: "ok", text: updated.slug ? renamedMessage(oldSlug, updated.slug) : "Renamed." });
+      setMsg({ tone: "ok", text: updated.slug ? renamedMessage(oldSlug, updated.slug, updated.referencedBy) : "Renamed." });
       onRenamed?.(serviceId, updated.name);
       if (updated.slug) onSlugChanged?.(updated.slug);
     } catch (err) {

@@ -181,9 +181,13 @@ export function createService(body: CreateServiceBody): Promise<ServiceJSON> {
 }
 
 // renameService is PATCH /services/:id with {name} (Plan 4 P2-1): 409
-// name_taken when another service of the project has the same slug.
-export function renameService(serviceId: string, name: string): Promise<ServiceJSON> {
-  return apiFetch<ServiceJSON>(`/services/${encodeURIComponent(serviceId)}`, {
+// name_taken when another service of the project has the same slug. The
+// answer adds referencedBy (GATE-STAFF-1): the names of the other services
+// whose variables reference the old slug ([] when the slug did not change).
+export type RenameJSON = ServiceJSON & { referencedBy?: string[] };
+
+export function renameService(serviceId: string, name: string): Promise<RenameJSON> {
+  return apiFetch<RenameJSON>(`/services/${encodeURIComponent(serviceId)}`, {
     method: "PATCH",
     body: JSON.stringify({ name }),
   });

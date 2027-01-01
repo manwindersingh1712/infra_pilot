@@ -435,11 +435,11 @@ func writeEnvFile(env map[string]string) (string, error) {
 	}
 	defer f.Close()
 	if err := f.Chmod(0o600); err != nil {
-		os.Remove(f.Name())
+		_ = os.Remove(f.Name()) // best effort; the startup sweep removes a leftover
 		return "", err
 	}
 	if _, err := f.WriteString(b.String()); err != nil {
-		os.Remove(f.Name())
+		_ = os.Remove(f.Name()) // best effort; the startup sweep removes a leftover
 		return "", err
 	}
 	return f.Name(), nil

@@ -1030,17 +1030,22 @@ await check("humanizeApiError matches the code before ':' and knows the Plan 4 c
   assert.equal(humanizeApiError(new ApiError(429, "too_many_requests: slow", 7)), "Too many requests. Wait about 7 seconds and try again.");
   const fallback = humanizeApiError(new ApiError(418, "zzz_unmapped"));
   for (const c of [
-    "service_type_retired", "service_type_not_available", "repo_url_required", "invalid_settings", "settings_not_supported",
+    "service_type_retired", "repo_url_required", "invalid_settings", "settings_not_supported",
     "detect_not_applicable", "detect_run_not_found", "invalid_port_variable", "detect_failed", "invalid_root_directory",
     "invalid_build_source", "repo_unreachable", "repo_host_forbidden", "repo_too_large", "worker_misconfigured", "detect_unavailable",
     "detect_timeout", "build_failed", "build_timeout", "predeploy_failed", "health_check_failed", "invalid_spec", "invalid_target_port",
     "builder_removed", "image_required", "invalid_image", "image_host_forbidden", "image_not_found", "image_platform",
     "image_pull_failed",
+    // GATE-STAFF-5: Part 2 codes.
+    "connect_not_applicable", "unknown_reference", "unresolved_reference", "reference_too_large",
+    "image_services_unavailable", "image_not_built_yet", "name_taken", "name_reserved", "reserved_variable", "reserved_env_var",
   ]) {
     const m = humanizeApiError(new ApiError(418, c));
     assert.notEqual(m, fallback, `${c} has no message of its own`);
     assert.ok(!m.includes(c), `${c} -> ${m}`);
   }
+  // GATE-STAFF-5: the API no longer sends service_type_not_available ("coming soon").
+  assert.equal(humanizeApiError(new ApiError(400, "service_type_not_available")), humanizeApiError(new ApiError(400, "zzz_unmapped")));
   // build_failed never carries an exit code (Task 7 ruling 1).
   assert.ok(!/\d/.test(humanizeApiError(new ApiError(418, "build_failed"))));
   // The host-not-found and host-forbidden cases share one sentence (ruling 4).
@@ -1467,9 +1472,13 @@ await check("service rename: name rule, 409 text and the private-domain note", (
   assert.equal(humanizeApiError(new ApiError(400, "name_reserved")), NAME_RESERVED);
   assert.equal(nameTakenMessage(" API! "), "Another service in this project already uses the private domain `api.internal`. Choose a name with different letters or numbers.");
   assert.match(renameNote("web", "API", "web"), /from `web\.internal` to `api\.internal`.*next deploy/);
+  // GATE-STAFF-1: a slug change tells the owner to update other services'
+  // references and hosts, which reach the new domain only after a redeploy.
+  assert.match(renameNote("web", "API", "web"), /Other services that use `\$\{\{web\.…\}\}` or `web\.internal` must be updated to `\$\{\{api\.…\}\}` and `api\.internal`.*only after it is redeployed/);
+  assert.doesNotMatch(renameNote("web", "Web!", "web"), /must be updated/);
   assert.match(renameNote("web", "Web!", "web"), /stays `web\.internal`/);
-  assert.equal(renameNote("web", "web", "web"), "Other services in this project reach this one at `web.internal`. The private domain follows the name: a rename changes it on the next deploy.");
-  assert.match(renameNote("web", "x", "web"), /follows the name/);
+  assert.equal(renameNote("web", "web", "web"), "Other services in this project reach this one at `web.internal` and use its variables as `${{web.…}}`. Both follow the name: a rename changes the domain on the next deploy, and other services' references must then be updated by hand.");
+  assert.match(renameNote("web", "x", "web"), /Both follow the name/);
   assert.match(renameNote(undefined, "api"), /^Other services in this project reach this one at its private domain, which follows the name/);
   assert.match(renameNote("web", "日本語", "web"), /to `svc\.internal`.*no letters a-z or digits/);
   // Ruling 3: a backfilled web-2 keeps its slug on a cosmetic rename.
@@ -1487,7 +1496,11 @@ await check("service rename: name rule, 409 text and the private-domain note", (
   assert.equal(svcFallbackNote("web"), null);
   assert.equal(renamedMessage(undefined, "api"), "Renamed. The private domain is `api.internal` from the next deploy.");
   assert.equal(renamedMessage("web", "web"), "Renamed. The private domain stays `web.internal`.");
-  assert.equal(renamedMessage("web", "api"), "Renamed. The private domain becomes `api.internal` on the next deploy; until then the running service keeps `web.internal`.");
+  assert.equal(renamedMessage("web", "api"), "Renamed. The private domain becomes `api.internal` on the next deploy; until then the running service keeps `web.internal`. Update other services' references to `${{web.…}}` and `web.internal`.");
+  // GATE-STAFF-1: the rename answer's referencedBy names the services to update.
+  assert.equal(renamedMessage("web", "api", ["api-gw", "Worker"]), "Renamed. The private domain becomes `api.internal` on the next deploy; until then the running service keeps `web.internal`. Update the references to `${{web.…}}` in api-gw, Worker to `${{api.…}}`; they reach `api.internal` only after this service is redeployed.");
+  assert.equal(renamedMessage("web", "api", []), "Renamed. The private domain becomes `api.internal` on the next deploy; until then the running service keeps `web.internal`. No other service's variables reference `${{web.…}}`.");
+  assert.equal(renamedMessage("web", "web", ["x"]), "Renamed. The private domain stays `web.internal`.");
 });
 
 // ---- theme.ts

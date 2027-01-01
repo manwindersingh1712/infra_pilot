@@ -162,20 +162,27 @@ func (e *refError) Error() string {
 	return msg
 }
 
-// refNamespaces are the sorted service slugs the env's references name, and
-// whether any reference names a shared variable.
-func refNamespaces(env map[string]string) (slugs []string, shared bool) {
+// refKeys are the keys the env's references name, by service slug, and the
+// shared keys, each sorted without duplicates (GATE-SEC-1: only these rows
+// are read and decrypted).
+func refKeys(env map[string]string) (bySlug map[string][]string, shared []string) {
+	bySlug = map[string][]string{}
 	for _, v := range env {
 		for _, r := range refs.Find(v) {
 			if r.IsShared() {
-				shared = true
-			} else if !slices.Contains(slugs, r.Namespace) {
-				slugs = append(slugs, r.Namespace)
+				if !slices.Contains(shared, r.Key) {
+					shared = append(shared, r.Key)
+				}
+			} else if !slices.Contains(bySlug[r.Namespace], r.Key) {
+				bySlug[r.Namespace] = append(bySlug[r.Namespace], r.Key)
 			}
 		}
 	}
-	slices.Sort(slugs)
-	return slugs, shared
+	for _, keys := range bySlug {
+		slices.Sort(keys)
+	}
+	slices.Sort(shared)
+	return bySlug, shared
 }
 
 // resolveRefs resolves every reference of env against scope, key by key in
@@ -288,11 +295,11 @@ func (a *Activities) deployEnv(ctx context.Context, job store.Job) (map[string]s
 	if err != nil {
 		return nil, nil, err
 	}
-	slugs, shared := refNamespaces(env)
-	if len(slugs) == 0 && !shared {
+	bySlug, shared := refKeys(env)
+	if len(bySlug) == 0 && len(shared) == 0 {
 		return env, nil, nil
 	}
-	scope, err := a.refScope(ctx, job.ProjectID, slugs, shared)
+	scope, err := a.refScope(ctx, job.ProjectID, bySlug, shared)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -315,34 +322,42 @@ func (a *Activities) deployEnv(ctx context.Context, job store.Job) (map[string]s
 
 // refScope loads the services the references name (live services of the
 // project only: another project's slug, or a deleted service, is unknown)
-// and, when asked, the project's shared variables.
-func (a *Activities) refScope(ctx context.Context, projectID string, slugs []string, shared bool) (refScope, error) {
+// and the project's shared variables they name. GATE-SEC-1: only the named
+// keys are read and decrypted (plus a referenced managed database's
+// password, which its published URL and password variables carry), never
+// every row of the project or of a referenced service.
+func (a *Activities) refScope(ctx context.Context, projectID string, bySlug map[string][]string, sharedKeys []string) (refScope, error) {
 	scope := refScope{services: map[string]*refTarget{}, shared: map[string]string{}}
 	if projectID == "" {
 		return scope, nil // never ListServices(""), which lists every project
 	}
-	if len(slugs) > 0 {
+	if len(bySlug) > 0 {
 		svcs, err := a.Store.ListServices(ctx, projectID)
 		if err != nil {
 			return refScope{}, err
 		}
 		for _, svc := range svcs {
-			if svc.Slug == refs.Shared || !slices.Contains(slugs, svc.Slug) {
+			keys, named := bySlug[svc.Slug]
+			if svc.Slug == refs.Shared || !named {
 				continue
 			}
-			user, err := a.decryptedEnv(ctx, svc.ID)
+			m, managed := Managed[svc.ServiceType]
+			if managed && !slices.Contains(keys, m.PasswordEnv) {
+				keys = append(slices.Clone(keys), m.PasswordEnv)
+			}
+			user, err := a.decryptedEnvKeys(ctx, svc.ID, keys)
 			if err != nil {
 				return refScope{}, err
 			}
 			in := refTargetInput{Slug: svc.Slug, ServiceType: svc.ServiceType, User: user, System: a.targetSystemVars(svc)}
-			if m, ok := Managed[svc.ServiceType]; ok {
+			if managed {
 				in.Password = user[m.PasswordEnv]
 			}
 			scope.services[svc.Slug] = newRefTarget(in)
 		}
 	}
-	if shared {
-		raw, err := a.Store.ProjectVarMap(ctx, projectID)
+	if len(sharedKeys) > 0 {
+		raw, err := a.Store.ProjectVarMapKeys(ctx, projectID, sharedKeys)
 		if err != nil {
 			return refScope{}, err
 		}

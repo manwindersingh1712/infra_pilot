@@ -1,6 +1,6 @@
 # Runbook: encrypt the Node-era plain-text env vars (`migrate encrypt-env`)
 
-The Node API stored env var values as plain text. The Go API and worker store and read them as `enc:v1:` ciphertext (AES-256-GCM, key `ENV_ENCRYPTION_KEY`). `encrypt-env` rewrites every remaining plain-text value in place. It is safe to repeat and can be stopped at any point (Ctrl-C, SIGTERM): every row is its own compare-and-swap update, so a value saved through the API while the command runs is never overwritten (it is counted as a conflict and picked up by the next run).
+The Node API stored env var values as plain text. The Go API and worker store and read them as `enc:v1:` ciphertext (AES-256-GCM, key `ENV_ENCRYPTION_KEY`). `encrypt-env` rewrites every remaining plain-text value in place. It scans only service variables (`"EnvVar"`): the projects' shared variables (`"ProjectVariable"`, Plan 4 P2-1/P2-6) are encrypted with the same key from their first write and are never plain text, so it does not touch them. The key backup below covers both tables. There is no key-rotation tool; one must re-encrypt `"EnvVar"` **and** `"ProjectVariable"` (and the generated managed-DB passwords, which are `"EnvVar"` rows), or the shared variables become unreadable. It is safe to repeat and can be stopped at any point (Ctrl-C, SIGTERM): every row is its own compare-and-swap update, so a value saved through the API while the command runs is never overwritten (it is counted as a conflict and picked up by the next run).
 
 Run it from `control-plane-go/`:
 

@@ -73,6 +73,72 @@ func (s *Store) EnvMap(ctx context.Context, serviceID string) (map[string]string
 	return m, nil
 }
 
+// EnvMapKeys is EnvMap limited to the given keys (GATE-SEC-1: a reference
+// decrypts only the variables it names). No keys: an empty map, no query.
+func (s *Store) EnvMapKeys(ctx context.Context, serviceID string, keys []string) (map[string]string, error) {
+	m := map[string]string{}
+	if len(keys) == 0 {
+		return m, nil
+	}
+	rows, err := s.db.Query(ctx,
+		`SELECT `+envCols+` FROM "EnvVar" WHERE "serviceId" = $1 AND "key" = ANY($2)`, serviceID, keys)
+	vars, err := collect(rows, err, scanEnvVar)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range vars {
+		m[v.Key] = v.Value
+	}
+	return m, nil
+}
+
+// ProjectEnvKeys lists the variable names of every live service of the
+// project, by service id, in one query (the references route, GATE-SEC-1).
+// Values are not read.
+func (s *Store) ProjectEnvKeys(ctx context.Context, projectID string) (map[string][]string, error) {
+	rows, err := s.db.Query(ctx,
+		`SELECT e."serviceId", e."key" FROM "EnvVar" e JOIN "Service" s ON s."id" = e."serviceId"
+		 WHERE s."projectId" = $1 AND s."deletedAt" IS NULL ORDER BY e."serviceId", e."key"`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]string{}
+	for rows.Next() {
+		var id, key string
+		if err := rows.Scan(&id, &key); err != nil {
+			return nil, err
+		}
+		out[id] = append(out[id], key)
+	}
+	return out, rows.Err()
+}
+
+// ProjectEnvValues lists the stored (encrypted) variables of every live
+// service of the project, by service id, in one query. Used by a rename to
+// find the services whose values reference the old slug (GATE-STAFF-1).
+func (s *Store) ProjectEnvValues(ctx context.Context, projectID string) (map[string]map[string]string, error) {
+	rows, err := s.db.Query(ctx,
+		`SELECT e."serviceId", e."key", e."value" FROM "EnvVar" e JOIN "Service" s ON s."id" = e."serviceId"
+		 WHERE s."projectId" = $1 AND s."deletedAt" IS NULL`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]map[string]string{}
+	for rows.Next() {
+		var id, key, value string
+		if err := rows.Scan(&id, &key, &value); err != nil {
+			return nil, err
+		}
+		if out[id] == nil {
+			out[id] = map[string]string{}
+		}
+		out[id][key] = value
+	}
+	return out, rows.Err()
+}
+
 // ListEnvVarsAfter returns up to limit env vars (every service, deleted ones
 // included) whose id sorts after afterID, in id order. Keyset paging lets
 // encrypt-env walk the table in short reads without holding any lock.

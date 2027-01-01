@@ -77,7 +77,10 @@ func (d Docker) RunOnce(ctx context.Context, s RunSpec, cmd []string, timeout ti
 	case len(s.Aliases) > 0 || s.PublishPort > 0 || s.Volume != "":
 		return -1, fmt.Errorf("%w: a one-shot container takes no alias, published port or volume", ErrInvalidSpec)
 	}
-	if err := d.Remove(ctx, s.Name); err != nil { // a leftover of an earlier attempt
+	// A one-shot never mounts a named volume, so it always goes with its
+	// anonymous ones (`rm -f -v`, GATE-STAFF-2: an image's VOLUME would
+	// otherwise leave one orphan volume per deploy).
+	if err := d.RemoveWithVolumes(ctx, s.Name); err != nil { // a leftover of an earlier attempt
 		return -1, err
 	}
 	envFile, err := writeEnvFile(s.Env)
@@ -116,7 +119,7 @@ func (d Docker) RunOnce(ctx context.Context, s RunSpec, cmd []string, timeout ti
 	defer func() {
 		rmCtx, rmCancel := context.WithTimeout(context.WithoutCancel(ctx), oneShotCleanupTimeout)
 		defer rmCancel()
-		if rmErr := d.Remove(rmCtx, s.Name); rmErr != nil && err != nil {
+		if rmErr := d.RemoveWithVolumes(rmCtx, s.Name); rmErr != nil && err != nil {
 			err = errors.Join(err, rmErr)
 		}
 	}()
@@ -204,7 +207,7 @@ func (d Docker) SweepOneShots(ctx context.Context) (int, error) {
 		if !containerIDRE.MatchString(id) {
 			return n, fmt.Errorf("docker ps returned an unexpected container id %q", id)
 		}
-		if _, err := d.R.Run(ctx, "", "docker", "rm", "-f", id); err != nil && !errContains(err, "no such container") {
+		if _, err := d.R.Run(ctx, "", "docker", "rm", "-f", "-v", id); err != nil && !errContains(err, "no such container") { // GATE-STAFF-2
 			return n, err
 		}
 		n++

@@ -68,6 +68,26 @@ func (s *Store) ProjectVarMap(ctx context.Context, projectID string) (map[string
 	return m, nil
 }
 
+// ProjectVarMapKeys is ProjectVarMap limited to the given keys (GATE-SEC-1:
+// a deploy decrypts only the shared variables its references name). No
+// keys: an empty map, no query.
+func (s *Store) ProjectVarMapKeys(ctx context.Context, projectID string, keys []string) (map[string]string, error) {
+	m := map[string]string{}
+	if len(keys) == 0 {
+		return m, nil
+	}
+	rows, err := s.db.Query(ctx,
+		`SELECT `+projectVarCols+` FROM "ProjectVariable" WHERE "projectId" = $1 AND "key" = ANY($2)`, projectID, keys)
+	vars, err := collect(rows, err, scanProjectVar)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range vars {
+		m[v.Key] = v.Value
+	}
+	return m, nil
+}
+
 // ListProjectVarsForOwner lists the shared variables of a project the caller
 // owns, by key, every value MaskedValue. ErrNotFound: the project is missing
 // or another user's.

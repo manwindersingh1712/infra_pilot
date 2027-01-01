@@ -48,11 +48,11 @@ func runRegistryHTPasswd(args []string, getenv func(string) string, stdout io.Wr
 	}
 	defer os.Remove(tmp.Name()) // a no-op after the rename
 	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
+		_ = tmp.Close() // the Chmod error is the one to report
 		return err
 	}
 	if _, err := tmp.Write(line); err != nil {
-		tmp.Close()
+		_ = tmp.Close() // the Write error is the one to report
 		return err
 	}
 	if err := tmp.Close(); err != nil {

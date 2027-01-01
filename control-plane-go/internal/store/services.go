@@ -88,9 +88,9 @@ func Slugify(name string) string {
 	for _, c := range name {
 		switch {
 		case c >= 'A' && c <= 'Z':
-			b, dash = append(b, byte(c-'A'+'a')), false
+			b, dash = append(b, byte(c-'A'+'a')), false // #nosec G115 -- c is ASCII A-Z here
 		case c >= 'a' && c <= 'z', c >= '0' && c <= '9':
-			b, dash = append(b, byte(c)), false
+			b, dash = append(b, byte(c)), false // #nosec G115 -- c is ASCII a-z or 0-9 here
 		case !dash:
 			b, dash = append(b, '-'), true
 		}

@@ -179,17 +179,19 @@ func (s *Server) getProjectReferences(w http.ResponseWriter, r *http.Request) {
 		Services []refService `json:"services"`
 		Shared   []string     `json:"shared"`
 	}{Services: []refService{}, Shared: []string{}}
+	// GATE-SEC-1: every live service's variable names in one query (names
+	// only, no value is read), not one query per service.
+	keys, err := s.Store.ProjectEnvKeys(ctx, id)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
 	for _, svc := range svcs {
 		if svc.Slug == refs.Shared {
 			continue // never a service namespace (P2-1 ruling 2)
 		}
-		env, err := s.Store.EnvMap(ctx, svc.ID)
-		if err != nil {
-			s.internalError(w, r, err)
-			return
-		}
 		src := map[string]string{}
-		for k := range env {
+		for _, k := range keys[svc.ID] {
 			if !store.IsSystemVarKey(k) {
 				src[k] = "variable"
 			}

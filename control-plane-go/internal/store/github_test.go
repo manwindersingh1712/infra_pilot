@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -428,11 +429,148 @@ func TestInstallationCascadesOnUserDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustLink(t, st, u.ID, 100)
-	mustSetGithub(t, st, f.ServiceID, 55, 100, true)
+	// SetServiceGithub refuses another user's installation; an old row may hold one.
+	if _, err := pool.Exec(ctx, `UPDATE "Service" SET "githubRepoId" = 55, "githubInstallationId" = 100 WHERE "id" = $1`, f.ServiceID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := pool.Exec(ctx, `DELETE FROM "User" WHERE "id" = $1`, u.ID); err != nil {
 		t.Fatal(err)
 	}
 	if svc := getService(t, st, f.ServiceID); svc.GithubInstallationID != nil || svc.GithubRepoID == nil {
 		t.Fatalf("service after its installation's user was deleted: %+v", svc)
+	}
+}
+
+// wantAccess checks the usable installation as GetJob (builds) and
+// ServiceGithubAccess (the detect preview) return it. The repo id stays set
+// when the installation is unusable: that is github_access_revoked, never an
+// anonymous clone (CTO-8).
+func wantAccess(t *testing.T, st *store.Store, serviceID, deploymentID string, repoID, instID int64) {
+	t.Helper()
+	j, err := st.GetJob(context.Background(), deploymentID)
+	if err != nil || j.GithubRepoID != repoID || j.GithubInstallationID != instID {
+		t.Fatalf("GetJob repo %d installation %d, %v; want %d %d", j.GithubRepoID, j.GithubInstallationID, err, repoID, instID)
+	}
+	r, i, err := st.ServiceGithubAccess(context.Background(), serviceID)
+	if err != nil || r != repoID || i != instID {
+		t.Fatalf("ServiceGithubAccess = %d, %d, %v; want %d %d", r, i, err, repoID, instID)
+	}
+}
+
+// Review T1-2: only a live installation of the project's owner is usable.
+func TestGithubAccessNeedsLiveOwnedInstallation(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	other := testutil.Seed(t, st, store.TypeApp)
+	d, err := st.CreateDeployment(ctx, f.ServiceID, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := func(q string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantAccess(t, st, f.ServiceID, d.ID, 0, 0)
+	mustLink(t, st, f.UserID, 100)
+	mustLink(t, st, other.UserID, 200)
+	mustSetGithub(t, st, f.ServiceID, 55, 100, true)
+	wantAccess(t, st, f.ServiceID, d.ID, 55, 100)
+
+	if err := st.MarkInstallation(ctx, 100, store.InstallationSuspended); err != nil {
+		t.Fatal(err)
+	}
+	wantAccess(t, st, f.ServiceID, d.ID, 55, 0)
+	// The owner can still change auto-deploy while it is suspended.
+	mustSetGithub(t, st, f.ServiceID, 55, 100, false)
+	if err := st.MarkInstallation(ctx, 100, store.InstallationUnsuspended); err != nil {
+		t.Fatal(err)
+	}
+	wantAccess(t, st, f.ServiceID, d.ID, 55, 100)
+
+	set(`UPDATE "GithubInstallation" SET "removedAt" = now() WHERE "installationId" = 100`)
+	wantAccess(t, st, f.ServiceID, d.ID, 55, 0)
+	set(`UPDATE "Service" SET "githubInstallationId" = 200 WHERE "id" = $1`, f.ServiceID)
+	wantAccess(t, st, f.ServiceID, d.ID, 55, 0)
+	set(`UPDATE "Service" SET "githubInstallationId" = NULL WHERE "id" = $1`, f.ServiceID)
+	wantAccess(t, st, f.ServiceID, d.ID, 55, 0)
+
+	// SetServiceGithub refuses both, and changes nothing.
+	repo := int64(66)
+	for _, inst := range []int64{100, 200} { // removed, another user's
+		if err := st.SetServiceGithub(ctx, f.ServiceID, &repo, &inst, nil, true); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("set installation %d err = %v, want ErrNotFound", inst, err)
+		}
+	}
+	if svc := getService(t, st, f.ServiceID); *svc.GithubRepoID != 55 || svc.GithubInstallationID != nil || svc.AutoDeploy {
+		t.Fatalf("a refused link changed the service: %+v", svc)
+	}
+	if err := st.SoftDeleteService(ctx, f.ServiceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.ServiceGithubAccess(ctx, f.ServiceID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("deleted service err = %v, want ErrNotFound", err)
+	}
+}
+
+// Review T1-2: a link committed after a concurrent disconnect keeps the
+// stored id, because the disconnect's snapshot misses it. The id must be
+// unusable then, and stay so when another user links the installation.
+func TestLinkRacingDisconnectGivesNoAccess(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	a := testutil.Seed(t, st, store.TypeApp)
+	b := testutil.Seed(t, st, store.TypeApp)
+	d, err := st.CreateDeployment(ctx, a.ServiceID, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustLink(t, st, a.UserID, 100)
+	repo, inst := int64(55), int64(100)
+	err = st.InTx(ctx, func(tx *store.Store) error {
+		if err := tx.SetServiceGithub(ctx, a.ServiceID, &repo, &inst, nil, true); err != nil {
+			return err
+		}
+		return st.UnlinkInstallation(ctx, a.UserID, 100) // another connection
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if svc := getService(t, st, a.ServiceID); svc.GithubInstallationID == nil {
+		t.Fatal("setup: the disconnect saw the uncommitted link")
+	}
+	wantAccess(t, st, a.ServiceID, d.ID, 55, 0)
+	mustLink(t, st, b.UserID, 100)
+	wantAccess(t, st, a.ServiceID, d.ID, 55, 0)
+	targets, err := st.PushTargets(ctx, 55, "main")
+	if err != nil || len(targets) != 1 || targets[0].InstallationOwner == nil || *targets[0].InstallationOwner == targets[0].OwnerUserID {
+		t.Fatalf("targets %+v, %v: A must not own B's installation", targets, err)
+	}
+}
+
+// Review T1-5: targets come in id order (the lock order), and a removed
+// installation that a service still names has no owner.
+func TestPushTargetsOrderAndRemovedInstallation(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	mustLink(t, st, f.UserID, 100)
+	// Neither inserted nor slugged in id order, so no scan yields it by chance.
+	for i, id := range []string{"s-c", "s-a", "s-b"} {
+		if _, err := pool.Exec(ctx, `INSERT INTO "Service" ("id","projectId","name","slug","serviceType","branch","githubRepoId","githubInstallationId")
+			VALUES ($1,$2,$1,$3,'app','main',55,100)`, id, f.ProjectID, fmt.Sprintf("slug-%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `UPDATE "GithubInstallation" SET "removedAt" = now()`); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.PushTargets(ctx, 55, "main")
+	if err != nil || len(got) != 3 || got[0].ServiceID != "s-a" || got[1].ServiceID != "s-b" || got[2].ServiceID != "s-c" {
+		t.Fatalf("targets %+v, %v, want s-a, s-b, s-c", got, err)
+	}
+	for _, p := range got {
+		if p.InstallationOwner != nil {
+			t.Fatalf("removed installation has an owner: %+v", p)
+		}
 	}
 }

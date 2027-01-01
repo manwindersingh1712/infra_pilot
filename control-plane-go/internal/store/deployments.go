@@ -85,16 +85,22 @@ const supersededByManual = "Superseded by a newer deployment."
 // with a "Superseded by a newer push" warning (AddDeploymentWarning's cap and
 // dedupe rules) and returns how many (CTO-5). Queued covers a built row
 // waiting for ClaimDeploy, too: MarkBuilt returns rows to queued. Building
-// rows and manual deployments are untouched. Call it in the transaction that
-// holds the service's lock (PushTargets), before QueueDeployment: ClaimDeploy
-// takes the same lock, so it never claims a row superseded here.
+// rows and manual deployments are untouched, and so is a row that is not
+// older than this transaction: "createdAt" defaults to the inserting
+// transaction's start, so a delivery that started later but took the service
+// lock first is newer, exactly as supersededBy orders them (review T1-1).
+// LOCALTIMESTAMP(3) is that same default (transaction start, session time
+// zone, which db.Connect fixes to UTC, rounded to milliseconds). Call it in
+// the transaction that holds the service's lock (PushTargets), before
+// QueueDeployment; ClaimDeploy takes the same lock.
 func (s *Store) SupersedeQueuedPush(ctx context.Context, serviceID, newSha string) (int, error) {
 	tag, err := s.db.Exec(ctx,
 		`UPDATE "Deployment" SET "status" = 'failed', "updatedAt" = now(),
 		        "warnings" = CASE WHEN jsonb_array_length("warnings") < $4
 		                           AND NOT "warnings" @> jsonb_build_array(left($2::text, $3))
 		                     THEN "warnings" || to_jsonb(left($2::text, $3)) ELSE "warnings" END
-		 WHERE "serviceId" = $1 AND "trigger" = 'push' AND "status" = 'queued'`,
+		 WHERE "serviceId" = $1 AND "trigger" = 'push' AND "status" = 'queued'
+		   AND "createdAt" < LOCALTIMESTAMP(3)`,
 		serviceID, supersededByPush(newSha), MaxDeploymentWarningChars, MaxDeploymentWarnings)
 	return int(tag.RowsAffected()), err
 }
@@ -147,7 +153,7 @@ func (s *Store) ClaimDeployment(ctx context.Context, id, from, to string) (bool,
 type ClaimResult int
 
 const (
-	ClaimLost ClaimResult = iota // the row is gone, not queued, or its service is deleted: nothing to do
+	ClaimLost ClaimResult = iota // nothing to do: the row is gone or not queued, its service is deleted, or a newer deployment overtook it (now marked failed)
 	ClaimWon                     // the row is now (or already was) deploying
 	ClaimBusy                    // another deployment of the service is deploying: retry later
 )
@@ -237,8 +243,9 @@ func (s *Store) ClaimDeploy(ctx context.Context, id string) (ClaimResult, error)
 }
 
 // supersededBy returns the warning for a push deployment when a newer
-// deployment of its service, of either trigger, is deploying or deployed
-// (retired included), and "" otherwise. Newer is arrival order at Infra
+// deployment of its service, of either trigger, is deployed (retired
+// included) or deploying and updated within DeployingStaleAfter (a row left
+// by a killed run neither blocks nor supersedes), and "" otherwise. Newer is arrival order at Infra
 // Pilot ("createdAt", then "id"), not commit order. Manual deployments are
 // never superseded, and a newer queued, building or failed row does not
 // count: it deploys later, or never did.
@@ -246,9 +253,10 @@ func (s *Store) supersededBy(ctx context.Context, id string) (string, error) {
 	var trigger, sha string
 	err := s.db.QueryRow(ctx,
 		`SELECT n."trigger", n."commitSha" FROM "Deployment" d JOIN "Deployment" n ON n."serviceId" = d."serviceId"
-		 WHERE d."id" = $1 AND d."trigger" = 'push' AND n."status" IN ('deploying', 'deployed')
+		 WHERE d."id" = $1 AND d."trigger" = 'push' AND (n."status" = 'deployed'
+		        OR (n."status" = 'deploying' AND n."updatedAt" > now() - $2::bigint * interval '1 second'))
 		   AND (n."createdAt", n."id") > (d."createdAt", d."id")
-		 ORDER BY n."createdAt" DESC, n."id" DESC LIMIT 1`, id).Scan(&trigger, &sha)
+		 ORDER BY n."createdAt" DESC, n."id" DESC LIMIT 1`, id, int64(DeployingStaleAfter/time.Second)).Scan(&trigger, &sha)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
@@ -505,8 +513,9 @@ type Job struct {
 	// or a commit).
 	GitCommitSha string `json:",omitempty"`
 	// GithubRepoID and GithubInstallationID are the service's GitHub link
-	// (Plan 5), 0 when unset. Ids only, never a credential: a Job is stored
-	// in workflow histories.
+	// (Plan 5; see ServiceGithubAccess), 0 when unset. A repo id with
+	// installation 0 is revoked access, never an anonymous clone. Ids only,
+	// never a credential: a Job is stored in workflow histories.
 	GithubRepoID         int64 `json:",omitempty"`
 	GithubInstallationID int64 `json:",omitempty"`
 }
@@ -527,9 +536,9 @@ func (s *Store) GetJob(ctx context.Context, id string) (Job, error) {
 		                        FROM jsonb_array_elements(d."buildInfo"->'providers') WITH ORDINALITY AS p(e, n)
 		                        WHERE jsonb_typeof(e) = 'string' ORDER BY n)
 		             ELSE '{}'::text[] END,
-		        s."name", s."slug", COALESCE(s."githubRepoId", 0), COALESCE(s."githubInstallationId", 0),
+		        s."name", s."slug", `+githubAccessCols+`,
 		        `+settingsColsOf("s")+`
-		 FROM "Deployment" d JOIN "Service" s ON s."id" = d."serviceId"
+		 FROM "Deployment" d JOIN "Service" s ON s."id" = d."serviceId" `+githubAccessJoin+`
 		 WHERE d."id" = $1 AND s."deletedAt" IS NULL`, id).
 		Scan(dest...)
 	if j.Providers == nil {

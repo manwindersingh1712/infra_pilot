@@ -115,7 +115,8 @@ type Service struct {
 	PositionY   float64         `json:"positionY"`
 	Settings    ServiceSettings `json:"settings"`
 	// Plan 5 (migration 00008). GithubRepoID set with a nil
-	// GithubInstallationID: access to the repo was removed (CTO-8).
+	// GithubInstallationID: access to the repo was removed (CTO-8). The
+	// stored ids only: to use the installation, read ServiceGithubAccess.
 	GithubRepoID         *int64          `json:"githubRepoId"`
 	GithubInstallationID *int64          `json:"githubInstallationId"`
 	AutoDeploy           bool            `json:"autoDeploy"`

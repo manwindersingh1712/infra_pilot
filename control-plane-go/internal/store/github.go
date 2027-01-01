@@ -54,9 +54,11 @@ func scanInstallation(row pgx.Row) (GithubInstallation, error) {
 // timestamps of in are ignored). Relinking by the same user updates the
 // logins and clears suspendedAt and removedAt. While another user holds it
 // the answer is ErrInstallationLinked and nothing changes (CTO-4); nobody
-// holds a removed installation, and removing one already nulled it on every
-// service, so another user may link it. The caller has verified with GitHub
-// that the user can access the installation.
+// holds a removed installation, so another user may link it. Removing one
+// nulls it on the services that are linked at that moment; a link committed
+// concurrently can still name it, which is why every read of a usable
+// installation checks its owner (ServiceGithubAccess, GetJob, PushTargets).
+// The caller has verified with GitHub that the user can access it.
 func (s *Store) LinkInstallation(ctx context.Context, userID string, in GithubInstallation) error {
 	tag, err := s.db.Exec(ctx,
 		`INSERT INTO "GithubInstallation" AS g ("id", "userId", "installationId", "accountLogin", "accountType",
@@ -158,19 +160,45 @@ func (s *Store) RemoveReposFromInstallation(ctx context.Context, installationID 
 }
 
 // SetServiceGithub sets a live service's GitHub link and auto-deploy; nil
-// ids clear the link, a nil repoURL keeps the stored one. The caller has
-// checked that the installation is the service owner's (InstallationForUser).
-// A missing or soft-deleted service, or an installation that was never
-// linked, is ErrNotFound.
+// ids clear the link, a nil repoURL keeps the stored one. A missing or
+// soft-deleted service, or an installation that is not linked to the
+// project's owner (missing, removed or another user's; a suspended one is
+// accepted), is ErrNotFound and changes nothing.
 func (s *Store) SetServiceGithub(ctx context.Context, serviceID string, repoID, installationID *int64, repoURL *string, autoDeploy bool) error {
 	tag, err := s.db.Exec(ctx,
 		`UPDATE "Service" SET "githubRepoId" = $2, "githubInstallationId" = $3,
 		        "repoUrl" = COALESCE($4, "repoUrl"), "autoDeploy" = $5
-		 WHERE "id" = $1 AND "deletedAt" IS NULL`, serviceID, repoID, installationID, repoURL, autoDeploy)
-	if isForeignKeyViolation(err) {
+		 WHERE "id" = $1 AND "deletedAt" IS NULL
+		   AND ($3::bigint IS NULL OR EXISTS (
+		     SELECT 1 FROM "GithubInstallation" i JOIN "Project" p ON p."ownerUserId" = i."userId"
+		     WHERE p."id" = "Service"."projectId" AND i."installationId" = $3 AND i."removedAt" IS NULL))`,
+		serviceID, repoID, installationID, repoURL, autoDeploy)
+	if isForeignKeyViolation(err) { // the installation's row was deleted meanwhile
 		return ErrNotFound
 	}
 	return rowRequired(tag, err)
+}
+
+// githubAccessCols and githubAccessJoin read service s's repo id and the
+// installation that may be used for it: one that is live (not removed or
+// suspended) and linked to the project's owner, else 0.
+const (
+	githubAccessCols = `COALESCE(s."githubRepoId", 0), COALESCE(gi."installationId", 0)`
+	githubAccessJoin = `JOIN "Project" gp ON gp."id" = s."projectId"
+		 LEFT JOIN "GithubInstallation" gi ON gi."installationId" = s."githubInstallationId"
+		   AND gi."userId" = gp."ownerUserId" AND gi."removedAt" IS NULL AND gi."suspendedAt" IS NULL`
+)
+
+// ServiceGithubAccess returns the ids to mint a clone token from, by the
+// same rule as GetJob's Job (review T1-2). repoID 0: the service is not
+// linked and clones anonymously. repoID set with installationID 0: access
+// was removed, which the caller must fail as github_access_revoked, never
+// clone anonymously (CTO-8). Use it instead of Service.GithubInstallationID,
+// which is only what is stored. A missing or deleted service is ErrNotFound.
+func (s *Store) ServiceGithubAccess(ctx context.Context, serviceID string) (repoID, installationID int64, err error) {
+	err = s.db.QueryRow(ctx, `SELECT `+githubAccessCols+` FROM "Service" s `+githubAccessJoin+`
+		 WHERE s."id" = $1 AND s."deletedAt" IS NULL`, serviceID).Scan(&repoID, &installationID)
+	return repoID, installationID, noRows(err)
 }
 
 // PushTarget is a live service whose repo and branch a push names. Whether

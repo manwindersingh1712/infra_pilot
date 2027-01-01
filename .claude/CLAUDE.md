@@ -108,7 +108,7 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.
 
 Deployment states: `queued → building → deploying → deployed`, or `failed`; retired deployments get `stoppedAt`.
 
-Deploy claim order (Plan 5 Task 1, `store.ClaimDeploy`): a `queued` deployment with `trigger='push'` loses when a newer deployment of the service (`("createdAt", "id")`, arrival order; either trigger) is `deploying` or `deployed` (retired included): it is marked `failed` with the warning "Superseded by a newer push (<short sha>)." or "Superseded by a newer deployment.", and its workflow ends without running anything. Manual deployments never lose this way, and a newer `queued`, `building` or `failed` row does not count. Nothing writes push deployments yet (Plan 5 Task 6).
+Deploy claim order (Plan 5 Task 1, `store.ClaimDeploy`): a `queued` deployment with `trigger='push'` loses when a newer deployment of the service (`("createdAt", "id")`, arrival order; either trigger) is `deployed` (retired included) or `deploying` and updated within the last 4 hours (`DeployingStaleAfter`): it is marked `failed` with the warning "Superseded by a newer push (<short sha>)." or "Superseded by a newer deployment.", and its workflow ends without running anything. Manual deployments never lose this way, and a newer `queued`, `building` or `failed` row does not count. Nothing writes push deployments yet (Plan 5 Task 6).
 
 ### Delete flow
 

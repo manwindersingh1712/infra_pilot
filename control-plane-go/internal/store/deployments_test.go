@@ -912,6 +912,7 @@ func TestClaimDeploySupersededPush(t *testing.T) {
 		newerStatus             string
 		retired                 bool
 		sameCreatedAt, swapAges bool
+		stale                   bool // newer row last updated before DeployingStaleAfter
 		want                    store.ClaimResult
 		warning                 string // "" = not superseded
 	}{
@@ -922,6 +923,9 @@ func TestClaimDeploySupersededPush(t *testing.T) {
 		{name: "newer deployed and retired", olderTrigger: "push", newerTrigger: "push", newerStatus: "deployed", retired: true, want: store.ClaimLost, warning: byPush},
 		{name: "same createdAt, greater id", olderTrigger: "push", newerTrigger: "push", newerStatus: "deployed", sameCreatedAt: true, want: store.ClaimLost, warning: byPush},
 		{name: "same createdAt, smaller id", olderTrigger: "push", newerTrigger: "push", newerStatus: "deployed", sameCreatedAt: true, swapAges: true, want: store.ClaimWon},
+		{name: "newer deploying but stale (T1-1 ruling)", olderTrigger: "push", newerTrigger: "push", newerStatus: "deploying", stale: true, want: store.ClaimWon},
+		{name: "newer manual deploying but stale", olderTrigger: "push", newerTrigger: "manual", newerStatus: "deploying", stale: true, want: store.ClaimWon},
+		{name: "newer deployed long ago", olderTrigger: "push", newerTrigger: "push", newerStatus: "deployed", stale: true, want: store.ClaimLost, warning: byPush},
 		{name: "newer push failed", olderTrigger: "push", newerTrigger: "push", newerStatus: "failed", want: store.ClaimWon},
 		{name: "newer push building", olderTrigger: "push", newerTrigger: "push", newerStatus: "building", want: store.ClaimWon},
 		{name: "newer push queued", olderTrigger: "push", newerTrigger: "push", newerStatus: "queued", want: store.ClaimWon},
@@ -956,6 +960,12 @@ func TestClaimDeploySupersededPush(t *testing.T) {
 			}
 			insert(olderID, c.olderTrigger, c.olderStatus, olderAge, false)
 			insert(newerID, c.newerTrigger, c.newerStatus, newerAge, c.retired)
+			if c.stale {
+				if _, err := pool.Exec(ctx, `UPDATE "Deployment" SET "updatedAt" = now() - $2::bigint * interval '1 second' WHERE "id" = $1`,
+					newerID, int64((store.DeployingStaleAfter+time.Minute)/time.Second)); err != nil {
+					t.Fatal(err)
+				}
+			}
 
 			got, err := st.ClaimDeploy(ctx, olderID)
 			if err != nil || got != c.want {
@@ -1020,5 +1030,116 @@ func TestGetJobReadsGithubIDs(t *testing.T) {
 	mustSetGithub(t, st, f.ServiceID, 55, 100, true)
 	if j, err = st.GetJob(ctx, d.ID); err != nil || j.GithubRepoID != 55 || j.GithubInstallationID != 100 {
 		t.Fatalf("linked job: %+v, %v", j, err)
+	}
+}
+
+// With several newer deployments the warning names the newest one.
+func TestClaimDeploySupersededByNewest(t *testing.T) {
+	for _, c := range []struct{ name, middle, newest, warning string }{
+		{"push then manual", "push", "manual", "Superseded by a newer deployment."},
+		{"manual then push", "manual", "push", "Superseded by a newer push (ccccccc)."},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st, ctx := newStore(t), context.Background()
+			f := testutil.Seed(t, st, store.TypeApp)
+			for i, d := range []struct{ id, trigger, status, sha string }{
+				{"d-1", "push", "queued", "aaaaaaaaaa"}, {"d-2", c.middle, "deployed", "bbbbbbbbbb"}, {"d-3", c.newest, "deployed", "cccccccccc"},
+			} {
+				if _, err := pool.Exec(ctx, `INSERT INTO "Deployment" ("id","serviceId","commitSha","status","trigger","createdAt","updatedAt")
+					VALUES ($1,$2,$3,$4::text::"DeploymentStatus",$5, now() - (10 - $6::int) * interval '1 minute', now())`,
+					d.id, f.ServiceID, d.sha, d.status, d.trigger, i); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if r, err := st.ClaimDeploy(ctx, "d-1"); err != nil || r != store.ClaimLost {
+				t.Fatalf("claim = %v, %v, want ClaimLost", r, err)
+			}
+			if d, _ := st.GetDeployment(ctx, "d-1"); !slices.Equal(d.Warnings, []string{c.warning}) {
+				t.Fatalf("warnings %v, want %q", d.Warnings, c.warning)
+			}
+		})
+	}
+}
+
+// Review T1-1: webhook A's transaction starts first but gets the service lock
+// after webhook B queued and committed. B's row is newer than A's, so A must
+// not fail it, with or without a manual deploy created between the two.
+func TestSupersedeQueuedPushSparesRowsNewerThanTheTransaction(t *testing.T) {
+	for _, withManual := range []bool{false, true} {
+		t.Run(fmt.Sprintf("manual between %v", withManual), func(t *testing.T) {
+			st, ctx := newStore(t), context.Background()
+			f := testutil.Seed(t, st, store.TypeApp)
+			mustLink(t, st, f.UserID, 100)
+			mustSetGithub(t, st, f.ServiceID, 55, 100, true)
+			shaOld, shaA, shaB := strings.Repeat("0", 40), strings.Repeat("a", 40), strings.Repeat("b", 40)
+			old := queuePush(t, st, f.ServiceID, shaOld)
+			tick := func() { time.Sleep(5 * time.Millisecond) } // createdAt has millisecond precision
+			webhook := func(tx *store.Store, sha string) (d store.Deployment, err error) {
+				if _, err = tx.PushTargets(ctx, 55, "main"); err != nil {
+					return d, err
+				}
+				if _, err = tx.SupersedeQueuedPush(ctx, f.ServiceID, sha); err != nil {
+					return d, err
+				}
+				return tx.QueueDeployment(ctx, store.QueueInput{ServiceID: f.ServiceID, Ref: sha,
+					Event: store.EventBuildRequested, Trigger: store.TriggerPush})
+			}
+			var a, b, manual store.Deployment
+			tick()
+			err := st.InTx(ctx, func(txA *store.Store) error {
+				if _, err := txA.RecordDelivery(ctx, "a", "push", nil, "received"); err != nil {
+					return err
+				}
+				tick()
+				var err error
+				if withManual {
+					if manual, err = st.CreateDeployment(ctx, f.ServiceID, "main"); err != nil {
+						return err
+					}
+					tick()
+				}
+				if err = st.InTx(ctx, func(txB *store.Store) error { b, err = webhook(txB, shaB); return err }); err != nil {
+					return err
+				}
+				tick()
+				a, err = webhook(txA, shaA)
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !a.CreatedAt.Before(b.CreatedAt.Time) {
+				t.Fatalf("setup: A created %v, B %v; want A first", a.CreatedAt, b.CreatedAt)
+			}
+			if d, _ := st.GetDeployment(ctx, old.ID); d.Status != store.StatusFailed {
+				t.Fatalf("the older push is %s, want failed", d.Status)
+			}
+			if d, _ := st.GetDeployment(ctx, b.ID); d.Status != store.StatusQueued || len(d.Warnings) != 0 {
+				t.Fatalf("the newest push is %s %v, want queued", d.Status, d.Warnings)
+			}
+			claim := func(id string, want store.ClaimResult) {
+				t.Helper()
+				if r, err := st.ClaimDeploy(ctx, id); err != nil || r != want {
+					t.Fatalf("claim %s = %v, %v, want %v", id, r, err, want)
+				}
+			}
+			warning := "Superseded by a newer push (bbbbbbb)."
+			if withManual {
+				claim(manual.ID, store.ClaimWon)
+				claim(a.ID, store.ClaimLost)
+				claim(b.ID, store.ClaimBusy)
+				if err := st.MarkDeployed(ctx, manual.ID, store.DeployedInfo{ContainerID: "c", ContainerPort: 8080}); err != nil {
+					t.Fatal(err)
+				}
+				claim(b.ID, store.ClaimWon)
+				warning = "Superseded by a newer deployment."
+			} else {
+				claim(b.ID, store.ClaimWon)
+				claim(a.ID, store.ClaimLost)
+			}
+			if d, _ := st.GetDeployment(ctx, a.ID); d.Status != store.StatusFailed || !slices.Equal(d.Warnings, []string{warning}) {
+				t.Fatalf("A: %s %v, want failed %q", d.Status, d.Warnings, warning)
+			}
+		})
 	}
 }

@@ -15,6 +15,7 @@ type API struct {
 	reg      *prometheus.Registry
 	requests *prometheus.CounterVec
 	duration *prometheus.HistogramVec
+	webhooks *prometheus.CounterVec
 }
 
 func NewAPI() *API {
@@ -28,8 +29,11 @@ func NewAPI() *API {
 			Name: "cp_http_request_duration_seconds", Help: "HTTP request duration by route pattern.",
 			Buckets: prometheus.DefBuckets,
 		}, []string{"route"}),
+		webhooks: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cp_github_webhooks_total", Help: "GitHub webhook requests by event and outcome.",
+		}, []string{"event", "outcome"}),
 	}
-	reg.MustRegister(m.requests, m.duration,
+	reg.MustRegister(m.requests, m.duration, m.webhooks,
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	return m
 }
@@ -42,6 +46,24 @@ func (m *API) Observe(route, method string, status int, d time.Duration) {
 	}
 	m.requests.WithLabelValues(route, normaliseMethod(method), strconv.Itoa(status)).Inc()
 	m.duration.WithLabelValues(route).Observe(d.Seconds())
+}
+
+// GithubWebhook counts one webhook request. outcome is one of the API's fixed
+// words, never text from the request; event comes from an unsigned header, so
+// only the handled ones are labels. "" is a request refused before its
+// signature was checked.
+func (m *API) GithubWebhook(event, outcome string) {
+	if m == nil {
+		return
+	}
+	switch event {
+	case "push", "installation", "installation_repositories", "ping":
+	case "":
+		event = "unverified"
+	default:
+		event = "other"
+	}
+	m.webhooks.WithLabelValues(event, outcome).Inc()
 }
 
 // normaliseMethod bounds the method label: Go's server accepts any token as a

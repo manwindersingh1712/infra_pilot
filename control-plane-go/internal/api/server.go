@@ -83,6 +83,7 @@ type Server struct {
 	githubListLimit *ipLimiter
 	githubLinkLimit *ipLimiter
 	githubTokens    *github.TokenCache // nil while GitHub is off
+	webhookLimit    *ipLimiter         // POST /webhooks/github (Plan 5 Task 6)
 	streams         *streamSlots
 }
 
@@ -120,6 +121,7 @@ func newServer(d Deps) *Server {
 		githubListLimit:    newIPLimiter(githubListBurst, githubListEvery),
 		githubLinkLimit:    newIPLimiter(githubLinkBurst, githubLinkEvery),
 		githubTokens:       tokens,
+		webhookLimit:       lim(webhookBurst, webhookEvery),
 		streams:            newStreamSlots(d.Stream)}
 }
 
@@ -203,6 +205,10 @@ func (s *Server) routes(mux router) {
 
 	mux.Handle("GET /github/repos", s.private(s.needsGitHub(userLimited(s.githubListLimit, s.listGithubRepos))))
 	mux.Handle("GET /github/repos/{repoId}/branches", s.private(s.needsGitHub(userLimited(s.githubListLimit, s.listGithubBranches))))
+
+	// Plan 5 Task 6: no Bearer token, GitHub signs the body. Its own
+	// per-address bucket, where a bad signature costs more.
+	mux.HandleFunc("POST /webhooks/github", s.needsGitHub(s.webhookLimit.wrap(http.HandlerFunc(s.githubWebhook)).ServeHTTP))
 
 	mux.Handle("GET /deployments", s.private(s.listDeployments))
 

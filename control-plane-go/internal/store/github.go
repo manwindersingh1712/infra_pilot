@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -263,6 +264,42 @@ func (s *Store) RecentPushCount(ctx context.Context, installationID int64, windo
 		   AND d."createdAt" > now() - $2::bigint * interval '1 millisecond'`,
 		installationID, window.Milliseconds()).Scan(&n)
 	return n, err
+}
+
+// Outcomes of a push for one service (LastPush.Outcome).
+const (
+	PushQueued          = "queued"
+	PushSkippedCI       = "skipped_ci"
+	PushDuplicateCommit = "duplicate_commit"
+	PushRateLimited     = "rate_limited"
+	PushAutoDeployOff   = "auto_deploy_off"
+)
+
+// LastPush is what became of the newest push to a service's branch. Sha is
+// the full commit, Outcome one of the Push constants, DeploymentID set when
+// one was queued.
+type LastPush struct {
+	Sha          string    `json:"sha"`
+	Outcome      string    `json:"outcome"`
+	DeploymentID *string   `json:"deploymentId"`
+	At           time.Time `json:"at"`
+}
+
+// SetLastPush stores lp on a live service, unless a push that arrived later
+// (At) is stored already: two deliveries can take the service's lock in the
+// other order. A missing or deleted service is ErrNotFound. Only for a
+// service whose owner holds the installation that pushed (CTO-4, T1-2).
+func (s *Store) SetLastPush(ctx context.Context, serviceID string, lp LastPush) error {
+	lp.At = lp.At.UTC()
+	b, err := json.Marshal(lp)
+	if err != nil {
+		return err
+	}
+	tag, err := s.db.Exec(ctx,
+		`UPDATE "Service" SET "lastPush" = CASE
+		   WHEN ("lastPush"->>'at')::timestamptz > ($2::jsonb->>'at')::timestamptz THEN "lastPush" ELSE $2::jsonb END
+		 WHERE "id" = $1 AND "deletedAt" IS NULL`, serviceID, string(b))
+	return rowRequired(tag, err)
 }
 
 // RecordDelivery stores a webhook delivery. inserted is false, and nothing

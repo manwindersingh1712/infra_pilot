@@ -98,6 +98,17 @@ func (l *ipLimiter) take(key string) (bool, time.Duration) {
 	return takeToken(c.lim, now)
 }
 
+// charge spends n more tokens of key, whose request take just let through,
+// going into debt when fewer are left: the client's next requests wait for
+// the refill.
+func (l *ipLimiter) charge(key string, n int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if e, ok := l.clients[key]; ok {
+		e.Value.(*client).lim.ReserveN(l.now(), n)
+	}
+}
+
 // takeToken spends a token if one is available. Otherwise it returns the wait
 // until the next one; the reservation is cancelled so a denied request neither
 // consumes a token nor pushes the refill back.

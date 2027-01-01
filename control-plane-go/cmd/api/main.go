@@ -141,7 +141,7 @@ func newGitHub(cfg config.Config) (gh *api.GitHub, closeStates func(), err error
 	return &api.GitHub{
 		App:  &github.App{ID: g.AppID, Key: g.PrivateKey},
 		Slug: g.AppSlug, ClientID: g.ClientID, ClientSecret: g.ClientSecret,
-		StateKey: stateKey, States: states,
+		StateKey: stateKey, WebhookSecret: []byte(g.WebhookSecret), States: states,
 	}, func() { _ = states.Close() }, nil
 }
 

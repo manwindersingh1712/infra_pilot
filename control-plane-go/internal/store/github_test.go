@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -618,5 +619,43 @@ func TestRemovedInstallationIDs(t *testing.T) {
 	mustLink(t, st, b.UserID, 102) // now B's
 	if got := ids(a.UserID); len(got) != 0 {
 		t.Errorf("after relinking: %v", got)
+	}
+}
+
+func TestSetLastPush(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	const sha = "a1b2c3d4e5f60718293a4b5c6d7e8f9001122334"
+	at := time.Date(2027, 1, 1, 12, 0, 0, 123e6, time.FixedZone("x", 3600))
+	set := func(lp store.LastPush, want string) {
+		t.Helper()
+		if err := st.SetLastPush(ctx, f.ServiceID, lp); err != nil {
+			t.Fatal(err)
+		}
+		var got, exp any
+		if err := json.Unmarshal(getService(t, st, f.ServiceID).LastPush, &got); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(want), &exp); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, exp) {
+			t.Fatalf("lastPush %v, want %v", got, exp)
+		}
+	}
+	queued := `{"sha":"` + sha + `","outcome":"queued","deploymentId":"d1","at":"2027-01-01T11:00:00.123Z"}`
+	set(store.LastPush{Sha: sha, Outcome: store.PushQueued, DeploymentID: ptr("d1"), At: at}, queued)
+	// A push that arrived earlier but took the lock later changes nothing.
+	set(store.LastPush{Sha: sha, Outcome: store.PushSkippedCI, At: at.Add(-time.Millisecond)}, queued)
+	set(store.LastPush{Sha: sha, Outcome: store.PushRateLimited, At: at.Add(time.Second)},
+		`{"sha":"`+sha+`","outcome":"rate_limited","deploymentId":null,"at":"2027-01-01T11:00:01.123Z"}`)
+
+	if _, err := pool.Exec(ctx, `UPDATE "Service" SET "deletedAt" = now() WHERE "id" = $1`, f.ServiceID); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{f.ServiceID, "missing"} {
+		if err := st.SetLastPush(ctx, id, store.LastPush{Sha: sha, Outcome: store.PushQueued, At: at}); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("%s: err = %v, want ErrNotFound", id, err)
+		}
 	}
 }

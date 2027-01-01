@@ -34,6 +34,8 @@ const (
 	flushInterval        = 5 * time.Minute
 	outboxMetricInterval = 15 * time.Second
 	probePullTimeout     = 2 * time.Minute
+	deliveryPurgeEvery   = time.Hour
+	deliveryRetention    = 7 * 24 * time.Hour
 	// nginx network reconcile at startup (STAFF-1).
 	reconcileAttachTimeout = 15 * time.Second
 	reconcileBudget        = 2 * time.Minute
@@ -263,6 +265,12 @@ func run(cfg config.Config, logger *slog.Logger) error {
 	}
 	sup.Start(ctx, "outbox starter", func() error { publisher.Run(ctx); return nil })
 	sup.Start(ctx, "log flush", func() error { every(ctx, flushInterval, func() { flush(ctx, agg, logger) }); return nil })
+	sup.Start(ctx, "github delivery purge", func() error {
+		purge := func() { purgeDeliveries(ctx, st.PurgeDeliveries, logger) }
+		purge() // a worker restarted within the hour purges too
+		every(ctx, deliveryPurgeEvery, purge)
+		return nil
+	})
 	sup.Start(ctx, "outbox metrics", func() error {
 		every(ctx, outboxMetricInterval, func() {
 			if counts, err := st.CountOutboxByStatus(ctx); err != nil {
@@ -290,6 +298,21 @@ func run(cfg config.Config, logger *slog.Logger) error {
 func flush(ctx context.Context, agg *logs.Aggregator, logger *slog.Logger) {
 	processed, errs := agg.Flush(ctx)
 	logger.Info("flushed logs", "processed", processed, "errors", errs)
+}
+
+// purgeDeliveries deletes the webhook deliveries older than deliveryRetention
+// (Plan 5 Task 6). A failure waits for the next run.
+func purgeDeliveries(ctx context.Context, purge func(context.Context, time.Duration) (int64, error), logger *slog.Logger) {
+	n, err := purge(ctx, deliveryRetention)
+	if err != nil {
+		if ctx.Err() == nil {
+			logger.Warn("github delivery purge failed", "err", err)
+		}
+		return
+	}
+	if n > 0 {
+		logger.Info("github deliveries purged", "count", n)
+	}
 }
 
 // every runs fn on each tick until ctx ends.

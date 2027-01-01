@@ -37,6 +37,8 @@ type GitHub struct {
 	ClientID     string
 	ClientSecret string `json:"-"`
 	StateKey     []byte `json:"-"` // signs the OAuth state, 32 bytes or more
+	// WebhookSecret verifies POST /webhooks/github; empty verifies nothing.
+	WebhookSecret []byte `json:"-"`
 	// States holds the one-time nonces of the OAuth state (value: the user
 	// id). Never the stream ticket store (Q2).
 	States Tickets

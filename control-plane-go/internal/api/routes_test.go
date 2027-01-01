@@ -35,6 +35,7 @@ var publicRoutes = []string{
 	"POST /auth/logout",
 	"POST /dev/login",                   // only registered with DevLogin
 	"GET /logs/deployments/{id}/stream", // single-use ticket instead of a Bearer token
+	"POST /webhooks/github",             // signed by GitHub (Plan 5 Task 6)
 }
 
 func TestEveryRouteIsPrivateOrListedPublic(t *testing.T) {

@@ -992,3 +992,21 @@ func TestCheckRegistry(t *testing.T) {
 		}
 	}
 }
+
+func TestPurgeDeliveries(t *testing.T) {
+	for name, c := range map[string]struct {
+		n    int64
+		err  error
+		want string
+	}{"purged": {3, nil, "count=3"}, "nothing": {0, nil, ""}, "failed": {0, errors.New("db down"), "level=WARN"}} {
+		t.Run(name, func(t *testing.T) {
+			var buf bytes.Buffer
+			var age time.Duration
+			purgeDeliveries(context.Background(), func(_ context.Context, d time.Duration) (int64, error) { age = d; return c.n, c.err },
+				slog.New(slog.NewTextHandler(&buf, nil)))
+			if age != 7*24*time.Hour || (c.want == "") != (buf.Len() == 0) || !strings.Contains(buf.String(), c.want) {
+				t.Fatalf("age %s, log %q", age, buf.String())
+			}
+		})
+	}
+}

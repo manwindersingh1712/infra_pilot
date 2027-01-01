@@ -137,6 +137,24 @@ func TestAPIObserveBoundsMethodLabel(t *testing.T) {
 	}
 }
 
+func TestGithubWebhookBoundsEventLabel(t *testing.T) {
+	(*API)(nil).GithubWebhook("push", "deployed")
+	m := NewAPI()
+	for _, e := range []string{"push", "installation", "installation_repositories", "ping", "", "star", "x1", "x2"} {
+		m.GithubWebhook(e, "o")
+	}
+	rec := httptest.NewRecorder()
+	m.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	for _, want := range []string{`event="push",outcome="o"} 1`, `event="unverified",outcome="o"} 1`, `event="other",outcome="o"} 3`} {
+		if !strings.Contains(rec.Body.String(), "cp_github_webhooks_total{"+want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+	if strings.Contains(rec.Body.String(), `event="star"`) {
+		t.Error("unsigned event name became a label")
+	}
+}
+
 func TestTeardownActivityFailuresAreCountedPerStep(t *testing.T) {
 	m := NewWorker()
 	m.TeardownActivityFailed(StepCancel)

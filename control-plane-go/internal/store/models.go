@@ -120,7 +120,7 @@ type Service struct {
 	GithubRepoID         *int64          `json:"-"`
 	GithubInstallationID *int64          `json:"-"`
 	AutoDeploy           bool            `json:"autoDeploy"`
-	LastPush             json.RawMessage `json:"lastPush"` // {sha, outcome, at}; nil encodes as null
+	LastPush             json.RawMessage `json:"lastPush"` // LastPush; nil encodes as null
 }
 
 // ServiceSettings are the per-service build and deploy settings (Railway's

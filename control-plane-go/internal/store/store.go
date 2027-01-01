@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -45,6 +46,33 @@ func (s *Store) InTx(ctx context.Context, fn func(tx *Store) error) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		return fn(&Store{db: tx, pool: s.pool})
 	})
+}
+
+// txAttempts is how often InTxRetry runs a transaction.
+const txAttempts = 5
+
+// InTxRetry is InTx for work nobody would repeat: a transaction Postgres ended
+// with a deadlock or a serialization failure runs again, after a growing pause,
+// up to txAttempts times. fn must be safe to run again from the start.
+func (s *Store) InTxRetry(ctx context.Context, fn func(tx *Store) error) error {
+	for attempt := 1; ; attempt++ {
+		err := s.InTx(ctx, fn)
+		if err == nil || attempt == txAttempts || !isRetryable(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(time.Duration(attempt*attempt) * 25 * time.Millisecond):
+		}
+	}
+}
+
+// isRetryable reports a serialization failure (40001) or a deadlock (40P01):
+// the transaction was rolled back and may succeed when run again.
+func isRetryable(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "40001" || pgErr.Code == "40P01")
 }
 
 func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }

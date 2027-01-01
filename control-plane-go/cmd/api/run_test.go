@@ -402,7 +402,8 @@ func TestNewGitHub(t *testing.T) {
 	defer closeStates()
 	want, _ := secrets.DeriveKey(cfg.EnvEncryptionKey, "github-oauth-state")
 	if gh.App.ID != 1001 || gh.App.Key != cfg.GitHub.PrivateKey || gh.App.BaseURL != "" || gh.Slug != "infra-pilot-test" ||
-		gh.ClientID != "Iv1.fake" || gh.ClientSecret != testGitHubSecret || !bytes.Equal(gh.StateKey, want) {
+		gh.ClientID != "Iv1.fake" || gh.ClientSecret != testGitHubSecret || !bytes.Equal(gh.StateKey, want) ||
+		len(gh.WebhookSecret) == 0 || string(gh.WebhookSecret) != cfg.GitHub.WebhookSecret {
 		t.Errorf("wrong wiring: %v", gh)
 	}
 	nonce, err := gh.States.Issue(ctx, "user1")

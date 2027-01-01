@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -576,5 +577,46 @@ func TestPushTargetsOrderAndRemovedInstallation(t *testing.T) {
 		if p.InstallationOwner != nil {
 			t.Fatalf("removed installation has an owner: %+v", p)
 		}
+	}
+}
+
+// T3-2: the user's own removed installations, whoever removed them.
+func TestRemovedInstallationIDs(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	a := testutil.Seed(t, st, store.TypeApp)
+	b := testutil.Seed(t, st, store.TypeApp)
+	ids := func(userID string) []int64 {
+		t.Helper()
+		got, err := st.RemovedInstallationIDs(ctx, userID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(got)
+		return got
+	}
+	for _, id := range []int64{100, 101, 102, 103} {
+		mustLink(t, st, a.UserID, id)
+	}
+	if got := ids(a.UserID); len(got) != 0 {
+		t.Fatalf("nothing removed yet: %v", got)
+	}
+	if err := st.UnlinkInstallation(ctx, a.UserID, 101); err != nil {
+		t.Fatal(err)
+	}
+	for id, state := range map[int64]string{102: store.InstallationRemoved, 103: store.InstallationSuspended} {
+		if err := st.MarkInstallation(ctx, id, state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := ids(a.UserID); !slices.Equal(got, []int64{101, 102}) {
+		t.Errorf("removed = %v, want [101 102]", got)
+	}
+	if got := ids(b.UserID); len(got) != 0 {
+		t.Errorf("another user's: %v", got)
+	}
+	mustLink(t, st, a.UserID, 101) // restored
+	mustLink(t, st, b.UserID, 102) // now B's
+	if got := ids(a.UserID); len(got) != 0 {
+		t.Errorf("after relinking: %v", got)
 	}
 }

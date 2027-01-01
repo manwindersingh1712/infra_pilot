@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -99,7 +100,8 @@ func TestUser(t *testing.T) {
 	}
 }
 
-// Only this App's installations count, over every page.
+// Only this App's installations count, over every page, each with the account
+// as the list describes it.
 func TestUserInstallations(t *testing.T) {
 	a := fakeApp(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/user/installations" || r.Header.Get("Authorization") != "Bearer "+fakeUser {
@@ -107,14 +109,25 @@ func TestUserInstallations(t *testing.T) {
 		}
 		if r.URL.Query().Get("page") == "1" {
 			w.Header().Set("Link", `<https://api.github.com/user/installations?page=2>; rel="next"`)
-			writeJSON(w, 200, `{"total_count":3,"installations":[{"id":77,"app_id":1001},{"id":5,"app_id":9}]}`)
+			writeJSON(w, 200, `{"total_count":5,"installations":[
+				{"id":77,"app_id":1001,"account":{"id":2001,"login":"octo-dev","type":"User"},"suspended_at":null},
+				{"id":5,"app_id":9,"account":{"id":2001,"login":"octo-dev","type":"User"}}]}`)
 			return
 		}
-		writeJSON(w, 200, `{"total_count":3,"installations":[{"id":78,"app_id":1001}]}`)
+		writeJSON(w, 200, `{"total_count":5,"installations":[
+			{"id":78,"app_id":1001,"account":{"id":3001,"login":"octo-org","type":"Organization"},"suspended_at":"2027-01-01T00:00:00Z"},
+			{"id":79,"app_id":1001,"account":{"id":4001,"slug":"big-corp","name":"Big Corp"}},
+			{"id":80,"app_id":1001,"account":null}]}`)
 	})
-	ids, err := a.UserInstallations(context.Background(), NewToken(fakeUser, time.Time{}))
-	if err != nil || fmt.Sprint(ids) != "[77 78]" {
-		t.Fatalf("%v %v", ids, err)
+	got, err := a.UserInstallations(context.Background(), NewToken(fakeUser, time.Time{}))
+	want := []UserInstallation{
+		{ID: 77, AccountID: 2001, AccountLogin: "octo-dev", AccountType: "User"},
+		{ID: 78, AccountID: 3001, AccountLogin: "octo-org", AccountType: "Organization", Suspended: true},
+		{ID: 79, AccountID: 4001, AccountLogin: "big-corp"}, // an enterprise: a slug and no type
+		{ID: 80},
+	}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("%+v %v", got, err)
 	}
 }
 

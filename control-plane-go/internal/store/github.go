@@ -99,6 +99,19 @@ func (s *Store) InstallationForUser(ctx context.Context, userID string, installa
 		 WHERE "userId" = $1 AND "installationId" = $2 AND "removedAt" IS NULL`, userID, installationID))
 }
 
+// RemovedInstallationIDs returns the installations this user held when they
+// were removed, by the user or by uninstalling the App, and that nobody has
+// linked since.
+func (s *Store) RemovedInstallationIDs(ctx context.Context, userID string) ([]int64, error) {
+	rows, err := s.db.Query(ctx,
+		`SELECT "installationId" FROM "GithubInstallation" WHERE "userId" = $1 AND "removedAt" IS NOT NULL`, userID)
+	return collect(rows, err, func(row pgx.Row) (int64, error) {
+		var id int64
+		err := row.Scan(&id)
+		return id, err
+	})
+}
+
 // UnlinkInstallation disconnects one of the user's installations: it is
 // marked removed and its services lose githubInstallationId only, keeping
 // githubRepoId and the repo URL (CTO-8). ErrNotFound like InstallationForUser.

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -39,6 +40,8 @@ type GitHub struct {
 	// States holds the one-time nonces of the OAuth state (value: the user
 	// id). Never the stream ticket store (Q2).
 	States Tickets
+
+	connectTimeout time.Duration // 0 means githubConnectTimeout; tests shorten it
 }
 
 // Format and LogValue keep the secrets out of fmt and logs.
@@ -86,16 +89,22 @@ func manageURL(i store.GithubInstallation) string {
 // both links carry; authorizeUrl is for an install that began on GitHub and
 // so came back without a state (Q4).
 func (s *Server) githubStatus(w http.ResponseWriter, r *http.Request) {
-	ctx, uid := r.Context(), userID(r)
-	rows, err := s.Store.ListInstallationsForUser(ctx, uid)
+	out, err := s.newGitHubStatus(r.Context(), userID(r))
 	if err != nil {
 		s.internalError(w, r, err)
 		return
 	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) newGitHubStatus(ctx context.Context, uid string) (githubStatusBody, error) {
+	rows, err := s.Store.ListInstallationsForUser(ctx, uid)
+	if err != nil {
+		return githubStatusBody{}, err
+	}
 	nonce, err := s.GitHub.States.Issue(ctx, uid)
 	if err != nil {
-		s.internalError(w, r, err)
-		return
+		return githubStatusBody{}, err
 	}
 	state := github.NewState(s.GitHub.StateKey, uid, nonce, time.Now())
 	out := githubStatusBody{
@@ -111,7 +120,7 @@ func (s *Server) githubStatus(w http.ResponseWriter, r *http.Request) {
 			Suspended: i.SuspendedAt != nil, LinkedByLogin: i.LinkedByLogin, ManageURL: manageURL(i),
 		})
 	}
-	writeJSON(w, http.StatusOK, out)
+	return out, nil
 }
 
 // redeemGitHubState reports whether state was issued to the caller and is
@@ -129,12 +138,51 @@ func (s *Server) redeemGitHubState(ctx context.Context, uid, state string) (bool
 	return err == nil && bound == uid, err
 }
 
+// connectBody is the answer of a connect: the status after it and what it did
+// with each installation (T3-6).
+type connectBody struct {
+	githubStatusBody
+	Linked  []int64               `json:"linked"`
+	Skipped []skippedInstallation `json:"skipped"`
+}
+
+type skippedInstallation struct {
+	InstallationID int64  `json:"installationId"`
+	AccountLogin   string `json:"accountLogin"`
+	Reason         string `json:"reason"`
+}
+
+// Why a connect without installationId did not link an installation.
+const (
+	skipLinkedElsewhere = "linked_elsewhere"    // another Infra Pilot user holds it
+	skipDisconnected    = "disconnected"        // this user removed it; naming its id restores it
+	skipNotOwner        = "not_account_owner"   // someone else's personal account
+	skipUnsupported     = "unsupported_account" // neither a user nor an organisation
+)
+
+// linkRefusal is why GitHub user ghUserID may not link i, or "". GitHub lists
+// an installation to everyone who can read one of its repositories, so a
+// personal account must be the user's own. An organisation is accepted from
+// anyone who sees it: the App is private to the operator's account (T3-1).
+func linkRefusal(i github.UserInstallation, ghUserID int64) string {
+	switch i.AccountType {
+	case "User":
+		if i.AccountID != ghUserID {
+			return skipNotOwner
+		}
+		return ""
+	case "Organization":
+		return ""
+	}
+	return skipUnsupported
+}
+
 // connectGitHub is POST /github/installations {code, state, installationId?},
-// sent by the callback page. It proves with the code that the caller's GitHub
-// user can access the installation, then links it; without installationId it
-// links every installation of this App that user can access (Q4). The user
-// token lives in this handler only (CTO-2). GitHub is read first, so its
-// failure links nothing.
+// sent by the callback page. It proves with the code which installations the
+// caller's GitHub user can access, then links installationId, or without it
+// every one it may (Q4), listing the others as skipped. The user token lives
+// in this handler only (CTO-2). GitHub is read first, so its failure links
+// nothing.
 func (s *Server) connectGitHub(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Code           string `json:"code"`
@@ -165,94 +213,97 @@ func (s *Server) connectGitHub(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ghCtx, cancel := context.WithTimeout(ctx, githubConnectTimeout)
+	ghCtx, cancel := context.WithTimeout(ctx, cmp.Or(s.GitHub.connectTimeout, githubConnectTimeout))
 	defer cancel()
-	links, err := s.visibleInstallations(ghCtx, body.Code, body.InstallationID)
-	if errors.Is(err, errInstallationForbidden) {
-		writeError(w, http.StatusForbidden, "github_installation_forbidden")
-		return
-	}
+	found, err := s.visibleInstallations(ghCtx, body.Code)
 	if err != nil {
 		s.githubError(w, r, err)
 		return
 	}
-	taken := false
-	for _, l := range links {
-		err := s.linkInstallation(ctx, uid, l)
-		switch {
-		case errors.Is(err, store.ErrInstallationLinked):
-			taken = true // the others are still linked
-		case errors.Is(err, store.ErrNoSuchUser):
-			writeError(w, http.StatusUnauthorized, "unauthorized")
+	byID := body.InstallationID != nil
+	var removed []int64
+	if byID {
+		i := slices.IndexFunc(found.list, func(i github.UserInstallation) bool { return i.ID == *body.InstallationID })
+		if i < 0 || linkRefusal(found.list[i], found.userID) != "" {
+			writeError(w, http.StatusForbidden, "github_installation_forbidden")
 			return
-		case err != nil:
-			s.internalError(w, r, err)
-			return
-		default:
-			s.Log.Info("github installation linked", "userId", uid, "installationId", l.row.InstallationID, "requestId", requestID(r))
 		}
-	}
-	if taken {
-		writeError(w, http.StatusConflict, "github_installation_linked")
+		found.list = found.list[i : i+1]
+	} else if removed, err = s.Store.RemovedInstallationIDs(ctx, uid); err != nil {
+		s.internalError(w, r, err)
 		return
 	}
-	s.githubStatus(w, r)
+
+	out := connectBody{Linked: []int64{}, Skipped: []skippedInstallation{}}
+	for _, i := range found.list {
+		reason := linkRefusal(i, found.userID)
+		if reason == "" && slices.Contains(removed, i.ID) {
+			reason = skipDisconnected
+		}
+		if reason == "" {
+			err := s.linkInstallation(ctx, uid, found, i)
+			switch {
+			case errors.Is(err, store.ErrInstallationLinked) && byID:
+				writeError(w, http.StatusConflict, "github_installation_linked")
+				return
+			case errors.Is(err, store.ErrInstallationLinked):
+				reason = skipLinkedElsewhere
+			case errors.Is(err, store.ErrNoSuchUser):
+				writeError(w, http.StatusUnauthorized, "unauthorized")
+				return
+			case err != nil:
+				s.internalError(w, r, err)
+				return
+			}
+		}
+		if reason != "" {
+			out.Skipped = append(out.Skipped, skippedInstallation{InstallationID: i.ID, AccountLogin: i.AccountLogin, Reason: reason})
+			continue
+		}
+		out.Linked = append(out.Linked, i.ID)
+		s.Log.Info("github installation linked", "userId", uid, "installationId", i.ID, "requestId", requestID(r))
+	}
+	if out.githubStatusBody, err = s.newGitHubStatus(ctx, uid); err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
-var errInstallationForbidden = errors.New("installation not visible to the github user")
-
-type installationLink struct {
-	row       store.GithubInstallation
-	suspended bool
+// foundInstallations is what one GitHub user can access.
+type foundInstallations struct {
+	userID int64
+	login  string
+	list   []github.UserInstallation
 }
 
-// visibleInstallations exchanges the code and reads the installations of this
-// App its GitHub user can access: only the wanted one when it is set.
-func (s *Server) visibleInstallations(ctx context.Context, code string, wanted *int64) ([]installationLink, error) {
+// visibleInstallations exchanges the code and reads its GitHub user and the
+// installations of this App that user can access.
+func (s *Server) visibleInstallations(ctx context.Context, code string) (f foundInstallations, err error) {
 	gh := s.GitHub
 	tok, err := gh.App.ExchangeCode(ctx, gh.ClientID, gh.ClientSecret, code)
 	if err != nil {
-		return nil, err
+		return f, err
 	}
-	ghUserID, login, err := gh.App.User(ctx, tok)
-	if err != nil {
-		return nil, err
+	if f.userID, f.login, err = gh.App.User(ctx, tok); err != nil {
+		return f, err
 	}
-	ids, err := gh.App.UserInstallations(ctx, tok)
-	if err != nil {
-		return nil, err
-	}
-	if wanted != nil {
-		if !slices.Contains(ids, *wanted) {
-			return nil, errInstallationForbidden
-		}
-		ids = []int64{*wanted}
-	}
-	links := make([]installationLink, 0, len(ids))
-	for _, id := range ids {
-		info, err := gh.App.Installation(ctx, id)
-		if wanted == nil && errors.Is(err, github.ErrAccessRevoked) {
-			continue // uninstalled since it was listed
-		}
-		if err != nil {
-			return nil, err
-		}
-		links = append(links, installationLink{suspended: info.Suspended, row: store.GithubInstallation{
-			InstallationID: id, AccountLogin: info.AccountLogin, AccountType: info.AccountType,
-			LinkedByGithubUserID: ghUserID, LinkedByLogin: login,
-		}})
-	}
-	return links, nil
+	f.list, err = gh.App.UserInstallations(ctx, tok)
+	return f, err
 }
 
-// linkInstallation links l to the user. LinkInstallation clears suspendedAt,
+// linkInstallation links i to the user. LinkInstallation clears suspendedAt,
 // so a suspended installation is marked again in the same transaction.
-func (s *Server) linkInstallation(ctx context.Context, uid string, l installationLink) error {
+func (s *Server) linkInstallation(ctx context.Context, uid string, by foundInstallations, i github.UserInstallation) error {
 	return s.Store.InTx(ctx, func(tx *store.Store) error {
-		if err := tx.LinkInstallation(ctx, uid, l.row); err != nil || !l.suspended {
+		err := tx.LinkInstallation(ctx, uid, store.GithubInstallation{
+			InstallationID: i.ID, AccountLogin: i.AccountLogin, AccountType: i.AccountType,
+			LinkedByGithubUserID: by.userID, LinkedByLogin: by.login,
+		})
+		if err != nil || !i.Suspended {
 			return err
 		}
-		return tx.MarkInstallation(ctx, l.row.InstallationID, store.InstallationSuspended)
+		return tx.MarkInstallation(ctx, i.ID, store.InstallationSuspended)
 	})
 }
 

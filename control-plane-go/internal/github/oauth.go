@@ -1,6 +1,7 @@
 package github
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -81,15 +82,34 @@ func (a *App) User(ctx context.Context, userTok Token) (id int64, login string, 
 	return out.ID, out.Login, nil
 }
 
-// UserInstallations lists the ids of this App's installations that the user
-// can access, at most 10 pages of 100.
-func (a *App) UserInstallations(ctx context.Context, userTok Token) ([]int64, error) {
-	ids := []int64{}
+// UserInstallation is an installation as GET /user/installations describes it.
+type UserInstallation struct {
+	ID        int64
+	AccountID int64
+	// AccountLogin is the slug for an enterprise, which has no login.
+	AccountLogin string
+	AccountType  string // "User", "Organization", or "" for an enterprise
+	Suspended    bool
+}
+
+// UserInstallations lists this App's installations that the user can access,
+// at most 10 pages of 100. Access to one repository is enough for GitHub to
+// list an installation, so it does not mean that the account is the user's
+// (T3-1).
+func (a *App) UserInstallations(ctx context.Context, userTok Token) ([]UserInstallation, error) {
+	list := []UserInstallation{}
 	for page, more := 1, true; more; page++ {
 		var out struct {
 			Installations []struct {
-				ID    int64 `json:"id"`
-				AppID int64 `json:"app_id"`
+				ID      int64 `json:"id"`
+				AppID   int64 `json:"app_id"`
+				Account struct {
+					ID    int64  `json:"id"`
+					Login string `json:"login"`
+					Slug  string `json:"slug"`
+					Type  string `json:"type"`
+				} `json:"account"`
+				SuspendedAt *time.Time `json:"suspended_at"`
 			} `json:"installations"`
 		}
 		var err error
@@ -97,12 +117,14 @@ func (a *App) UserInstallations(ctx context.Context, userTok Token) ([]int64, er
 			return nil, err
 		}
 		for _, i := range out.Installations {
-			if i.AppID == a.ID && i.ID > 0 {
-				ids = append(ids, i.ID)
+			if i.AppID != a.ID || i.ID <= 0 {
+				continue
 			}
+			list = append(list, UserInstallation{ID: i.ID, AccountID: i.Account.ID, AccountType: i.Account.Type,
+				AccountLogin: cmp.Or(i.Account.Login, i.Account.Slug), Suspended: i.SuspendedAt != nil})
 		}
 	}
-	return ids, nil
+	return list, nil
 }
 
 // ErrStateInvalid covers every refused state: malformed, tampered or expired.

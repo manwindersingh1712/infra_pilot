@@ -5,15 +5,16 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -44,14 +45,21 @@ var ghKey = sync.OnceValue(func() *rsa.PrivateKey {
 
 var ghStateKey = bytes.Repeat([]byte{9}, 32)
 
+// ghUserID is the GitHub user behind ghUser.
+const ghUserID = 2001
+
 // fakeGitHub answers the calls of the connect flow. visible is what
-// GET /user/installations returns (all of this App); fail overrides a path's
-// answer.
+// GET /user/installations returns (all of this App). By default an odd one is
+// on the GitHub user's own account and an even one on an organisation;
+// account overrides the account object. fail overrides a path's answer, or
+// with "#2" appended that of its second page; hang is a path never answered.
 type fakeGitHub struct {
 	mu      sync.Mutex
 	visible []int64
+	account map[int64]string
 	suspend map[int64]bool
 	fail    map[string]func(http.ResponseWriter)
+	hang    string
 	calls   []string
 }
 
@@ -60,9 +68,20 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, r.Method+" "+r.URL.Path)
 	w.Header().Set("Content-Type", "application/json")
+	if f.hang == r.URL.Path {
+		<-r.Context().Done()
+		return
+	}
 	if fn := f.fail[r.URL.Path]; fn != nil {
 		fn(w)
 		return
+	}
+	if fn := f.fail[r.URL.Path+"#2"]; fn != nil {
+		if r.URL.Query().Get("page") == "2" {
+			fn(w)
+			return
+		}
+		w.Header().Set("Link", `<https://api.github.com/x?page=2>; rel="next"`)
 	}
 	switch p := r.URL.Path; p {
 	case "/login/oauth/access_token":
@@ -75,25 +94,23 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/user":
 		_, _ = io.WriteString(w, `{"id":2001,"login":"octo-dev"}`)
 	case "/user/installations":
-		list := []string{`{"id":9999,"app_id":5}`} // another App's
+		list := []string{`{"id":9999,"app_id":5,"account":{"id":2001,"login":"octo-dev","type":"User"}}`} // another App's
 		for _, id := range f.visible {
-			list = append(list, fmt.Sprintf(`{"id":%d,"app_id":%d}`, id, ghAppID))
+			acct, susp := f.account[id], "null"
+			if acct == "" {
+				acct = fmt.Sprintf(`{"id":%d,"login":"acct-%d","type":"User"}`, ghUserID, id)
+				if id%2 == 0 {
+					acct = fmt.Sprintf(`{"id":%d,"login":"acct-%d","type":"Organization"}`, 5000+id, id)
+				}
+			}
+			if f.suspend[id] {
+				susp = `"2027-01-01T00:00:00Z"`
+			}
+			list = append(list, fmt.Sprintf(`{"id":%d,"app_id":%d,"account":%s,"suspended_at":%s}`, id, ghAppID, acct, susp))
 		}
 		_, _ = fmt.Fprintf(w, `{"installations":[%s]}`, strings.Join(list, ","))
 	default:
-		id, err := strconv.ParseInt(strings.TrimPrefix(p, "/app/installations/"), 10, 64)
-		if err != nil {
-			w.WriteHeader(404)
-			return
-		}
-		kind, susp := "User", "null"
-		if id%2 == 0 {
-			kind = "Organization"
-		}
-		if f.suspend[id] {
-			susp = `"2027-01-01T00:00:00Z"`
-		}
-		_, _ = fmt.Fprintf(w, `{"id":%d,"account":{"login":"acct-%d","type":%q},"suspended_at":%s}`, id, id, kind, susp)
+		w.WriteHeader(404)
 	}
 }
 
@@ -120,11 +137,12 @@ type ghHarness struct {
 	gh     *fakeGitHub
 	states *fakeTickets
 	logs   *bytes.Buffer // read only after the requests returned
+	addrs  int           // connect uses a new client address each time
 }
 
 func newGithubHarness(t *testing.T, opts ...func(*Deps)) *ghHarness {
 	t.Helper()
-	g := &ghHarness{gh: &fakeGitHub{suspend: map[int64]bool{}, fail: map[string]func(http.ResponseWriter){}},
+	g := &ghHarness{gh: &fakeGitHub{suspend: map[int64]bool{}, account: map[int64]string{}, fail: map[string]func(http.ResponseWriter){}},
 		states: &fakeTickets{m: map[string]string{}}, logs: &bytes.Buffer{}}
 	srv := httptest.NewServer(g.gh)
 	t.Cleanup(srv.Close)
@@ -147,6 +165,14 @@ type ghStatus struct {
 		AccountLogin, AccountType, LinkedByLogin, ManageURL string
 		Suspended                                           bool
 	}
+	// Only in the answer of POST /github/installations.
+	Linked  []int64
+	Skipped []ghSkipped
+}
+
+type ghSkipped struct {
+	InstallationID       int64
+	AccountLogin, Reason string
 }
 
 func (s ghStatus) ids() []int64 {
@@ -188,7 +214,18 @@ func (g *ghHarness) connect(tok, state string, installationID any) *httptest.Res
 	if installationID != nil {
 		body["installationId"] = installationID
 	}
-	return g.do("POST", "/github/installations", tok, body)
+	return g.postConnect(tok, body)
+}
+
+// postConnect comes from a new address each time, past the per-address bucket.
+func (g *ghHarness) postConnect(tok string, body any) *httptest.ResponseRecorder {
+	g.t.Helper()
+	b, err := json.Marshal(body)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	g.addrs++
+	return g.doFrom(fmt.Sprintf("198.51.100.%d:1", g.addrs), "POST", "/github/installations", tok, bytes.NewReader(b), nil)
 }
 
 func expectError(t *testing.T, rec *httptest.ResponseRecorder, status int, code string) {
@@ -324,7 +361,7 @@ func TestConnectMissingState(t *testing.T) {
 		"other key":     map[string]any{"code": ghCode, "state": github.NewState(bytes.Repeat([]byte{1}, 32), uid, nonce, time.Now())},
 		"unknown nonce": map[string]any{"code": ghCode, "state": github.NewState(ghStateKey, uid, "never-issued", time.Now())},
 	} {
-		rec := g.do("POST", "/github/installations", tok, body)
+		rec := g.postConnect(tok, body)
 		if rec.Code != 400 || rec.Body.String() != `{"error":"github_state_invalid"}`+"\n" {
 			t.Errorf("%s: %d %s", name, rec.Code, rec.Body)
 		}
@@ -347,7 +384,7 @@ func TestConnectBadBody(t *testing.T) {
 		"negative id":   {"state": state, "code": ghCode, "installationId": -1},
 		"fractional id": {"state": state, "code": ghCode, "installationId": 1.5},
 	} {
-		rec := g.do("POST", "/github/installations", tok, body)
+		rec := g.postConnect(tok, body)
 		if rec.Code != 400 || rec.Body.String() != `{"error":"invalid_request"}`+"\n" {
 			t.Errorf("%s: %d %s", name, rec.Code, rec.Body)
 		}
@@ -357,24 +394,22 @@ func TestConnectBadBody(t *testing.T) {
 }
 
 // Q4: without installationId every visible installation is linked; one held
-// by another user is a 409 and stays theirs.
+// by another user is skipped and stays theirs (T3-6: never a 409).
 func TestConnectViaAuthorizeLinksAll(t *testing.T) {
 	g := newGithubHarness(t)
 	_, a := g.user("a@x.co")
 	otherID, other := g.user("b@x.co")
 	g.gh.visible = []int64{77, 78}
-	rec := g.connect(a, g.state(a), nil)
-	expectStatus(t, rec, 200)
-	if ids := decode[ghStatus](t, rec).ids(); !slices.Equal(ids, []int64{77, 78}) {
-		t.Fatalf("linked %v", ids)
+	st := g.linkAll(a)
+	if !slices.Equal(st.ids(), []int64{77, 78}) || !slices.Equal(st.Linked, []int64{77, 78}) || len(st.Skipped) != 0 {
+		t.Fatalf("status %+v", st)
 	}
 
-	// 78 is held by A and 81 was uninstalled meanwhile; 79 and 80 still link.
-	g.gh.visible = []int64{78, 79, 81, 80}
-	g.gh.set("/app/installations/81", 404, nil, `{}`)
-	expectError(t, g.connect(other, g.state(other), nil), 409, "github_installation_linked")
-	if ids := g.status(other).ids(); !slices.Equal(ids, []int64{79, 80}) {
-		t.Errorf("the other user has %v", ids)
+	g.gh.visible = []int64{78, 79, 80}
+	st = g.linkAll(other)
+	if !slices.Equal(st.ids(), []int64{79, 80}) || !slices.Equal(st.Linked, []int64{79, 80}) ||
+		!slices.Equal(st.Skipped, []ghSkipped{{78, "acct-78", "linked_elsewhere"}}) {
+		t.Errorf("status %+v", st)
 	}
 	if ids := g.status(a).ids(); !slices.Equal(ids, []int64{77, 78}) {
 		t.Errorf("A has %v", ids)
@@ -382,14 +417,13 @@ func TestConnectViaAuthorizeLinksAll(t *testing.T) {
 	if _, err := g.st.InstallationForUser(context.Background(), otherID, 9999); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("another App's installation: %v", err)
 	}
-	// Nothing visible: an empty list, not an error.
-	_, c := g.user("c@x.co")
-	g.gh.visible = nil
-	rec = g.connect(c, g.state(c), nil)
-	expectStatus(t, rec, 200)
-	if ids := decode[ghStatus](t, rec).ids(); len(ids) != 0 {
-		t.Errorf("linked %v", ids)
-	}
+}
+
+func (g *ghHarness) linkAll(tok string) ghStatus {
+	g.t.Helper()
+	rec := g.connect(tok, g.state(tok), nil)
+	expectStatus(g.t, rec, 200)
+	return decode[ghStatus](g.t, rec)
 }
 
 // GitHub failing halfway links nothing.
@@ -397,8 +431,148 @@ func TestConnectReadsBeforeLinking(t *testing.T) {
 	g := newGithubHarness(t)
 	_, tok := g.user("a@x.co")
 	g.gh.visible = []int64{77, 78}
-	g.gh.set("/app/installations/78", 502, nil, ``)
+	g.gh.set("/user/installations#2", 502, nil, ``)
 	expectError(t, g.connect(tok, g.state(tok), nil), 503, "github_unavailable")
+	if ids := g.status(tok).ids(); len(ids) != 0 {
+		t.Errorf("linked %v", ids)
+	}
+}
+
+// T3-4: the links come from GET /user/installations alone.
+func TestConnectMakesThreeGitHubCalls(t *testing.T) {
+	g := newGithubHarness(t)
+	_, tok := g.user("a@x.co")
+	g.gh.visible = []int64{77, 78, 79}
+	g.linkAll(tok)
+	want := []string{"POST /login/oauth/access_token", "GET /user", "GET /user/installations"}
+	if c := g.gh.called(); !slices.Equal(c, want) {
+		t.Errorf("calls %v, want %v", c, want)
+	}
+}
+
+// T3-1: a collaborator sees the whole installation of someone else's personal
+// account; only the account's owner may link it.
+func TestConnectUserAccountOwnerOnly(t *testing.T) {
+	g := newGithubHarness(t)
+	_, tok := g.user("a@x.co")
+	g.gh.visible = []int64{77, 79}
+	g.gh.account[77] = `{"id":2002,"login":"alice","type":"User"}`
+	expectError(t, g.connect(tok, g.state(tok), 77), 403, "github_installation_forbidden")
+	if ids := g.status(tok).ids(); len(ids) != 0 {
+		t.Fatalf("linked %v", ids)
+	}
+	st := g.linkAll(tok)
+	if !slices.Equal(st.ids(), []int64{79}) || !slices.Equal(st.Skipped, []ghSkipped{{77, "alice", "not_account_owner"}}) {
+		t.Errorf("status %+v", st)
+	}
+}
+
+// T3-1 (b): an organisation links for any GitHub user who sees it (CTO-2).
+func TestConnectOrgLinked(t *testing.T) {
+	g := newGithubHarness(t)
+	_, tok := g.user("a@x.co")
+	g.gh.visible = []int64{78, 80}
+	rec := g.connect(tok, g.state(tok), 78)
+	expectStatus(t, rec, 200)
+	if st := decode[ghStatus](t, rec); !slices.Equal(st.Linked, []int64{78}) || len(st.Installations) != 1 || st.Installations[0].AccountType != "Organization" {
+		t.Errorf("by id: %+v", st)
+	}
+	if st := g.linkAll(tok); !slices.Equal(st.Linked, []int64{78, 80}) || len(st.Skipped) != 0 {
+		t.Errorf("link-all: %+v", st)
+	}
+}
+
+// T3-1 (c): an enterprise account has no type and no login. Any other type is
+// refused too, whatever its id.
+func TestConnectEnterpriseSkipped(t *testing.T) {
+	g := newGithubHarness(t)
+	_, tok := g.user("a@x.co")
+	g.gh.visible = []int64{77, 79, 81, 83}
+	g.gh.account[77] = `{"id":2001,"slug":"big-corp","name":"Big Corp"}`
+	g.gh.account[79] = `{"id":2001,"login":"robot","type":"Bot"}`
+	g.gh.account[81] = `null`
+	for _, id := range []int64{77, 79, 81} {
+		expectError(t, g.connect(tok, g.state(tok), id), 403, "github_installation_forbidden")
+	}
+	st := g.linkAll(tok)
+	if !slices.Equal(st.ids(), []int64{83}) || !slices.Equal(st.Skipped, []ghSkipped{
+		{77, "big-corp", "unsupported_account"}, {79, "robot", "unsupported_account"}, {81, "", "unsupported_account"}}) {
+		t.Errorf("status %+v", st)
+	}
+}
+
+// T3-2: link-all leaves alone what this user disconnected, here or by
+// uninstalling the App; the id brings it back.
+func TestLinkAllSkipsDisconnected(t *testing.T) {
+	g := newGithubHarness(t)
+	_, tok := g.user("a@x.co")
+	_, other := g.user("b@x.co")
+	g.gh.visible = []int64{77, 78, 80}
+	g.linkAll(tok)
+	expectStatus(t, g.do("DELETE", "/github/installations/78", tok, nil), 204)
+	if err := g.st.MarkInstallation(context.Background(), 80, store.InstallationRemoved); err != nil {
+		t.Fatal(err)
+	}
+	st := g.linkAll(tok)
+	if !slices.Equal(st.ids(), []int64{77}) || !slices.Equal(st.Linked, []int64{77}) ||
+		!slices.Equal(st.Skipped, []ghSkipped{{78, "acct-78", "disconnected"}, {80, "acct-80", "disconnected"}}) {
+		t.Errorf("status %+v", st)
+	}
+	expectStatus(t, g.connect(tok, g.state(tok), 78), 200)
+	if ids := g.status(tok).ids(); !slices.Equal(ids, []int64{77, 78}) {
+		t.Errorf("after linking by id: %v", ids)
+	}
+	// Another user's removal is no reason to skip.
+	g.gh.visible = []int64{80}
+	if st := g.linkAll(other); !slices.Equal(st.Linked, []int64{80}) {
+		t.Errorf("the other user: %+v", st)
+	}
+}
+
+// T3-6: the two lists are always there, [] when empty.
+func TestLinkAllAnswerShape(t *testing.T) {
+	g := newGithubHarness(t)
+	_, a := g.user("a@x.co")
+	_, b := g.user("b@x.co")
+	rec := g.connect(a, g.state(a), nil) // nothing visible
+	expectStatus(t, rec, 200)
+	for _, want := range []string{`"configured":true`, `"installUrl":"https://`, `"authorizeUrl":"https://`, `"installations":[]`, `"linked":[]`, `"skipped":[]`} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("no %s in %s", want, rec.Body)
+		}
+	}
+	g.gh.visible = []int64{78}
+	rec = g.connect(a, g.state(a), 78) // by id
+	expectStatus(t, rec, 200)
+	if !strings.Contains(rec.Body.String(), `"linked":[78],"skipped":[]`) {
+		t.Errorf("by id: %s", rec.Body)
+	}
+	rec = g.connect(b, g.state(b), nil) // everything skipped
+	expectStatus(t, rec, 200)
+	if !strings.Contains(rec.Body.String(), `"linked":[],"skipped":[{"installationId":78,"accountLogin":"acct-78","reason":"linked_elsewhere"}]`) {
+		t.Errorf("all skipped: %s", rec.Body)
+	}
+	if rec := g.do("GET", "/github/status", a, nil); strings.Contains(rec.Body.String(), `"linked":`) || strings.Contains(rec.Body.String(), `"skipped":`) {
+		t.Errorf("GET /github/status: %s", rec.Body)
+	}
+}
+
+// T3-5: all GitHub calls of one connect share one limit, below the server's
+// write timeout.
+func TestConnectTimesOut(t *testing.T) {
+	if w := NewHTTPServer("", nil).WriteTimeout; githubConnectTimeout >= w {
+		t.Errorf("the connect limit %v is not below WriteTimeout %v", githubConnectTimeout, w)
+	}
+	g := newGithubHarness(t, func(d *Deps) { d.GitHub.connectTimeout = 300 * time.Millisecond })
+	_, tok := g.user("a@x.co")
+	g.gh.visible = []int64{77}
+	g.gh.hang = "/user/installations"
+	start := time.Now()
+	rec := g.connect(tok, g.state(tok), nil)
+	expectError(t, rec, 503, "github_unavailable")
+	if d := time.Since(start); d > 5*time.Second { // one call's own limit is 10 s
+		t.Errorf("took %v", d)
+	}
 	if ids := g.status(tok).ids(); len(ids) != 0 {
 		t.Errorf("linked %v", ids)
 	}
@@ -413,9 +587,6 @@ func TestConnectInstallationNotVisibleToGithubUser(t *testing.T) {
 	}
 	if ids := g.status(tok).ids(); len(ids) != 0 {
 		t.Errorf("linked %v", ids)
-	}
-	if c := g.gh.called(); slices.Contains(c, "GET /app/installations/78") {
-		t.Errorf("calls %v", c)
 	}
 }
 
@@ -511,30 +682,42 @@ func TestConnectRateLimited(t *testing.T) {
 	g := newGithubHarness(t)
 	_, a := g.user("a@x.co")
 	_, b := g.user("b@x.co")
-	post := func(tok string) int { return g.do("POST", "/github/installations", tok, map[string]any{}).Code }
 	for range 10 {
-		if c := post(a); c != 400 {
-			t.Fatalf("status %d", c)
-		}
+		expectStatus(t, g.postConnect(a, map[string]any{}), 400)
 	}
-	if c := post(a); c != 429 {
-		t.Errorf("11th attempt: %d", c)
-	}
-	if c := post(b); c != 400 {
-		t.Errorf("another user: %d", c)
-	}
-	// And the login routes' per-address bucket.
+	expectStatus(t, g.postConnect(a, map[string]any{}), 429)
+	expectStatus(t, g.postConnect(b, map[string]any{}), 400) // another user
+
+	// Per address: 5 at once. T3-3: its own bucket, login is unaffected.
 	g = newGithubHarness(t, func(d *Deps) { d.AuthBurst = 1 })
 	_, a = g.user("a@x.co")
 	_, b = g.user("b@x.co")
-	post(a)
-	if c := post(b); c != 429 {
-		t.Errorf("another user at the same address: %d", c)
+	for range 5 {
+		expectStatus(t, g.do("POST", "/github/installations", a, map[string]any{}), 400)
+	}
+	rec := g.do("POST", "/github/installations", b, map[string]any{})
+	expectError(t, rec, 429, "too_many_requests")
+	if rec.Header().Get("Retry-After") == "" {
+		t.Error("no Retry-After")
+	}
+	login := map[string]any{"email": "nobody@x.co", "password": "wrong-password"}
+	expectStatus(t, g.do("POST", "/auth/login", "", login), 401)
+	expectStatus(t, g.do("POST", "/auth/login", "", login), 429) // its own bucket of 1
+	expectStatus(t, g.postConnect(b, map[string]any{}), 400)     // another address
+}
+
+// Behind a trusted proxy the bucket is the client's, not the proxy's.
+func TestConnectRateLimitBehindProxy(t *testing.T) {
+	g := newGithubHarness(t, func(d *Deps) { d.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("192.0.2.1/32")} })
+	_, a := g.user("a@x.co")
+	for i := range 7 {
+		rec := g.doRaw("POST", "/github/installations", a, strings.NewReader(`{}`), map[string]string{"X-Forwarded-For": fmt.Sprintf("203.0.113.%d", i+1)})
+		expectStatus(t, rec, 400)
 	}
 }
 
 func TestConnectGithubErrors(t *testing.T) {
-	const token, install = "/login/oauth/access_token", "/app/installations/77"
+	const token = "/login/oauth/access_token"
 	type answer struct {
 		path   string
 		status int
@@ -556,8 +739,6 @@ func TestConnectGithubErrors(t *testing.T) {
 		"GitHub down":      {answer{"/user", 502, nil, ``}, 503, "github_unavailable", "WARN", ""},
 		"rate limited":     {answer{"/user/installations", 429, map[string]string{"Retry-After": "17"}, ``}, 503, "github_unavailable", "WARN", "17"},
 		"token refused":    {answer{"/user/installations", 401, nil, `{}`}, 409, "github_access_revoked", "", ""},
-		"app auth":         {answer{install, 401, nil, `{}`}, 503, "github_unavailable", "ERROR", ""},
-		"uninstalled":      {answer{install, 404, nil, `{}`}, 409, "github_access_revoked", "", ""},
 		"odd answer":       {answer{"/user", 200, nil, `{}`}, 503, "github_unavailable", "ERROR", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -586,6 +767,18 @@ func TestConnectGithubErrors(t *testing.T) {
 	}
 }
 
+// T2-2: GitHub refusing the App itself is the server's fault. No connect call
+// uses the App's JWT, so the mapping is tested directly.
+func TestGithubErrorAppAuth(t *testing.T) {
+	g := newGithubHarness(t)
+	rec := httptest.NewRecorder()
+	g.srv.githubError(rec, httptest.NewRequest("GET", "/github/x", nil), &github.AppAuthError{Op: "create installation token"})
+	expectError(t, rec, 503, "github_unavailable")
+	if !strings.Contains(g.logs.String(), `level=ERROR msg="github call failed"`) {
+		t.Errorf("log %s", g.logs)
+	}
+}
+
 func TestGithubStateStoreFailureIs500(t *testing.T) {
 	g := newGithubHarness(t)
 	_, tok := g.user("a@x.co")
@@ -610,7 +803,7 @@ func TestNoSecretInResponsesOrLogs(t *testing.T) {
 	try(77)
 	try(78)
 	echo := fmt.Sprintf(`{"error":%q,"message":%q}`, ghSecret+ghCode, ghUser)
-	for _, p := range []string{"/app/installations/77", "/user/installations", "/user", "/login/oauth/access_token"} {
+	for _, p := range []string{"/user/installations", "/user", "/login/oauth/access_token"} {
 		for _, status := range []int{401, 500, 200} {
 			g.gh.set(p, status, nil, echo)
 			if len(states) < 2*9 { // below the 10/min limit

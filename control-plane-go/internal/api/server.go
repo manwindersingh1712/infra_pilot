@@ -73,10 +73,11 @@ type Server struct {
 	streamLimit  *ipLimiter // stream-ticket, stream (its own bucket, see routes)
 	logsLimit    *ipLimiter // GET /logs/deployments/{id} (its own bucket, see routes)
 	detectLimit  *ipLimiter // POST /services/{id}/detect, keyed by user (Plan 4 Task 11)
-	// Plan 5 Task 3, keyed by user: GET /github/status (each call mints a
-	// state) and POST /github/installations.
+	// Plan 5 Task 3. GET /github/status (each call mints a state) is keyed by
+	// user; POST /github/installations has a bucket per address and one per user.
 	githubStatusLimit  *ipLimiter
 	githubConnectLimit *ipLimiter
+	githubUserLimit    *ipLimiter
 	// Plan 5 Task 4, keyed by user: the two picker lists together, and the
 	// creates and links that read from GitHub.
 	githubListLimit *ipLimiter
@@ -114,7 +115,8 @@ func newServer(d Deps) *Server {
 		logsLimit:          lim(logsBurst, logsEvery),
 		detectLimit:        newIPLimiter(detectBurst, detectEvery),
 		githubStatusLimit:  newIPLimiter(githubStatusBurst, githubStatusEvery),
-		githubConnectLimit: newIPLimiter(githubConnectBurst, githubConnectEvery),
+		githubConnectLimit: lim(defaultStrictBurst, strictEvery), // the login routes' numbers, not their bucket (T3-3)
+		githubUserLimit:    newIPLimiter(githubConnectBurst, githubConnectEvery),
 		githubListLimit:    newIPLimiter(githubListBurst, githubListEvery),
 		githubLinkLimit:    newIPLimiter(githubLinkBurst, githubLinkEvery),
 		githubTokens:       tokens,
@@ -193,10 +195,10 @@ func (s *Server) routes(mux router) {
 	mux.Handle("POST /services/connections", s.private(s.createConnection))
 	mux.Handle("DELETE /services/connections/{id}", s.private(s.deleteConnection))
 
-	// Plan 5: connect GitHub. The POST shares the login routes' per-address
-	// bucket and has its own per-user one.
+	// Plan 5: connect GitHub. The POST has its own per-address bucket, so
+	// retries never block a login (T3-3), and a per-user one.
 	mux.Handle("GET /github/status", s.private(s.needsGitHub(userLimited(s.githubStatusLimit, s.githubStatus))))
-	mux.Handle("POST /github/installations", strict(s.private(s.needsGitHub(userLimited(s.githubConnectLimit, s.connectGitHub))).ServeHTTP))
+	mux.Handle("POST /github/installations", s.githubConnectLimit.wrap(s.private(s.needsGitHub(userLimited(s.githubUserLimit, s.connectGitHub)))))
 	mux.Handle("DELETE /github/installations/{installationId}", s.private(s.needsGitHub(s.disconnectGitHub)))
 
 	mux.Handle("GET /github/repos", s.private(s.needsGitHub(userLimited(s.githubListLimit, s.listGithubRepos))))

@@ -9,10 +9,10 @@ import { TypeIcon } from "./TypeIcon";
 import { apiFetch, humanizeApiError, updateSettings } from "../lib/api";
 import { codeMessage } from "../lib/errors";
 import {
-  buildConnectionRows, connectionPanelState, copyButtonLabel, deploymentBadge, deploymentsOf, hasTypeIcon, isManagedDb, passwordEnvKey,
-  isLegacyBuildType, isRemovedBuilderType, pickConnectionDeployment, revealKeysPath, shouldClosePanel,
-  type CopyResult, type PasswordState,
+  deploymentBadge, deploymentsOf, hasTypeIcon, isManagedDb,
+  isLegacyBuildType, isRemovedBuilderType, pickConnectionDeployment, shouldClosePanel,
 } from "../lib/serviceActions";
+import { ConnectTab } from "./ConnectTab";
 import {
   RAILPACK_BOOLEAN_NOTE, RAILPACK_BOOLEAN_VARS, RAILPACK_OTHER_VARS, RAILPACK_VERSION_NOTE, RAILPACK_VERSION_VARS,
   VARIABLES_HELP_BAKED, VARIABLES_HELP_DOCKERFILE, VARIABLES_HELP_DOCKERFILE_LEAD, VARIABLES_HELP_INTRO,
@@ -368,207 +368,6 @@ function EnvVarSection({ serviceId, serviceType }: { serviceId: string; serviceT
           ))}
         </div>
       )}
-    </div>
-  );
-}
-
-function ConnectionSection({
-  service,
-  deployments,
-  loading,
-}: {
-  service: Service;
-  // Only this service's own rows (see deploymentsOf).
-  deployments: Deployment[];
-  loading: boolean;
-}) {
-  const [copied, setCopied] = useState<CopyResult>(null);
-  const [password, setPassword] = useState<PasswordState>({ kind: "loading" });
-  const [revealed, setRevealed] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const passwordKey = passwordEnvKey(service.serviceType);
-  const state = connectionPanelState(deployments);
-  const live = state.kind === "live" ? state.deployment : null;
-  const deploymentId = live?.id ?? null;
-
-  // The generated password comes from the reveal endpoint, only while a live
-  // deployment of THIS service is shown. A response that arrives after the
-  // service or the deployment changed is dropped, and the value is cleared when
-  // this tab unmounts. It is never logged and never put in a URL of this page.
-  useEffect(() => {
-    if (deploymentId === null) return;
-    let cancelled = false;
-    apiFetch<EnvVar[]>(revealKeysPath(service.id, [passwordKey]))
-      .then((vars) => {
-        if (!cancelled) setPassword({ kind: "ready", password: vars.find((v) => v.key === passwordKey)?.value ?? "" });
-      })
-      .catch((err) => {
-        if (!cancelled) setPassword({ kind: "failed", message: humanizeApiError(err) });
-      });
-    return () => {
-      cancelled = true;
-      setPassword({ kind: "loading" });
-      setRevealed(false);
-    };
-  }, [service.id, passwordKey, deploymentId, attempt]);
-
-  useEffect(
-    () => () => {
-      if (copyTimer.current) clearTimeout(copyTimer.current);
-    },
-    []
-  );
-
-  function copyToClipboard(text: string, field: string) {
-    const done = (ok: boolean) => {
-      setCopied({ field, ok });
-      if (copyTimer.current) clearTimeout(copyTimer.current);
-      copyTimer.current = setTimeout(() => setCopied(null), 2000);
-    };
-    if (!navigator.clipboard?.writeText) {
-      done(false);
-      return;
-    }
-    navigator.clipboard.writeText(text).then(
-      () => done(true),
-      () => done(false)
-    );
-  }
-
-  const rowStyle: React.CSSProperties = {
-    display: "flex",
-    alignItems: "center",
-    gap: "12px",
-    padding: "14px 16px",
-    background: "rgba(255,255,255,0.03)",
-    borderRadius: "8px",
-    border: "1px solid rgba(255,255,255,0.1)",
-  };
-
-  const labelStyle: React.CSSProperties = {
-    fontSize: "13px",
-    color: "#9ca3af",
-    textTransform: "uppercase",
-    letterSpacing: "0.5px",
-    fontWeight: 600,
-    minWidth: "100px",
-  };
-
-  const valueStyle: React.CSSProperties = {
-    flex: 1,
-    fontSize: "14px",
-    color: "#e5e7eb",
-    fontFamily: "monospace",
-    wordBreak: "break-all",
-  };
-
-  const copyButtonStyle: React.CSSProperties = {
-    padding: "6px 12px",
-    borderRadius: "6px",
-    border: "1px solid rgba(255,255,255,0.1)",
-    background: "rgba(255,255,255,0.05)",
-    cursor: "pointer",
-    fontSize: "12px",
-    color: "#9ca3af",
-    transition: "background 0.2s",
-    whiteSpace: "nowrap",
-  };
-
-  if (!live) {
-    const notice =
-      loading && deployments.length === 0
-        ? { title: "Loading…", detail: "" }
-        : state.kind === "deploying"
-          ? { title: "Deploying…", detail: "Connection details appear when the deployment finishes." }
-          : { title: "Not running.", detail: "Deploy the service to see connection details." };
-    return (
-      <div style={{ padding: "20px" }}>
-        <div
-          data-testid="connection-empty"
-          style={{
-            textAlign: "center",
-            padding: "40px",
-            color: "#9ca3af",
-            background: "rgba(255,255,255,0.03)",
-            borderRadius: "8px",
-            border: "1px solid rgba(255,255,255,0.1)",
-          }}
-        >
-          <p>{notice.title}</p>
-          {notice.detail && <p style={{ fontSize: "14px" }}>{notice.detail}</p>}
-        </div>
-      </div>
-    );
-  }
-
-  const connectionRows = buildConnectionRows(service.serviceType, service.id, live.hostPort, password, revealed);
-  const hasSecrets = connectionRows.some((r) => r.secret);
-
-  return (
-    <div style={{ padding: "20px", display: "flex", flexDirection: "column", gap: "10px" }}>
-      <div
-        style={{
-          background: "rgba(139,92,246,0.1)",
-          border: "1px solid rgba(139,92,246,0.2)",
-          borderRadius: "8px",
-          padding: "12px 16px",
-          marginBottom: "8px",
-        }}
-      >
-        <p style={{ margin: 0, fontSize: "13px", color: "#c4b5fd", lineHeight: 1.5 }}>
-          Services in this project reach this database at the host below. It is not exposed to the internet
-          {live.hostPort ? "; in development it is also available on localhost." : "."}
-        </p>
-      </div>
-      {password.kind === "failed" && (
-        <div
-          role="alert"
-          data-testid="reveal-error"
-          style={{ display: "flex", alignItems: "center", gap: "12px", fontSize: "13px", color: "#f87171" }}
-        >
-          <span style={{ flex: 1 }}>Could not load the password. {password.message}</span>
-          <button
-            data-testid="reveal-retry"
-            onClick={() => {
-              setPassword({ kind: "loading" });
-              setAttempt((n) => n + 1);
-            }}
-            style={copyButtonStyle}
-          >
-            Retry
-          </button>
-        </div>
-      )}
-      {hasSecrets && (
-        <div style={{ display: "flex", justifyContent: "flex-end" }}>
-          <button data-testid="reveal-toggle" onClick={() => setRevealed((v) => !v)} style={copyButtonStyle}>
-            {revealed ? "Hide secrets" : "Reveal secrets"}
-          </button>
-        </div>
-      )}
-
-      {connectionRows.map((row) => (
-        <div key={row.field} style={rowStyle} data-field={row.field}>
-          <span style={labelStyle}>{row.label}</span>
-          <span style={valueStyle}>{row.value}</span>
-          {row.copyValue !== null && (
-            <button
-              onClick={() => copyToClipboard(row.copyValue ?? "", row.field)}
-              style={copyButtonStyle}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.background = "rgba(255,255,255,0.1)";
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.background = "rgba(255,255,255,0.05)";
-              }}
-            >
-              {copyButtonLabel(copied, row.field)}
-            </button>
-          )}
-        </div>
-      ))}
     </div>
   );
 }
@@ -1179,9 +978,9 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onDeleted, onDel
               onRenamed={onRenamed}
             />
           ) : activeTab === "connection" ? (
-            <ConnectionSection
+            <ConnectTab
               key={service.id}
-              service={service}
+              serviceId={service.id}
               deployments={deploymentsOf(service.id, deployments)}
               loading={loading}
             />

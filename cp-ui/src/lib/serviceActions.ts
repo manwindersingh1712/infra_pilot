@@ -1,5 +1,5 @@
-// Pure helpers for the service details panel: which deployment the Connection
-// tab describes, the connection rows, and the delete dialog's state machine.
+// Pure helpers for the service details panel: which deployment the Connect
+// tab describes, its rows and CLI command, and the delete dialog's state machine.
 // No DOM, no import.meta, so node can run them (scripts/check-api-logic.ts).
 
 import { ApiError, humanizeApiError } from "./errors.ts";
@@ -73,156 +73,137 @@ export function connectionPanelState<T extends DeploymentLike>(deployments: T[])
   return { kind: "none" };
 }
 
-export type PasswordState =
-  | { kind: "loading" }
-  | { kind: "ready"; password: string } // "" = the service has no stored password
-  | { kind: "failed"; message: string };
+// ---- Connect tab (Plan 4 P2-5): GET /services/:id/connect
 
-export interface ConnectionRow {
-  label: string;
-  // What is drawn: masked while the secret is hidden.
+// ConnectVar is one published variable of a managed database (DATABASE_URL,
+// PGHOST, ...). secret marks a value holding the password (the password and
+// the URLs); the API masks them unless asked to reveal.
+export interface ConnectVar {
+  key: string;
   value: string;
-  // What Copy puts on the clipboard (the real value), or null when there is nothing to copy.
-  copyValue: string | null;
-  field: string;
-  // Rows that contain the password, so the tab can mask them together.
   secret: boolean;
 }
 
-const MONGO_PORT = 27017;
-const REDIS_PORT = 6379;
-const POSTGRES_PORT = 5432;
-const MYSQL_PORT = 3306;
+export interface ConnectInfo {
+  serviceType: string;
+  host: string; // the private domain, <slug>.internal
+  port: number;
+  user: string;
+  database: string; // "" when the URL names none (redis, mongodb)
+  hasPassword: boolean;
+  revealed: boolean;
+  variables: ConnectVar[];
+  // The development address on 127.0.0.1 (EXPOSE_MANAGED_PORTS); url is ""
+  // without a password.
+  local: { host: string; port: number; url: string } | null;
+}
 
-// managedPort is the port a managed database listens on inside its network.
-export function managedPort(serviceType: string): number {
-  switch (serviceType) {
-    case "mongodb":
-      return MONGO_PORT;
+export const NO_PASSWORD_TEXT = "Redeploy to generate a password";
+
+// connectPath: masked unless reveal (which the API writes to its audit log).
+export function connectPath(serviceId: string, reveal: boolean): string {
+  return `/services/${safeEncodeURIComponent(serviceId)}/connect${reveal ? "?reveal=true" : ""}`;
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+// parseConnectInfo checks the API answer's shape; null when it is not one.
+export function parseConnectInfo(raw: unknown): ConnectInfo | null {
+  if (!isObj(raw)) return null;
+  const { serviceType, host, port, user, database, hasPassword, revealed, variables, local } = raw;
+  if (typeof serviceType !== "string" || typeof host !== "string" || typeof port !== "number" || typeof user !== "string" ||
+    typeof database !== "string" || typeof hasPassword !== "boolean" || typeof revealed !== "boolean" || !Array.isArray(variables)) return null;
+  const vars: ConnectVar[] = [];
+  for (const v of variables) {
+    if (!isObj(v) || typeof v.key !== "string" || typeof v.value !== "string" || typeof v.secret !== "boolean") return null;
+    vars.push({ key: v.key, value: v.value, secret: v.secret });
+  }
+  let loc: ConnectInfo["local"] = null;
+  if (local !== null && local !== undefined) {
+    if (!isObj(local) || typeof local.host !== "string" || typeof local.port !== "number" || typeof local.url !== "string") return null;
+    loc = { host: local.host, port: local.port, url: local.url };
+  }
+  return { serviceType, host, port, user, database, hasPassword, revealed, variables: vars, local: loc };
+}
+
+export interface ConnectRow {
+  field: string; // the variable's key, or LOCAL_URL
+  label: string;
+  value: string; // what is drawn
+  // What Copy puts on the clipboard; null for a secret whose real value has
+  // not been fetched yet (Copy then asks for the revealed answer first).
+  copyValue: string | null;
+  secret: boolean;
+}
+
+// connectRows lists the variables of the masked answer. A secret is drawn
+// from the revealed answer only when show is set; Copy carries the real value
+// whenever it is known. The 127.0.0.1 URL is not one of them (localUrlRow):
+// it works only from the developer's machine, never from another service
+// (P2-5 PROD-2).
+export function connectRows(masked: ConnectInfo, revealed: ConnectInfo | null, show: boolean): ConnectRow[] {
+  const real = new Map((revealed?.variables ?? []).map((v) => [v.key, v.value]));
+  return masked.variables.map((v) => {
+    if (!v.secret) return { field: v.key, label: v.key, value: v.value, copyValue: v.value, secret: false };
+    const r = real.get(v.key) ?? null;
+    return { field: v.key, label: v.key, value: show && r !== null ? r : v.value, copyValue: r, secret: true };
+  });
+}
+
+// localUrlRow is the development URL on 127.0.0.1 (EXPOSE_MANAGED_PORTS),
+// shown in the Private network card under the mask rule of connectRows; null
+// without a local address or a password.
+export function localUrlRow(masked: ConnectInfo, revealed: ConnectInfo | null, show: boolean): ConnectRow | null {
+  if (!masked.local || !masked.local.url) return null;
+  const r = revealed?.local?.url || null;
+  return { field: "LOCAL_URL", label: "Local URL", value: show && r ? r : masked.local.url, copyValue: r, secret: true };
+}
+
+// noPasswordNotice: the database has no stored password (a Node-era Redis or
+// MongoDB). A redeploy generates one; Redis applies it on every start, the
+// other images only when they create the database on an empty volume, so the
+// notice does not promise more for one that already holds data (P2-5 PROD-4).
+export function noPasswordNotice(serviceType: string): string {
+  const base = `${NO_PASSWORD_TEXT}: the database has no stored password yet, so no connection URL is shown.`;
+  if (serviceType === "redis") return base;
+  return `${base} If it already holds data, the new password will not apply: the image sets it only when it creates the database.`;
+}
+
+// cliHint is the line under the terminal command (P2-5 PROD-3): without a
+// stored password there is nothing in the variables to copy.
+export function cliHint(info: ConnectInfo): string {
+  const where = info.local ? "Runs on this machine." : "Runs from a container on the project network.";
+  return info.hasPassword
+    ? `${where} The client asks for the password: copy it from the variables above.`
+    : `${where} ${NO_PASSWORD_TEXT} first.`;
+}
+
+// cliCommand is the command that opens the database's shell, at the
+// 127.0.0.1 address when there is one. The password is never part of it
+// (P2-4 re-review RR-5): every client asks for it, so it stays out of the
+// shell history and the process list. null for a type without a client.
+export function cliCommand(info: ConnectInfo): string | null {
+  const host = info.local ? info.local.host : info.host;
+  const port = info.local ? info.local.port : info.port;
+  switch (info.serviceType) {
     case "postgres":
-      return POSTGRES_PORT;
+      return `psql -h ${host} -p ${port} -U ${info.user} ${info.database}`;
     case "mysql":
-      return MYSQL_PORT;
+      // 127.0.0.1, not localhost, locally: the client reads localhost as its Unix socket.
+      return `mysql -h ${host} -P ${port} -u ${info.user} -p ${info.database}`;
+    case "redis":
+      return `redis-cli -h ${host} -p ${port} --user ${info.user} --askpass`;
+    case "mongodb":
+      return `mongosh --host ${host} --port ${port} -u ${info.user} --authenticationDatabase admin`;
     default:
-      return REDIS_PORT;
+      return null;
   }
 }
-export const MASK = "••••••••••";
-export const NO_PASSWORD_TEXT = "Redeploy to generate a password";
 
 // safeEncodeURIComponent: encodeURIComponent throws URIError on a lone
 // surrogate; replace those with U+FFFD first so a odd value cannot blank the tab.
 export function safeEncodeURIComponent(v: string): string {
   return encodeURIComponent(v.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD"));
-}
-
-export function connectionHost(serviceId: string): string {
-  return `svc-${serviceId}`;
-}
-
-// buildConnectionUrl: the password is percent-encoded so characters such as
-// "@", ":" or "/" cannot change the URL's meaning. With mask the password is
-// drawn as dots instead.
-export function buildConnectionUrl(serviceType: string, host: string, port: number, password: string, mask = false): string {
-  const pw = mask ? MASK : safeEncodeURIComponent(password);
-  switch (serviceType) {
-    case "mongodb":
-      return `mongodb://admin:${pw}@${host}:${port}/?authSource=admin`;
-    case "postgres":
-      return `postgresql://postgres:${pw}@${host}:${port}/app`;
-    case "mysql":
-      return `mysql://root:${pw}@${host}:${port}/app`;
-    default:
-      return `redis://default:${pw}@${host}:${port}`;
-  }
-}
-
-// shellQuote wraps a value in single quotes for a POSIX shell. encodeURIComponent
-// leaves ' alone, so a password containing one must still not end the quote.
-export function shellQuote(v: string): string {
-  return `'${v.replace(/'/g, `'\\''`)}'`;
-}
-
-// buildConnectionRows lists what to show for a live managed database. Until
-// the password is ready, or when the service has none, no URL row exists, so
-// there is never a copyable URL that cannot authenticate. Secret rows are
-// masked unless revealed; Copy always carries the real value.
-export function buildConnectionRows(
-  serviceType: string,
-  serviceId: string,
-  hostPort: number | null,
-  password: PasswordState,
-  revealed: boolean
-): ConnectionRow[] {
-  const isMongo = serviceType === "mongodb";
-  const port = managedPort(serviceType);
-  const host = connectionHost(serviceId);
-  const plain = (label: string, value: string, field: string): ConnectionRow => ({ label, value, copyValue: value, field, secret: false });
-  const rows: ConnectionRow[] = [plain("Host", host, "host"), plain("Port", String(port), "port")];
-  if (isMongo) rows.push(plain("User", "admin", "user"));
-  if (password.kind === "loading") {
-    rows.push({ label: "Password", value: "Loading…", copyValue: null, field: "password", secret: false });
-    return rows;
-  }
-  if (password.kind === "failed") {
-    rows.push({ label: "Password", value: "Could not load", copyValue: null, field: "password", secret: false });
-    return rows;
-  }
-  const pw = password.password;
-  if (pw === "") {
-    rows.push({ label: "Password", value: NO_PASSWORD_TEXT, copyValue: null, field: "password", secret: false });
-    return rows;
-  }
-  const secret = (label: string, real: string, masked: string, field: string): ConnectionRow => ({
-    label,
-    value: revealed ? real : masked,
-    copyValue: real,
-    field,
-    secret: true,
-  });
-  rows.push(secret("Password", pw, MASK, "password"));
-  const url = buildConnectionUrl(serviceType, host, port, pw);
-  rows.push(secret("URL", url, buildConnectionUrl(serviceType, host, port, pw, true), "url"));
-  let cliUrl = url;
-  let cliMasked = buildConnectionUrl(serviceType, host, port, pw, true);
-  if (hostPort) {
-    const local = buildConnectionUrl(serviceType, "localhost", hostPort, pw);
-    const localMasked = buildConnectionUrl(serviceType, "localhost", hostPort, pw, true);
-    rows.push(secret("Local URL", local, localMasked, "local"));
-    cliUrl = local;
-    cliMasked = localMasked;
-  }
-  if (serviceType === "mysql") {
-    // The mysql client asks for the password (-p): it never goes in an
-    // argument, where other users of the machine could read it. 127.0.0.1,
-    // not localhost: the client reads localhost as its Unix socket.
-    const cli = hostPort ? `mysql -h 127.0.0.1 -P ${hostPort} -u root -p app` : `mysql -h ${host} -P ${port} -u root -p app`;
-    rows.push(plain("CLI", cli, "cli"));
-    return rows;
-  }
-  const tool = isMongo ? "mongosh" : serviceType === "postgres" ? "psql" : "redis-cli -u";
-  rows.push(secret("CLI", `${tool} ${shellQuote(cliUrl)}`, `${tool} ${shellQuote(cliMasked)}`, "cli"));
-  return rows;
-}
-
-export function passwordEnvKey(serviceType: string): string {
-  switch (serviceType) {
-    case "mongodb":
-      return "MONGO_INITDB_ROOT_PASSWORD";
-    case "postgres": // Plan 4 P2-4 (PROD-2, the key only; the URL form is P2-5)
-      return "POSTGRES_PASSWORD";
-    case "mysql":
-      return "MYSQL_ROOT_PASSWORD";
-    default:
-      return "REDIS_PASSWORD";
-  }
-}
-
-// revealKeysPath is the env request that reveals only the named keys; every
-// other value comes back masked. The Connection tab asks for its password key
-// alone, so no other secret of the service is decrypted for it.
-export function revealKeysPath(serviceId: string, keys: string[]): string {
-  return `/services/${encodeURIComponent(serviceId)}/env?reveal=true&keys=${keys.map(encodeURIComponent).join(",")}`;
 }
 
 export type CopyResult = { field: string; ok: boolean } | null;

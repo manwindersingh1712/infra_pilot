@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"infrapilot/internal/gitsrc"
+	"infrapilot/internal/published"
 	"infrapilot/internal/store"
 )
 
@@ -138,4 +139,19 @@ func (a *Activities) systemVars(ctx context.Context, job store.Job) map[string]s
 		public = publicDomainOf(a.Router.RuntimeURL(job.ServiceID))
 	}
 	return SystemVars(job, public, PrivateDomain(job.Slug))
+}
+
+// PublishedVars are the variables a managed database publishes to the other
+// services of its project (Plan 4 P2-5): DATABASE_URL and PG* for postgres,
+// MYSQL_URL and MYSQL* for mysql, REDIS_URL and REDIS* for redis, MONGO_URL
+// and MONGO* for mongodb, with the private domain <slug>.internal as the
+// host and password percent-escaped in the URL. Computed, never stored; an
+// empty map for any other type or without a slug. Without a password the URL
+// and the password are absent. The P2-6 reference resolver reads them.
+func PublishedVars(svc store.Service, password string) map[string]string {
+	out := map[string]string{}
+	for _, v := range published.Vars(svc.ServiceType, svc.Slug, password) {
+		out[v.Key] = v.Value
+	}
+	return out
 }

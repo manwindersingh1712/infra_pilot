@@ -29,10 +29,10 @@ import {
 } from "../src/lib/logStream.ts";
 
 import {
-  DELETE_CLOSED, DELETING_NOTICE, beginDelete, buildConnectionRows, deploymentBadge, revealKeysPath, buildConnectionUrl, cancelDelete,
-  classifyDeleteError, connectedServiceNames, deletePath, failDelete, openDelete, passwordEnvKey,
-  pickConnectionDeployment, MASK, NO_PASSWORD_TEXT, ARM_GUARD_MS, isDeliberateConfirm, safeEncodeURIComponent, connectionPanelState, copyButtonLabel, deploymentsOf, shellQuote,
-  type ConnectionRow, type PasswordState, PURGE_ARMED_LABEL, PURGE_ARM_MS, PURGE_LABEL, disarmPurge, nextFocusIndex, shouldClosePanel, deleteFailedNotice, purgeButtonLabel,
+  DELETE_CLOSED, DELETING_NOTICE, beginDelete, cliCommand, connectPath, connectRows, deploymentBadge, cancelDelete,
+  classifyDeleteError, connectedServiceNames, deletePath, failDelete, openDelete, parseConnectInfo,
+  pickConnectionDeployment, NO_PASSWORD_TEXT, localUrlRow, noPasswordNotice, cliHint, ARM_GUARD_MS, isDeliberateConfirm, safeEncodeURIComponent, connectionPanelState, copyButtonLabel, deploymentsOf,
+  type ConnectInfo, type ConnectRow, PURGE_ARMED_LABEL, PURGE_ARM_MS, PURGE_LABEL, disarmPurge, nextFocusIndex, shouldClosePanel, deleteFailedNotice, purgeButtonLabel,
 } from "../src/lib/serviceActions.ts";
 
 let passed = 0;
@@ -685,90 +685,122 @@ await check("pickConnectionDeployment: newest deployed and not stopped", () => {
   assert.equal(pickConnectionDeployment([d("building", "2026-01-05T00:00:00Z")]), null);
 });
 
-await check("buildConnectionUrl percent-encodes the password", () => {
-  assert.equal(buildConnectionUrl("redis", "svc-a", 6379, "p@ss:w/rd#?"), "redis://default:p%40ss%3Aw%2Frd%23%3F@svc-a:6379");
-  assert.equal(buildConnectionUrl("mongodb", "svc-a", 27017, "a b"), "mongodb://admin:a%20b@svc-a:27017/?authSource=admin");
-  assert.equal(buildConnectionUrl("redis", "svc-a", 6379, ""), "redis://default:@svc-a:6379");
+// ---- Plan 4 P2-5: Connect tab (GET /services/:id/connect)
+
+const connectFixture = (over: Partial<ConnectInfo> = {}): ConnectInfo => ({
+  serviceType: "postgres", host: "db.internal", port: 5432, user: "postgres", database: "app", hasPassword: true, revealed: false,
+  variables: [
+    { key: "DATABASE_URL", value: "postgresql://postgres:********@db.internal:5432/app", secret: true },
+    { key: "PGHOST", value: "db.internal", secret: false },
+    { key: "PGPORT", value: "5432", secret: false },
+    { key: "PGUSER", value: "postgres", secret: false },
+    { key: "PGPASSWORD", value: "********", secret: true },
+    { key: "PGDATABASE", value: "app", secret: false },
+  ],
+  local: null,
+  ...over,
+});
+const revealedFixture = (): ConnectInfo => connectFixture({
+  revealed: true,
+  variables: [
+    { key: "DATABASE_URL", value: "postgresql://postgres:p%40ss@db.internal:5432/app", secret: true },
+    { key: "PGHOST", value: "db.internal", secret: false },
+    { key: "PGPORT", value: "5432", secret: false },
+    { key: "PGUSER", value: "postgres", secret: false },
+    { key: "PGPASSWORD", value: "p@ss", secret: true },
+    { key: "PGDATABASE", value: "app", secret: false },
+  ],
 });
 
-await check("buildConnectionRows: masked by default, Copy carries the real value", () => {
-  const rows = (t: string, port: number | null, pw: PasswordState, rev: boolean) => buildConnectionRows(t, "abc", port, pw, rev);
-  const by = (rs: ConnectionRow[], f: string) => rs.find((r) => r.field === f);
-  const ready = { kind: "ready", password: "s3cr@t" } as const;
-  const hidden = rows("redis", null, ready, false);
-  assert.deepEqual(hidden.map((r) => r.field), ["host", "port", "password", "url", "cli"]);
-  assert.equal(by(hidden, "host")?.value, "svc-abc");
-  assert.equal(by(hidden, "port")?.value, "6379");
-  for (const f of ["password", "url", "cli"]) {
-    const r = by(hidden, f)!;
-    assert.equal(r.secret, true, f);
-    assert.ok(r.value.includes(MASK), f + " shows dots: " + r.value);
-    assert.ok(!r.value.includes("s3cr") && !r.value.includes("%40"), f + " leaks nothing: " + r.value);
+await check("connectPath: masked by default, reveal only when asked", () => {
+  assert.equal(connectPath("s1", false), "/services/s1/connect");
+  assert.equal(connectPath("s1", true), "/services/s1/connect?reveal=true");
+  assert.equal(connectPath("a/b", false), "/services/a%2Fb/connect");
+});
+
+await check("parseConnectInfo accepts the API shape and refuses anything else", () => {
+  const ok = parseConnectInfo(JSON.parse(JSON.stringify(connectFixture({ local: { host: "127.0.0.1", port: 20002, url: "x" } }))));
+  assert.equal(ok?.host, "db.internal");
+  assert.equal(ok?.local?.port, 20002);
+  assert.equal(ok?.variables.length, 6);
+  for (const bad of [null, 3, "x", {}, { ...connectFixture(), variables: "x" }, { ...connectFixture(), variables: [{ key: 1, value: "v", secret: false }] },
+    { ...connectFixture(), port: "5432" }, { ...connectFixture(), local: { host: "h", port: "p", url: "" } }]) {
+    assert.equal(parseConnectInfo(bad), null, JSON.stringify(bad));
   }
-  assert.equal(by(hidden, "url")?.value, `redis://default:${MASK}@svc-abc:6379`);
-  assert.equal(by(hidden, "password")?.copyValue, "s3cr@t");
-  assert.equal(by(hidden, "url")?.copyValue, "redis://default:s3cr%40t@svc-abc:6379");
-  assert.equal(by(hidden, "host")?.secret, false);
-  const shown = rows("redis", null, ready, true);
-  assert.equal(by(shown, "password")?.value, "s3cr@t");
-  assert.equal(by(shown, "url")?.value, "redis://default:s3cr%40t@svc-abc:6379");
-  assert.equal(by(shown, "cli")?.value, "redis-cli -u 'redis://default:s3cr%40t@svc-abc:6379'");
-  assert.equal(by(hidden, "cli")?.copyValue, "redis-cli -u 'redis://default:s3cr%40t@svc-abc:6379'");
-  assert.equal(by(hidden, "cli")?.value, `redis-cli -u 'redis://default:${MASK}@svc-abc:6379'`);
-  const mongo = rows("mongodb", 20001, { kind: "ready", password: "pw" }, true);
-  assert.deepEqual(mongo.map((r) => r.field), ["host", "port", "user", "password", "url", "local", "cli"]);
-  assert.equal(by(mongo, "port")?.value, "27017");
-  assert.equal(by(mongo, "user")?.value, "admin");
-  assert.equal(by(mongo, "local")?.value, "mongodb://admin:pw@localhost:20001/?authSource=admin");
-  assert.equal(by(mongo, "cli")?.value, "mongosh 'mongodb://admin:pw@localhost:20001/?authSource=admin'", "CLI uses the Local URL when there is one");
-  assert.equal(rows("redis", 0, { kind: "ready", password: "x" }, true).some((r) => r.field === "local"), false);
-  assert.equal(passwordEnvKey("redis"), "REDIS_PASSWORD");
-  assert.equal(passwordEnvKey("mongodb"), "MONGO_INITDB_ROOT_PASSWORD");
-  assert.equal(passwordEnvKey("postgres"), "POSTGRES_PASSWORD"); // Plan 4 P2-4
-  assert.equal(passwordEnvKey("mysql"), "MYSQL_ROOT_PASSWORD");
 });
 
-await check("buildConnectionRows: postgres and mysql get their own port, URL and CLI (VER-1)", () => {
-  const ok = { kind: "ready", password: "p@ss" } as PasswordState;
-  const pick = (rs: ReturnType<typeof buildConnectionRows>, f: string) => rs.find((r) => r.field === f);
-  const pg = buildConnectionRows("postgres", "abc", null, ok, true);
-  assert.equal(pick(pg, "port")?.value, "5432");
-  assert.equal(pick(pg, "url")?.copyValue, "postgresql://postgres:p%40ss@svc-abc:5432/app");
-  assert.equal(pick(pg, "cli")?.copyValue, "psql 'postgresql://postgres:p%40ss@svc-abc:5432/app'");
-  const pgLocal = buildConnectionRows("postgres", "abc", 20002, ok, false);
-  assert.equal(pick(pgLocal, "local")?.copyValue, "postgresql://postgres:p%40ss@localhost:20002/app");
-  assert.equal(pick(pgLocal, "cli")?.value, "psql 'postgresql://postgres:••••••••••@localhost:20002/app'");
-  const my = buildConnectionRows("mysql", "abc", null, ok, true);
-  assert.equal(pick(my, "port")?.value, "3306");
-  assert.equal(pick(my, "url")?.copyValue, "mysql://root:p%40ss@svc-abc:3306/app");
-  assert.equal(pick(my, "cli")?.copyValue, "mysql -h svc-abc -P 3306 -u root -p app");
-  const myLocal = buildConnectionRows("mysql", "abc", 20003, ok, false);
-  assert.equal(pick(myLocal, "cli")?.value, "mysql -h 127.0.0.1 -P 20003 -u root -p app");
-  for (const rs of [my, myLocal]) {
-    const cli = pick(rs, "cli");
-    assert.ok(cli && !cli.secret && !cli.copyValue?.includes("p@ss") && !cli.copyValue?.includes("p%40ss"), "the mysql CLI never carries the password");
+await check("connectRows: masked until revealed, Copy of a secret needs the revealed answer", () => {
+  const masked = connectFixture();
+  const hidden = connectRows(masked, null, false);
+  assert.deepEqual(hidden.map((r) => r.field), ["DATABASE_URL", "PGHOST", "PGPORT", "PGUSER", "PGPASSWORD", "PGDATABASE"]);
+  const by = (rs: ConnectRow[], f: string) => rs.find((r) => r.field === f)!;
+  assert.equal(by(hidden, "DATABASE_URL").value, "postgresql://postgres:********@db.internal:5432/app");
+  assert.equal(by(hidden, "DATABASE_URL").copyValue, null, "no real value yet: Copy fetches it");
+  assert.equal(by(hidden, "PGHOST").copyValue, "db.internal");
+  const rev = revealedFixture();
+  const cached = connectRows(masked, rev, false);
+  assert.equal(by(cached, "PGPASSWORD").value, "********", "hidden although known");
+  assert.equal(by(cached, "PGPASSWORD").copyValue, "p@ss");
+  const shown = connectRows(masked, rev, true);
+  assert.equal(by(shown, "DATABASE_URL").value, "postgresql://postgres:p%40ss@db.internal:5432/app");
+  assert.equal(by(shown, "PGPASSWORD").secret, true);
+  assert.equal(by(shown, "PGHOST").secret, false);
+});
+
+await check("localUrlRow: the 127.0.0.1 URL follows the same mask rule, outside the variables (P2-5 PROD-2)", () => {
+  const masked = connectFixture({ local: { host: "127.0.0.1", port: 20002, url: "postgresql://postgres:********@127.0.0.1:20002/app" } });
+  const rev = { ...revealedFixture(), local: { host: "127.0.0.1", port: 20002, url: "postgresql://postgres:p%40ss@127.0.0.1:20002/app" } };
+  assert.equal(connectRows(masked, rev, true).some((r) => r.field === "LOCAL_URL" || r.value.includes("127.0.0.1")), false,
+    "the local URL is not a variable to copy into another service");
+  assert.equal(localUrlRow(masked, null, false)?.copyValue, null);
+  assert.equal(localUrlRow(masked, null, false)?.secret, true);
+  assert.equal(localUrlRow(masked, rev, false)?.value, "postgresql://postgres:********@127.0.0.1:20002/app");
+  assert.equal(localUrlRow(masked, rev, false)?.copyValue, "postgresql://postgres:p%40ss@127.0.0.1:20002/app");
+  assert.equal(localUrlRow(masked, rev, true)?.value, "postgresql://postgres:p%40ss@127.0.0.1:20002/app");
+  assert.equal(localUrlRow(connectFixture({ local: { host: "127.0.0.1", port: 20002, url: "" } }), null, false), null, "no URL without a password");
+  assert.equal(localUrlRow(connectFixture(), null, false), null, "no local address outside development");
+});
+
+await check("connectRows: no password gives no secret row", () => {
+  const none = connectFixture({ hasPassword: false, variables: connectFixture().variables.filter((v) => !v.secret) });
+  assert.equal(connectRows(none, null, true).some((r) => r.secret), false);
+  assert.equal(NO_PASSWORD_TEXT, "Redeploy to generate a password");
+});
+
+await check("noPasswordNotice: promises only what a redeploy does (P2-5 PROD-4)", () => {
+  assert.equal(noPasswordNotice("redis"), "Redeploy to generate a password: the database has no stored password yet, so no connection URL is shown.");
+  for (const t of ["mongodb", "postgres", "mysql"]) {
+    const n = noPasswordNotice(t);
+    assert.ok(n.startsWith(NO_PASSWORD_TEXT + ": the database has no stored password yet"), t);
+    assert.ok(n.includes("If it already holds data, the new password will not apply"), t);
   }
-  // Redis and Mongo are unchanged.
-  assert.equal(pick(buildConnectionRows("redis", "abc", null, ok, true), "cli")?.copyValue, "redis-cli -u 'redis://default:p%40ss@svc-abc:6379'");
-  assert.equal(pick(buildConnectionRows("mongodb", "abc", null, ok, true), "port")?.value, "27017");
 });
 
-await check("buildConnectionRows: loading, failed and no stored password never give a URL row", () => {
-  for (const pw of [{ kind: "loading" }, { kind: "failed", message: "x" }, { kind: "ready", password: "" }] as PasswordState[]) {
-    const rs = buildConnectionRows("mongodb", "abc", 20001, pw, true);
-    assert.deepEqual(rs.map((r) => r.field), ["host", "port", "user", "password"], pw.kind);
-    assert.equal(rs.find((r) => r.field === "password")?.copyValue, null, pw.kind);
+await check("cliHint: points at the password only when there is one (P2-5 PROD-3)", () => {
+  const info = (hasPassword: boolean, local: ConnectInfo["local"]): ConnectInfo => connectFixture({ hasPassword, local });
+  const loc = { host: "127.0.0.1", port: 20002, url: "" };
+  assert.equal(cliHint(info(true, loc)), "Runs on this machine. The client asks for the password: copy it from the variables above.");
+  assert.equal(cliHint(info(true, null)), "Runs from a container on the project network. The client asks for the password: copy it from the variables above.");
+  assert.equal(cliHint(info(false, loc)), "Runs on this machine. Redeploy to generate a password first.");
+  assert.equal(cliHint(info(false, null)), "Runs from a container on the project network. Redeploy to generate a password first.");
+});
+
+await check("cliCommand per type: never the password in the command (P2-4 RR-5)", () => {
+  const base = { hasPassword: true, revealed: true, variables: [], local: null };
+  const info = (serviceType: string, port: number, user: string, database: string, local: ConnectInfo["local"] = null): ConnectInfo =>
+    ({ ...base, serviceType, host: "db.internal", port, user, database, local });
+  assert.equal(cliCommand(info("postgres", 5432, "postgres", "app")), "psql -h db.internal -p 5432 -U postgres app");
+  assert.equal(cliCommand(info("postgres", 5432, "postgres", "app", { host: "127.0.0.1", port: 20002, url: "u" })), "psql -h 127.0.0.1 -p 20002 -U postgres app",
+    "the local address when there is one");
+  assert.equal(cliCommand(info("mysql", 3306, "root", "app")), "mysql -h db.internal -P 3306 -u root -p app");
+  assert.equal(cliCommand(info("mysql", 3306, "root", "app", { host: "127.0.0.1", port: 20003, url: "" })), "mysql -h 127.0.0.1 -P 20003 -u root -p app");
+  assert.equal(cliCommand(info("redis", 6379, "default", "")), "redis-cli -h db.internal -p 6379 --user default --askpass");
+  assert.equal(cliCommand(info("mongodb", 27017, "admin", "")), "mongosh --host db.internal --port 27017 -u admin --authenticationDatabase admin");
+  assert.equal(cliCommand(info("app", 8080, "", "")), null);
+  for (const t of ["postgres", "mysql", "redis", "mongodb"]) {
+    const c = cliCommand({ ...info(t, 1, "u", "d"), variables: revealedFixture().variables }) ?? "";
+    assert.ok(!c.includes("p@ss") && !c.includes("p%40ss"), t);
   }
-  assert.equal(buildConnectionRows("redis", "a", null, { kind: "loading" }, false).at(-1)?.value, "Loading…");
-  assert.equal(buildConnectionRows("redis", "a", null, { kind: "failed", message: "x" }, false).at(-1)?.value, "Could not load");
-  assert.equal(buildConnectionRows("redis", "a", null, { kind: "ready", password: "" }, false).at(-1)?.value, NO_PASSWORD_TEXT);
-});
-
-await check("shellQuote survives a single quote in the password", () => {
-  assert.equal(shellQuote("a b"), "'a b'");
-  assert.equal(shellQuote("it's"), "'it'\\''s'");
-  const rows = buildConnectionRows("redis", "a", null, { kind: "ready", password: "x'y" }, true);
-  assert.equal(rows.find((r) => r.field === "cli")?.value, "redis-cli -u 'redis://default:x'\\''y@svc-a:6379'");
 });
 
 await check("connectionPanelState: live wins, deploying while something is on its way, else none", () => {
@@ -877,8 +909,6 @@ await check("safeEncodeURIComponent replaces lone surrogates instead of throwing
   assert.equal(safeEncodeURIComponent("\uD83D\uDE00"), "%F0%9F%98%80", "a valid pair is kept");
   assert.equal(safeEncodeURIComponent("p@ss/1"), "p%40ss%2F1");
   assert.equal(safeEncodeURIComponent("\uD83D"), "%EF%BF%BD");
-  const rows = buildConnectionRows("redis", "a", null, { kind: "ready", password: "x\uD800y" }, true);
-  assert.equal(rows.find((r) => r.field === "url")?.copyValue, "redis://default:x%EF%BF%BDy@svc-a:6379");
   assert.equal(deletePath("a\uD800", false), "/services/a%EF%BF%BD?purgeData=false");
 });
 
@@ -971,14 +1001,6 @@ await check("repoUrlProblem rejects ssh/git@/file/http and accepts https", () =>
   }
   assert.equal(repoUrlProblem("http://github.com/a/b"), REPO_URL_HTTP_MESSAGE);
   assert.equal(REPO_URL_HINT, "Public https:// URLs only");
-});
-
-await check("revealKeysPath asks only for the named keys", () => {
-  assert.equal(revealKeysPath("s1", ["REDIS_PASSWORD"]), "/services/s1/env?reveal=true&keys=REDIS_PASSWORD");
-  assert.equal(revealKeysPath("s1", ["A", "B"]), "/services/s1/env?reveal=true&keys=A,B");
-  assert.equal(revealKeysPath("a/b", ["K y"]), "/services/a%2Fb/env?reveal=true&keys=K%20y");
-  assert.equal(revealKeysPath("s1", [passwordEnvKey("mongodb")]), "/services/s1/env?reveal=true&keys=MONGO_INITDB_ROOT_PASSWORD");
-  assert.equal(revealKeysPath("s1", [passwordEnvKey("redis")]), "/services/s1/env?reveal=true&keys=REDIS_PASSWORD");
 });
 
 // ---- Plan 4 Task 12: errors

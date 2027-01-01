@@ -105,10 +105,45 @@ func TestReservedEnvKeyManagedTypes(t *testing.T) {
 		{TypePostgres, "MYSQL_ALLOW_EMPTY_PASSWORD", false},
 		{TypeApp, "POSTGRES_HOST_AUTH_METHOD", false},
 		{TypeApp, "MYSQL_ALLOW_EMPTY_PASSWORD", false},
+		// P2-5 STAFF-1: image settings the published variables describe.
+		{TypePostgres, "POSTGRES_USER", true},
+		{TypePostgres, "POSTGRES_DB", true},
+		{TypePostgres, "PGDATA", true},
+		{TypePostgres, "PGPORT", true},
+		{TypeMySQL, "MYSQL_DATABASE", true},
+		{TypeMySQL, "MYSQL_TCP_PORT", true},
+		{TypeMongoDB, "MONGO_INITDB_ROOT_USERNAME", true},
+		{TypeMySQL, "MYSQL_USER", false},
+		{TypeMySQL, "MYSQL_PASSWORD", false},
+		{TypeMongoDB, "MONGO_INITDB_DATABASE", false},
+		{TypeMySQL, "POSTGRES_USER", false},
+		{TypePostgres, "MYSQL_DATABASE", false},
+		{TypeRedis, "POSTGRES_USER", false},
+		{TypeApp, "POSTGRES_USER", false},
+		{TypeApp, "PGDATA", false},
+		{TypeApp, "MONGO_INITDB_ROOT_USERNAME", false},
 	}
 	for _, c := range cases {
 		if got := ReservedEnvKey(c.typ, c.key); got != c.want {
 			t.Errorf("ReservedEnvKey(%s, %s) = %v, want %v", c.typ, c.key, got, c.want)
+		}
+	}
+}
+
+// P2-5 STAFF-1: ManagedSetupEnvKey is exactly the setup part of the reserved
+// set: neither a password key nor an auth switch.
+func TestManagedSetupEnvKey(t *testing.T) {
+	for _, c := range []struct{ typ, key string }{
+		{TypePostgres, "POSTGRES_USER"}, {TypePostgres, "POSTGRES_DB"}, {TypePostgres, "PGDATA"}, {TypePostgres, "PGPORT"},
+		{TypeMySQL, "MYSQL_DATABASE"}, {TypeMySQL, "MYSQL_TCP_PORT"}, {TypeMongoDB, "MONGO_INITDB_ROOT_USERNAME"},
+	} {
+		if !ManagedSetupEnvKey(c.typ, c.key) || ManagedPasswordKey(c.typ, c.key) || AuthDisablingEnvKey(c.typ, c.key) {
+			t.Errorf("ManagedSetupEnvKey(%s, %s): want setup only", c.typ, c.key)
+		}
+	}
+	for _, k := range []string{"POSTGRES_PASSWORD", "POSTGRES_HOST_AUTH_METHOD", "FOO"} {
+		if ManagedSetupEnvKey(TypePostgres, k) {
+			t.Errorf("ManagedSetupEnvKey(postgres, %s) = true", k)
 		}
 	}
 }

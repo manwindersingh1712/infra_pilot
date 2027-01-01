@@ -240,7 +240,7 @@ func TestManagedEnvDropsAuthDisablingVars(t *testing.T) {
 	}
 	for _, typ := range []string{store.TypePostgres, store.TypeMySQL} {
 		buf.Reset()
-		env := managedEnvFor(log, typ, Managed[typ], owner, nil)
+		env := managedEnvFor(log, store.Job{ServiceType: typ, ServiceID: "svc1", DeploymentID: "dep1"}, Managed[typ], owner, nil)
 		for k := range owner {
 			if store.AuthDisablingEnvKey(typ, k) == (env[k] != "") {
 				t.Fatalf("%s: %s kept=%v, want dropped only when auth-disabling for the type", typ, k, env[k] != "")
@@ -255,5 +255,49 @@ func TestManagedEnvDropsAuthDisablingVars(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "MYSQL_ALLOW_EMPTY_PASSWORD") {
 		t.Fatalf("no WARN naming the key: %s", buf.String())
+	}
+	// P2-4 re-review RR-2: the WARN names the service and the deployment.
+	if !strings.Contains(buf.String(), "serviceId=svc1") || !strings.Contains(buf.String(), "deploymentId=dep1") {
+		t.Fatalf("WARN without ids: %s", buf.String())
+	}
+}
+
+// P2-5 STAFF-1: owner variables that would change what the published
+// variables describe (user, database, port, data dir) never reach the
+// container; the image's own value stays. A WARN names the key, the type and
+// the ids, never the value.
+func TestManagedEnvDropsSetupVars(t *testing.T) {
+	var buf strings.Builder
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	owner := map[string]string{
+		"POSTGRES_USER": "owner-user-value", "POSTGRES_DB": "owner-db-value", "PGDATA": "/tmp/owner-pgdata", "PGPORT": "6543",
+		"MYSQL_DATABASE": "owner-db-value", "MYSQL_TCP_PORT": "3307", "MYSQL_USER": "appuser",
+		"MONGO_INITDB_ROOT_USERNAME": "owner-user-value", "FOO": "bar",
+	}
+	for _, typ := range []string{store.TypePostgres, store.TypeMySQL, store.TypeMongoDB, store.TypeRedis} {
+		buf.Reset()
+		m := Managed[typ]
+		env := managedEnvFor(log, store.Job{ServiceType: typ, ServiceID: "svc1", DeploymentID: "dep1"}, m, owner, nil)
+		for k, v := range owner {
+			reserved := store.ManagedSetupEnvKey(typ, k)
+			switch {
+			case reserved && env[k] != m.Env[k]:
+				t.Fatalf("%s: %s = %q, want the image's %q", typ, k, env[k], m.Env[k])
+			case reserved && !strings.Contains(buf.String(), "key="+k):
+				t.Fatalf("%s: no WARN naming %s: %s", typ, k, buf.String())
+			case !reserved && env[k] != v:
+				t.Fatalf("%s: %s = %q, want the owner's %q", typ, k, env[k], v)
+			}
+		}
+		if strings.Contains(buf.String(), "owner-") || strings.Contains(buf.String(), "6543") || strings.Contains(buf.String(), "3307") {
+			t.Fatalf("%s: a value was logged: %s", typ, buf.String())
+		}
+		if typ != store.TypeRedis && (!strings.Contains(buf.String(), "serviceId=svc1") ||
+			!strings.Contains(buf.String(), "deploymentId=dep1") || !strings.Contains(buf.String(), "serviceType="+typ)) {
+			t.Fatalf("%s: WARN without ids: %s", typ, buf.String())
+		}
+	}
+	if owner["POSTGRES_USER"] != "owner-user-value" {
+		t.Fatalf("owner map changed: %v", owner)
 	}
 }

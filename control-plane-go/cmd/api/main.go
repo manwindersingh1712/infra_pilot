@@ -173,6 +173,8 @@ func run(cfg config.Config, logger *slog.Logger) error {
 		Metrics: m, Log: logger, CORSOrigins: cfg.CORSOrigins, DevLogin: cfg.IsDevelopment(),
 		TrustedProxies: cfg.TrustedProxies, Stream: api.StreamConfig{Shutdown: streamCtx},
 		BuildLogsFull: cfg.IsDevelopment(),
+		// GET /services/{id}/connect adds the 127.0.0.1 URL (Plan 4 P2-5).
+		ExposeManagedPorts: cfg.ExposeManagedPorts,
 	})
 	addr := listenAddr(cfg.IsDevelopment(), cfg.APIPort)
 	if cfg.IsDevelopment() {

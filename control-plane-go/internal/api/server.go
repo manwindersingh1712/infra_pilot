@@ -53,6 +53,9 @@ type Deps struct {
 	// SEC-4): defence in depth in front of the worker's summary mode. Lifted
 	// with the worker gate (FS-6).
 	BuildLogsFull bool
+	// ExposeManagedPorts (EXPOSE_MANAGED_PORTS, development only): the
+	// Connect route also returns the managed database's 127.0.0.1 URL.
+	ExposeManagedPorts bool
 }
 
 type Server struct {
@@ -142,6 +145,7 @@ func (s *Server) routes(mux router) {
 	mux.Handle("GET /services/{id}/env", s.private(s.getServiceEnv))
 	mux.Handle("POST /services/{id}/env", s.private(s.setServiceEnv))
 	mux.Handle("DELETE /services/{id}/env/{key}", s.private(s.deleteServiceEnv))
+	mux.Handle("GET /services/{id}/connect", s.private(s.getServiceConnect)) // Plan 4 P2-5
 	// Plan 4 Task 11: settings and the detect preview. The detect POST may
 	// start a clone and `railpack prepare` on the worker, so it has its own
 	// per-user bucket (6/min).

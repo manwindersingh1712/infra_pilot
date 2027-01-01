@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -138,6 +139,7 @@ func TestReleaseAliasReconnect(t *testing.T) {
 	}
 
 	// Cancelled between disconnect and connect, connect fails once: retried and done.
+	// RR-1: the connect runs must get a context the cancel did not end.
 	ctx, cancel := context.WithCancel(context.Background())
 	connects := 0
 	r := &testutil.FakeRunner{Handle: func(c testutil.Call) (string, error) {
@@ -154,9 +156,13 @@ func TestReleaseAliasReconnect(t *testing.T) {
 		}
 		return "", nil
 	}}
-	got, err := newDocker(r).ReleaseAlias(ctx, "net", "api.internal", "cmsvcsvcsvcsvcsvcsvcsvc01")
+	cr := &ctxRunner{Runner: r}
+	got, err := newDocker(cr).ReleaseAlias(ctx, "net", "api.internal", "cmsvcsvcsvcsvcsvcsvcsvc01")
 	if err != nil || !slices.Equal(got, []string{ctrA}) || connects != 2 {
 		t.Fatalf("retry: released %v, err %v, connects %d", got, err, connects)
+	}
+	if errs := cr.errsFor("connect"); len(errs) != 2 || errs[0] != nil || errs[1] != nil {
+		t.Fatalf("connect ran on a done context: %v", errs)
 	}
 
 	// Always failing: an error naming the container and the manual command.
@@ -190,5 +196,108 @@ func TestReleaseAliasReconnect(t *testing.T) {
 	got, err = newDocker(r).ReleaseAlias(context.Background(), "net", "api.internal", "cmsvcsvcsvcsvcsvcsvcsvc01")
 	if err != nil || len(got) != 0 {
 		t.Fatalf("not connected: %v %v", got, err)
+	}
+}
+
+// ctxRunner records ctx.Err() of the context each `docker network <verb>`
+// run receives (testutil.FakeRunner ignores its context; P2-3 RR-1).
+type ctxRunner struct {
+	Runner
+	mu   sync.Mutex
+	errs map[string][]error
+}
+
+func (c *ctxRunner) Run(ctx context.Context, dir, name string, args ...string) (string, error) {
+	if len(args) > 1 && args[0] == "network" {
+		c.mu.Lock()
+		if c.errs == nil {
+			c.errs = map[string][]error{}
+		}
+		c.errs[args[1]] = append(c.errs[args[1]], ctx.Err())
+		c.mu.Unlock()
+	}
+	return c.Runner.Run(ctx, dir, name, args...)
+}
+
+func (c *ctxRunner) errsFor(verb string) []error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.errs[verb])
+}
+
+// P2-3 RR-2: the disconnect itself must not run on the activity's context (a
+// cancel landing while it is in flight would kill the CLI after the daemon
+// may have applied it, with no reconnect), and a disconnect that fails in an
+// unexpected way is followed by a reconnect, so the container is never left
+// off its network. "already exists" (it was still connected) counts as done.
+func TestReleaseAliasDisconnectDetached(t *testing.T) {
+	old := reconnectBackoff
+	reconnectBackoff = time.Millisecond
+	t.Cleanup(func() { reconnectBackoff = old })
+	holder := func(c testutil.Call) (string, bool) {
+		switch c.Args[0] {
+		case "ps":
+			return ctrA + "\n", true
+		case "inspect":
+			return "cmoldoldoldoldoldoldold01\t{\"net\":{\"Aliases\":[\"svc-cmoldoldoldoldoldoldold01\",\"api.internal\"]}}\n", true
+		}
+		return "", false
+	}
+
+	// The activity is cancelled just before the disconnect: it still runs on
+	// a live context, and so does the reconnect.
+	ctx, cancel := context.WithCancel(context.Background())
+	r := &testutil.FakeRunner{Handle: func(c testutil.Call) (string, error) {
+		if out, ok := holder(c); ok {
+			if c.Args[0] == "inspect" {
+				cancel()
+			}
+			return out, nil
+		}
+		return "", nil
+	}}
+	cr := &ctxRunner{Runner: r}
+	got, err := newDocker(cr).ReleaseAlias(ctx, "net", "api.internal", "cmsvcsvcsvcsvcsvcsvcsvc01")
+	if err != nil || !slices.Equal(got, []string{ctrA}) {
+		t.Fatalf("released %v, err %v", got, err)
+	}
+	if d, c := cr.errsFor("disconnect"), cr.errsFor("connect"); len(d) != 1 || d[0] != nil || len(c) != 1 || c[0] != nil {
+		t.Fatalf("disconnect ctx errs %v, connect ctx errs %v", d, c)
+	}
+
+	// An unexpected disconnect error (the CLI died, the daemon may have
+	// applied it): the reconnect still runs and the error is returned.
+	connects := 0
+	r = &testutil.FakeRunner{Handle: func(c testutil.Call) (string, error) {
+		if out, ok := holder(c); ok {
+			return out, nil
+		}
+		if c.Args[1] == "disconnect" {
+			return "", errors.New("signal: killed")
+		}
+		connects++
+		return "", nil
+	}}
+	_, err = newDocker(r).ReleaseAlias(context.Background(), "net", "api.internal", "cmsvcsvcsvcsvcsvcsvcsvc01")
+	if err == nil || !strings.Contains(err.Error(), "signal: killed") || connects != 1 {
+		t.Fatalf("unexpected disconnect error: err %v, connects %d", err, connects)
+	}
+
+	// Still connected after all: the connect answers "already exists", which
+	// is done (one try, no ERROR path); the disconnect error is returned.
+	connects = 0
+	r = &testutil.FakeRunner{Handle: func(c testutil.Call) (string, error) {
+		if out, ok := holder(c); ok {
+			return out, nil
+		}
+		if c.Args[1] == "disconnect" {
+			return "", errors.New("signal: killed")
+		}
+		connects++
+		return "", errors.New("Error response from daemon: endpoint with name cp-x already exists in network net")
+	}}
+	_, err = newDocker(r).ReleaseAlias(context.Background(), "net", "api.internal", "cmsvcsvcsvcsvcsvcsvcsvc01")
+	if err == nil || !strings.Contains(err.Error(), "signal: killed") || strings.Contains(err.Error(), "by hand") || connects != 1 {
+		t.Fatalf("already connected: err %v, connects %d", err, connects)
 	}
 }

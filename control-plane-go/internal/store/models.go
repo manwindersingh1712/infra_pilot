@@ -221,11 +221,33 @@ func IsSystemVarKey(key string) bool {
 }
 
 // ReservedEnvKey reports whether key holds the generated password of a managed
-// service of the given type, or is one of the image switches that would turn
-// that database's authentication off (AuthDisablingEnvKey, review SEC-2).
-// Non-managed services may use the same names.
+// service of the given type, is one of the image switches that would turn
+// that database's authentication off (AuthDisablingEnvKey, review SEC-2), or
+// is an image setting the published variables describe (ManagedSetupEnvKey,
+// P2-5 STAFF-1). Non-managed services may use the same names.
 func ReservedEnvKey(serviceType, key string) bool {
-	return ManagedPasswordKey(serviceType, key) || AuthDisablingEnvKey(serviceType, key)
+	return ManagedPasswordKey(serviceType, key) || AuthDisablingEnvKey(serviceType, key) ||
+		ManagedSetupEnvKey(serviceType, key)
+}
+
+// ManagedSetupEnvKey reports whether key is an image variable of a managed
+// database that would change what its published variables (the Connect tab,
+// later ${{db.VAR}} references) describe: the user, the database, the port,
+// or, for postgres, where the data lives (a PGDATA outside the volume is lost
+// on the next deploy). P2-5 STAFF-1. The API refuses to set one; the worker
+// drops a Node-era row, so the image's value (workflows.Managed) holds.
+// MySQL's MYSQL_USER/MYSQL_PASSWORD stay settable: they add a second user and
+// change neither root nor the database that is published.
+func ManagedSetupEnvKey(serviceType, key string) bool {
+	switch serviceType {
+	case TypePostgres:
+		return key == "POSTGRES_USER" || key == "POSTGRES_DB" || key == "PGDATA" || key == "PGPORT"
+	case TypeMySQL:
+		return key == "MYSQL_DATABASE" || key == "MYSQL_TCP_PORT"
+	case TypeMongoDB:
+		return key == "MONGO_INITDB_ROOT_USERNAME"
+	}
+	return false
 }
 
 // AuthDisablingEnvKey reports whether key is an image variable that would let

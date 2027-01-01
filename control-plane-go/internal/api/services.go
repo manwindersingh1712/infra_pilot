@@ -422,8 +422,8 @@ func (s *Server) getServiceEnv(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	reveal := q.Get("reveal") == "true"
-	// keys=A,B narrows a reveal to those keys (the Connection tab asks for the
-	// password key only). Without a keys parameter every value is revealed.
+	// keys=A,B narrows a reveal to those keys. Without a keys parameter every
+	// value is revealed.
 	var only map[string]bool
 	if _, filtered := q["keys"]; reveal && filtered {
 		var ok bool

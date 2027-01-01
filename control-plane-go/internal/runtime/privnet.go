@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -90,9 +91,17 @@ func (d Docker) ReleaseAlias(ctx context.Context, network, alias, keepServiceID 
 			args = append(args, "--alias", a)
 		}
 		args = append(args, network, id)
-		if _, err := d.R.Run(ctx, "", "docker", "network", "disconnect", network, id); err != nil {
+		if err := d.disconnect(ctx, network, id); err != nil {
 			if errContains(err, "no such") || errContains(err, "is not connected") {
 				continue
+			}
+			// The CLI failed in an unexpected way (killed, timed out): the
+			// daemon may have applied the disconnect anyway, so reconnect
+			// before failing the attempt (P2-3 RR-2). A container that is
+			// still connected answers "already exists", which reconnect
+			// counts as done.
+			if rerr := d.reconnect(ctx, owner, id, args); rerr != nil {
+				return nil, errors.Join(err, rerr)
 			}
 			return nil, err
 		}
@@ -102,6 +111,17 @@ func (d Docker) ReleaseAlias(ctx context.Context, network, alias, keepServiceID 
 		released = append(released, id)
 	}
 	return released, nil
+}
+
+// disconnect runs `docker network disconnect` detached from ctx's cancel,
+// with its own timeout (P2-3 RR-2): a teardown cancel or the activity
+// deadline landing while it is in flight would kill the CLI after the daemon
+// may already have disconnected the container, and nothing would reconnect it.
+func (d Docker) disconnect(ctx context.Context, network, id string) error {
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reconnectTimeout)
+	defer cancel()
+	_, err := d.R.Run(dctx, "", "docker", "network", "disconnect", network, id)
+	return err
 }
 
 // reconnect runs `docker <args>` (network connect) after the container was
@@ -121,7 +141,9 @@ func (d Docker) reconnect(ctx context.Context, owner, id string, args []string) 
 			case <-time.After(reconnectBackoff):
 			}
 		}
-		if _, err = d.R.Run(rctx, "", "docker", args...); err == nil || errContains(err, "no such") {
+		// "no such": the container or network is gone, nothing to restore;
+		// "already exists": it is still connected (RR-2).
+		if _, err = d.R.Run(rctx, "", "docker", args...); err == nil || errContains(err, "no such") || errContains(err, "already exists") {
 			return nil
 		}
 	}

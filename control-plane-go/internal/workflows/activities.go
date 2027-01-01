@@ -904,7 +904,7 @@ func (a *Activities) runContainer(ctx context.Context, in RunInput) (RunResult, 
 			// Defence in depth: never start a managed DB without auth.
 			return RunResult{}, temporal.NewNonRetryableApplicationError("managed_password_empty", "PasswordMissing", nil)
 		}
-		spec.Env = managedEnvFor(a.Log, job.ServiceType, m, env, a.systemVars(ctx, job))
+		spec.Env = managedEnvFor(a.Log, job, m, env, a.systemVars(ctx, job))
 		if a.Cfg.ExposeManagedPorts {
 			if spec.PublishPort, err = a.allocatePort(ctx); err != nil {
 				return RunResult{}, err
@@ -1013,19 +1013,29 @@ func managedEnv(m ManagedImage, env, sys map[string]string) map[string]string {
 }
 
 // managedEnvFor is managedEnv without the owner variables that would turn the
-// database's authentication off (store.AuthDisablingEnvKey, review SEC-2).
-// The API refuses to set them; a row written before that is dropped here
-// with a WARN naming the key, never its value.
-func managedEnvFor(log *slog.Logger, serviceType string, m ManagedImage, env, sys map[string]string) map[string]string {
+// database's authentication off (store.AuthDisablingEnvKey, review SEC-2) or
+// change what its published variables describe (store.ManagedSetupEnvKey,
+// P2-5 STAFF-1: the image's value holds). The API refuses to set them; a row
+// written before that is dropped here with a WARN naming the key, the type,
+// the service and the deployment (P2-4 re-review RR-2), never the value.
+func managedEnvFor(log *slog.Logger, job store.Job, m ManagedImage, env, sys map[string]string) map[string]string {
 	var kept map[string]string
 	for k := range env {
-		if store.AuthDisablingEnvKey(serviceType, k) {
-			if kept == nil {
-				kept = maps.Clone(env)
-			}
-			delete(kept, k)
-			log.Warn("managed database: dropped a variable that would turn authentication off", "key", k, "serviceType", serviceType)
+		msg := ""
+		switch {
+		case store.AuthDisablingEnvKey(job.ServiceType, k):
+			msg = "managed database: dropped a variable that would turn authentication off"
+		case store.ManagedSetupEnvKey(job.ServiceType, k):
+			msg = "managed database: dropped a variable that would change its published connection settings"
+		default:
+			continue
 		}
+		if kept == nil {
+			kept = maps.Clone(env)
+		}
+		delete(kept, k)
+		log.Warn(msg, "key", k, "serviceType", job.ServiceType,
+			"serviceId", job.ServiceID, "deploymentId", job.DeploymentID)
 	}
 	if kept != nil {
 		env = kept

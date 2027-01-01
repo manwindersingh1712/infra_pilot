@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"infrapilot/internal/published"
 	"infrapilot/internal/store"
 )
 
@@ -328,5 +329,39 @@ func TestSystemVarsWinTheMerge(t *testing.T) {
 	}
 	if owner["INFRAPILOT_SERVICE_ID"] != "spoof" {
 		t.Fatal("caller's map modified")
+	}
+}
+
+// Plan 4 P2-5: PublishedVars are the published package's variables as a map,
+// and that package agrees with the image each managed type runs (port, user,
+// database), so the URL the Connect tab shows is the one the container answers.
+func TestPublishedVars(t *testing.T) {
+	svc := store.Service{ServiceType: store.TypePostgres, Slug: "db"}
+	got := PublishedVars(svc, "p@ss") // gitleaks:allow
+	if got["DATABASE_URL"] != "postgresql://postgres:p%40ss@db.internal:5432/app" || got["PGPASSWORD"] != "p@ss" || len(got) != 6 {
+		t.Fatalf("postgres: %v", got)
+	}
+	if got := PublishedVars(store.Service{ServiceType: store.TypeApp, Slug: "api"}, "x"); len(got) != 0 {
+		t.Fatalf("app: %v", got)
+	}
+	if got := PublishedVars(store.Service{ServiceType: store.TypeRedis, Slug: "r"}, ""); got["REDIS_URL"] != "" || got["REDISHOST"] != "r.internal" {
+		t.Fatalf("no password: %v", got)
+	}
+	for typ, m := range Managed {
+		if published.PortNumber(typ) != m.Port {
+			t.Errorf("%s: published port %d, image port %d", typ, published.PortNumber(typ), m.Port)
+		}
+		if typ == store.TypeMongoDB && published.User(typ) != m.Env["MONGO_INITDB_ROOT_USERNAME"] {
+			t.Errorf("mongo user %q", published.User(typ))
+		}
+		if typ == store.TypePostgres && (published.User(typ) != m.Env["POSTGRES_USER"] || published.Database(typ) != m.Env["POSTGRES_DB"]) {
+			t.Errorf("postgres user/db %q %q", published.User(typ), published.Database(typ))
+		}
+		if typ == store.TypeMySQL && published.Database(typ) != m.Env["MYSQL_DATABASE"] {
+			t.Errorf("mysql db %q", published.Database(typ))
+		}
+	}
+	if PrivateDomain("api") != published.PrivateDomain("api") || PrivateDomain("") != "" {
+		t.Error("private domains differ")
 	}
 }

@@ -703,6 +703,44 @@ func TestManagedPasswordKeysAreReserved(t *testing.T) {
 	}
 }
 
+// P2-5 STAFF-1: the managed images' settings the published variables
+// describe (user, database, port, data dir) cannot be set: 400
+// reserved_env_var, nothing stored. A row written before can still be
+// deleted, and the names stay ordinary on other types.
+func TestManagedSetupKeysAreReserved(t *testing.T) {
+	hs := newHarness(t)
+	ctx := context.Background()
+	for _, c := range []struct{ typ, key string }{
+		{store.TypePostgres, "POSTGRES_USER"}, {store.TypePostgres, "POSTGRES_DB"}, {store.TypePostgres, "PGDATA"},
+		{store.TypePostgres, "PGPORT"}, {store.TypeMySQL, "MYSQL_DATABASE"}, {store.TypeMySQL, "MYSQL_TCP_PORT"},
+		{store.TypeMongoDB, "MONGO_INITDB_ROOT_USERNAME"},
+	} {
+		f := testutil.Seed(t, hs.st, c.typ)
+		tok := hs.token(f.UserID)
+		base := "/services/" + f.ServiceID + "/env"
+		rec := hs.do("POST", base, tok, map[string]any{"key": c.key, "value": "other"})
+		expectStatus(t, rec, 400)
+		expectBody(t, rec, `{"error":"reserved_env_var"}`)
+		if raw, _ := hs.st.EnvMap(ctx, f.ServiceID); raw[c.key] != "" {
+			t.Fatalf("%s %s stored: %q", c.typ, c.key, raw[c.key])
+		}
+		if _, err := hs.st.UpsertEnvVar(ctx, f.ServiceID, c.key, "enc:v1:old"); err != nil {
+			t.Fatal(err)
+		}
+		expectStatus(t, hs.do("DELETE", base+"/"+c.key, tok, nil), 200)
+		if raw, _ := hs.st.EnvMap(ctx, f.ServiceID); raw[c.key] != "" {
+			t.Fatalf("%s %s not deleted", c.typ, c.key)
+		}
+	}
+	// MySQL's optional extra user does not change what is published.
+	f := testutil.Seed(t, hs.st, store.TypeMySQL)
+	expectStatus(t, hs.do("POST", "/services/"+f.ServiceID+"/env", hs.token(f.UserID), map[string]any{"key": "MYSQL_USER", "value": "appuser"}), 200)
+	f = testutil.Seed(t, hs.st, store.TypeApp)
+	for _, key := range []string{"POSTGRES_USER", "PGDATA", "MYSQL_DATABASE", "MONGO_INITDB_ROOT_USERNAME"} {
+		expectStatus(t, hs.do("POST", "/services/"+f.ServiceID+"/env", hs.token(f.UserID), map[string]any{"key": key, "value": "mine"}), 200)
+	}
+}
+
 // Plan 4 P2-2: INFRAPILOT_ names are system variables. Writing one answers
 // 400 reserved_variable on every service type, in any letter case; nothing is
 // stored. A Node-era row with the prefix can still be deleted (the worker

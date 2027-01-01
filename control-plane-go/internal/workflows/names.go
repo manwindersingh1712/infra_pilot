@@ -2,7 +2,10 @@
 // deployments, their activities, and the starter used by the outbox.
 package workflows
 
-import "infrapilot/internal/store"
+import (
+	"infrapilot/internal/published"
+	"infrapilot/internal/store"
+)
 
 const TaskQueue = "deployments"
 
@@ -13,13 +16,9 @@ func NetworkName(projectID string) string         { return "cp-proj-" + projectI
 func VolumeName(serviceID string) string          { return "cp-vol-" + serviceID }
 
 // PrivateDomain is a service's name on its project network (P2-1 ruling:
-// "<slug>.internal"; P2-3: a network alias of every deployment), or "" without a slug.
-func PrivateDomain(slug string) string {
-	if slug == "" {
-		return ""
-	}
-	return slug + ".internal"
-}
+// "<slug>.internal"; P2-3: a network alias of every deployment), or "" without
+// a slug. The published variables (P2-5) use the same host.
+func PrivateDomain(slug string) string { return published.PrivateDomain(slug) }
 
 // DetectWorkflowID is the workflow of one detect run (Plan 4 Task 11).
 func DetectWorkflowID(runID string) string { return "detect-" + runID }
@@ -45,8 +44,8 @@ type ManagedImage struct {
 	Tmpfs       []string // image-declared VOLUME paths we do not persist (no anonymous volumes)
 	CapAdd      []string // capabilities added back after --cap-drop ALL, verified against the real image
 	// ReadyCmd, when set, runs in the container (docker exec) after the TCP
-	// probe answers, until it exits 0 (Plan 4 P2-4). A secret it needs is
-	// expanded by sh inside the container, never written into the argv.
+	// probe answers, until it exits 0 (Plan 4 P2-4). It runs argv-only (no
+	// shell) and must not need a secret (review SEC-1).
 	ReadyCmd []string
 }
 

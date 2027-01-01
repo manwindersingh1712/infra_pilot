@@ -148,7 +148,7 @@ Needs `cloudflared` (`brew install cloudflared`) and the API running on `127.0.0
    curl -s -o /dev/null -w '%{http_code}\n' -X POST "$T/webhooks/github"    # 401 (unsigned: reached the API, refused)
    ```
 4. **Turn the webhook on:** the App's **General** page > **Webhook**: tick **Active**, Webhook URL `https://<random>.trycloudflare.com/webhooks/github`, Webhook secret = your `GITHUB_WEBHOOK_SECRET` (if not set yet), **Save changes**. On **Permissions & events** check that **Push** is ticked (tick it and save if not).
-5. Push one commit to the private repo's deploy branch. On the App's **Advanced** page, **Recent Deliveries** shows the `push` delivery with response `202`; Infra Pilot shows a new deployment "Push by @you".
+5. Push one commit to the private repo's deploy branch. On the App's **Advanced** page, **Recent Deliveries** shows the `push` delivery with response `202`; Infra Pilot shows a new deployment "Push by you".
 6. **Turn the webhook off:** **General** > **Webhook**: untick **Active**, **Save changes**.
 7. Stop the tunnel (Ctrl-C in terminal 2) and the proxy (Ctrl-C in terminal 1). `curl "$T/webhooks/github"` no longer reaches anything.
 
@@ -164,13 +164,13 @@ Tell the orchestrator which one, never the value. The gate's gitleaks run covers
   3. **Delete** the old key at once, on the same page.
   4. Replace the file at the same path (`chmod 600`), restart the API and worker, and check that both log `github app authenticated`.
   5. **General** > **Webhook**: **Active** must be off as you left it, the URL empty or one of yours, SSL verification enabled. Set a new webhook secret there and in `.env` (`openssl rand -hex 32`), and restart the API.
-  6. An hour after step 3 the old tokens have expired: **unsuspend** the installation.
+  6. An hour after step 3 the old tokens have expired: **unsuspend** the installation. Pushes made meanwhile are not deployed by themselves: deploy those services by hand.
 - **Client secret**: **Generate a new client secret**, put it in `.env`, restart the API, delete the old secret.
 - **Webhook secret**: `openssl rand -hex 32`, set it in the App and in `.env`, restart the API.
 
 ## Production App
 
-Created at the first VM deploy, not before, and only when the other GATE-SEC-2 prerequisites are met (per-owner builders, the host egress firewall, an auth-free `DOCKER_CONFIG` for buildx, quotas: backlog, "GATE-SEC-2"). It is a second App with its own key and secrets; never reuse the dev App's. `dcp` is the alias of `prod-compose.md`; run it from `control-plane-go/`.
+Created at the first VM deploy, not before, and only when the other GATE-SEC-2 prerequisites are met (per-owner builders, the host egress firewall, an auth-free `DOCKER_CONFIG` for buildx, quotas: backlog, "GATE-SEC-2") and SEC-Q1 is closed (`railpack prepare` runs as the worker's user and could read the App key; refuse `:` in package and version strings and sandbox `prepare`). It is a second App with its own key and secrets; never reuse the dev App's. `dcp` is the alias of `prod-compose.md`; run it from `control-plane-go/`.
 
 ### Create it
 
@@ -258,7 +258,7 @@ The client secret works like the key: GitHub keeps two, so generate a new one, c
   3. **Delete** the old key at once, on the same page.
   4. Install the new file over both copies and `dcp restart api worker` (steps 2 to 4 of "Rotate the private key").
   5. **General** > **Webhook**: **Active** on, the URL exactly `https://API_HOST/webhooks/github`, SSL verification enabled. Then set a new webhook secret even if all three are right ("Rotate the webhook secret"): the holder of the key could have set one they know.
-  6. An hour after step 3 the old tokens have expired: **unsuspend** the installation.
+  6. An hour after step 3 the old tokens have expired: **unsuspend** the installation. Pushes made meanwhile are not deployed by themselves: deploy those services by hand.
   7. Look at the account's or organisation's security log for clones you do not know, and treat secrets committed to those repositories as leaked too. If the webhook had been changed, the pushes since then went elsewhere: deploy the affected services by hand.
 - **Webhook secret:** rotate it. Whoever had it could make a linked service with auto-deploy on deploy any commit GitHub serves for its repository (for a public repository that can include a commit from someone's fork), at most 20 per 10 minutes and installation, or mark an installation suspended or removed. They could not read code with it. Check the commits of the deployments marked as pushes, and reconnect GitHub if services lost their link.
 - **Client secret:** rotate it. Alone it gives no access; it needs a user's one-time code.

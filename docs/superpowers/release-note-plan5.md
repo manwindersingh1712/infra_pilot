@@ -19,12 +19,13 @@ Private repositories, a repository picker and deploy on push, through a GitHub A
 - A push to a service's branch deploys that commit. It is on for services created from the picker, unless you untick it there, and off for a service you link later; change it under Settings > Source. It works for services that Infra Pilot builds from a repository (older Docker services: switch them to auto-detect first).
 - The deployment shows the commit, its message, who made it and a link to it on GitHub.
 - Put `[skip ci]`, `[ci skip]`, `[no ci]`, `[skip deploy]`, `[deploy skip]` or `***NO_CI***` in the last commit's message to push without deploying. GitHub's `[skip actions]` and `skip-checks: true` do not count.
-- When you push several times quickly, a push that is still waiting is replaced by the newer one, and an older commit never goes live after a newer one. The replaced deployment ends as failed with "Superseded by a newer push (…)". A deployment you start by hand is never replaced.
+- When you push several times quickly, a push that is still waiting is replaced by the newer one, and an older commit never goes live after a newer one. The replaced deployment ends as failed with "Superseded by a newer push (…)". A deployment you start by hand is replaced only when a commit pushed after it is already live. A push that is still waiting is not deployed if you turn auto-deploy off, or change the branch or the repository, in the meantime.
 - Pushing a commit that already had a deployment from an earlier push (for example a force push back to it) does not deploy it again, even when that deployment failed. Deploy it by hand.
 - At most 20 pushes per connected account are deployed in 10 minutes.
 
 **When access goes away**
 - After you disconnect, uninstall the App, or remove a repository from it, the running version keeps serving. The next deploy fails with "Infra Pilot can no longer read this repository on GitHub. Reconnect it in Settings > Source." A build that already has the code finishes.
+- Pushes made while the App is suspended or disconnected are not deployed later. Push again or deploy by hand.
 
 **Known gaps**
 - Git submodules are not fetched with your GitHub access, so private submodules do not work.
@@ -44,3 +45,5 @@ Private repositories, a repository picker and deploy on push, through a GitHub A
 7. **At startup** both binaries log `githubApp` (id, slug, key fingerprint, `set`/`unset` per secret) and then `github app authenticated`, or an ERROR with what to check. GitHub being down never stops them. Metric: `cp_github_webhooks_total{event,outcome}`.
 8. **Webhook deliveries** are kept 7 days. If you ever purge old deployments, keep the commit ids of push deployments: the protection against replayed webhooks reads them.
 9. **Rotation and leaks:** runbook, "Rotate the private key", "Rotate the webhook secret", "A leaked production key or secret".
+10. **Going back:** keep migration 00008 and start the previous binaries. Linked private services cannot build there. Before you upgrade again, unlink every service whose repository URL was changed meanwhile (`githubRepoId` and `githubInstallationId` NULL, `autoDeploy` false): the new worker builds the repository the link names and writes its URL back.
+11. **The App key and untrusted repositories:** `railpack prepare` runs as the worker's user, and whether a repository's version or package strings can make mise run plugin code there is an open item (SEC-Q1). Until it is closed, build only repositories you trust on a machine that holds the key.

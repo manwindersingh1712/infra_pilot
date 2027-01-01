@@ -1052,3 +1052,10 @@ Review: `plan5/task-6-review.md`. Part B (Task 4 fixes) is approved.
 ## 2027-01-01 Plan 5 Task 8 ruling (orchestrator)
 
 - **Two host copies of the GitHub App key** (`GITHUB_APP_API_KEY_FILE` owned by 65532, `GITHUB_APP_WORKER_KEY_FILE` owned by root, both 0400): accepted. One file would need `CAP_DAC_READ_SEARCH` on the worker, which also opens other host files.
+
+## 2027-01-01 Plan 5 gate rulings (orchestrator, acting for the CTO)
+Gate review: `review/plan5/gate-review.md`, GO WITH CONDITIONS.
+- **G-1: fix, Q1 amended.** A manual deployment of the branch tip loses to a newer push that is `deployed`. It does not lose to one that is `deploying`: it waits (`ClaimBusy`), because that push may fail. A manual deployment that names a commit never loses, so rollbacks still run.
+- **G-3: fix.** The settings transaction fails queued pushes when auto-deploy goes off or the branch or repository link changes. Building rows finish, as for a revocation.
+- **G-2: SEC-Q1 joins the prerequisites** of the first VM deploy and of a second user (GATE-SEC-2), because the process it is about can read the GitHub App key. The decision of 2026-12-31 (refuse `:`, sandbox `prepare`) is not built yet.
+- **G-4, G-7: documented** in the release note and the runbook. **G-5, G-6:** fixed in the UI with the closing review's findings.

@@ -110,3 +110,50 @@ Survivors: T1-5.
 - Staff: RESULT: CHANGES REQUESTED (1 medium: T1-1; 4 low: T1-3, T1-4, T1-5, T1-6)
 
 Fix T1-1, T1-2, T1-5 and T1-6 in this task's fix round. T1-3 goes to Task 6, T1-4 to the backlog or the CTO.
+
+## Re-review of 1e15175
+
+2027-01-01, combined Security + Staff, isolated worktree at `1e15175`. Testcontainers only, no commits. Probes and mutations were reverted.
+
+### Commands (from `control-plane-go/`)
+- `go test -count=1 -race -p 2 ./internal/store/ ./internal/workflows/ ./internal/api/`: all ok (6.1s, 31.1s, 45.2s; replay tests included)
+- `go vet ./...`: clean. `golangci-lint run`: 0 issues. `gosec -quiet -exclude=G204 ./...`: exit 0. `gitleaks` on the commit: no leaks
+- `govulncheck` not rerun: `go.mod` and `go.sum` are unchanged
+- 12 mutations of the new and previously untested conditions: all killed
+
+### Findings
+| Finding | Status | Reason |
+|---|---|---|
+| T1-1 | closed | The older transaction no longer fails the newer push. Tested with and without a manual deploy in between |
+| T1-2 | closed | `GetJob` and `ServiceGithubAccess` share one owner, removed and suspended check. `SetServiceGithub` refuses a removed or foreign installation |
+| T1-5 | closed | The three surviving mutations are now killed |
+| T1-6 | closed | The `ClaimLost` comment is correct |
+| CTO stale-`deploying` ruling | closed | Same threshold and expression as the busy check; `deployed` always counts |
+
+T1-3 and T1-4 are in `backlog.md`, as agreed.
+
+### Points examined
+- **`<` instead of `<=`: correct.** With `<=`, a newer push that rounds to the same millisecond could be failed. With `<`, an older push in the same millisecond stays queued, and the claim settles it by id. Probed in both claim orders:
+  - Older claims first: it deploys, the newer one waits (`ClaimBusy`), then wins.
+  - Newer claims first: the older one is `ClaimLost`.
+
+  The newest ends up deployed either way; the cost is one extra build. This relies on cuid order following lock order. That holds for one API process; several API hosts with skewed clocks could invert an exact tie. Negligible.
+- **Time zone: safe.** `db.Connect` sets `timezone=UTC` as a startup parameter, which overrides database and role settings. Probed with both set to Asia/Kolkata and America/Los_Angeles: the session stayed UTC and the supersede worked. The column default and `LOCALTIMESTAMP(3)` were equal in 800 transactions, half of them in a non-UTC session.
+- **Link racing disconnect and relink: safe.** In 300 concurrent rounds (A links the service while A disconnects and B links the installation), A's service kept the stored id 288 times. `ServiceGithubAccess` never returned it. The protection is the check on read, so the stored id must never be used directly.
+- **Anonymous clone:** the store always returns the repo id, so "revoked" and "not linked" stay distinct. Nothing consumes the ids yet; Task 5 must enforce the rule (T1-7).
+- **Manual deploys and replay:** no regression. Manual rows are never superseded, there is no workflow command change, and the replay tests pass.
+
+### New finding
+
+#### [T1-7] severity: low (Security, for Task 5; no change to this commit). The plan still allows two unsafe readings
+where: `docs/superpowers/plans/2027-01-01-go-plan5-github.md:90` and `:276`
+
+problem:
+1. Line 90 tells `Detect` to read the ids with `GetService`, which returns the unchecked stored id. That would reopen T1-2 for the detect preview.
+2. Line 276 uses a token only "when `GithubRepoID != 0` and `Tokens != nil`". It does not say what happens to a linked service when the integration is off (`Tokens == nil`); read literally, it clones anonymously.
+
+fix: change line 90 to `ServiceGithubAccess`. State in Task 5 that a repo id without a usable installation or without a token source fails before cloning, with a test for each in build and detect. The CTO picks the error code for the integration-off case. `BuildImage` must take the ids from its own `GetJob` on each attempt, as line 90 already says, not from `LoadJob`'s `Job` in the history.
+
+### Verdicts
+- Security: RESULT: FINDINGS (1 low: T1-7, plan text for Task 5). Nothing blocks this commit.
+- Staff: RESULT: APPROVE

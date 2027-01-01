@@ -1005,3 +1005,22 @@ Follow-ups: GATE-SEC-2 (1)-(4) stay hard prerequisites before a second user or t
   - T2-3: `TokenCache.Invalidate` (Task 2 fix round); Task 4 retries a list call once after a 401 with a cached token; Task 6 invalidates on installation deleted/suspend and repos removed.
   - T2-4: the branches API hides names failing `gitsrc.ValidBranch`, returns `hiddenBranches`, `defaultBranch: null` when the default is invalid (Task 4); the picker says how many are hidden (Task 7).
   - T2-5 (deviation 7): `migrate encrypt-env`/`convert-services` must not fail on `GITHUB_*`; they use a requirement check without the GitHub part, the worker keeps the full one. Task 2 fix round with a `cmd/migrate` test. Other Task 2 deviations accepted; 422 and `GET /repositories/{id}` checked live at the gate.
+- Task 3 review (`review/plan5/task-3-review.md`; checked `internal/api/github.go` `visibleInstallations`, `internal/github/oauth.go` `UserInstallations`; GitHub REST "Installations" docs fetched 2027-01-01):
+  - T3-1: documented: `GET /user/installations` includes installations reachable through repositories where the user is a collaborator; the object has `account.id`/`account.type`/`app_id`/`suspended_at`; user tokens are limited to the App's permissions. Assumed: an org's outside collaborator also sees the org installation; a membership/admin check is impossible with Contents+Metadata (its permissions are not stated). Ruling: User accounts link only when `account.id` == the GitHub user's id (403 by id, skipped in link-all); Organization installations link as CTO-2 accepted, with the exposure closed by keeping every Infra Pilot App "Only on this account"; Enterprise/other accounts skipped. New GATE-SEC-2 (5): before a public App or a second user, org installations need a live-verified admin membership proof (Members: read) and the repo list must be limited to the linking user's access. No schema change. Task 3 fix round.
+  - T3-2: link-all skips installations this user disconnected (row of this user with `removedAt`, webhook removals included); linking by id restores. Task 3 fix round.
+  - T3-3: connect gets its own per-IP bucket `githubConnectLimit` (burst 5, one per 6 s); per-user 10/min stays. Task 3 fix round.
+  - T3-4: links built from `GET /user/installations` (`UserInstallation{ID, AccountID, AccountLogin, AccountType, Suspended}`, filtered by `app_id`); no per-installation calls on connect; T3-5 timeout test in the same round.
+  - T3-6: link-all never 409: 200 + `linked: [ids]` + `skipped: [{installationId, accountLogin, reason}]` (`linked_elsewhere`, `disconnected`, `not_account_owner`, `unsupported_account`); by-id keeps 403/409. UI wording in Task 7.
+  - Task 4: no change; it must not add a linking path or widen the repository list.
+
+## 2027-01-01 Plan 5 Task 4 review rulings (orchestrator)
+
+Review: `plan5/task-4-review.md`. All findings are accepted.
+
+- **T4-1:** the repository and branch lists get a cache of about 60 s per installation (single flight, dropped on disconnect, a webhook event or a 401), pages read at most 4 at a time, and a 4 MiB response cap for the two list calls only. Every other GitHub call keeps the 1 MiB cap.
+- **T4-2:** linking by the stored repository id works after a rename (id equal to the one GitHub returned) and stores the current URL in the same transaction. A new URL sent together with a link to the same repository id keeps auto-deploy. A typed URL that names another owner/name still unlinks; Task 7 says so after the save.
+- **T4-3:** `autoDeploy: true` is refused on any service type other than `app`.
+- **T4-4:** deviation 7 is rejected: one branch is checked with GitHub's single-branch endpoint.
+- **T4-5:** each deployment stores the repository it was queued for, as `owner/name` only (a stored URL can hold credentials), in one nullable column added to migration 00008, which has never been applied outside tests. `commitUrl` is built from it; it is null when the column is null.
+- **T4-6, T4-7:** fixed in the same round (title taken from the first line with visible text, zero-width and tag characters dropped; `truncated` on the lists, `archived` and `empty` on a repository).
+- **T4-8:** the corrected CLAUDE.md text goes in with Task 8.

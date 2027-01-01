@@ -110,3 +110,20 @@ Records, decisions.md and this log may cite pre-squash ids. Map to the commits o
 Plan 5: T0 0ba5b83, T1 df360a9 + fix 1e15175 (re-reviewed, closed), T2 01ca0f1 + fix 9a13082, T3 97b8779. Running: review of T3 + T2 fix (-> plan5/task-3-review.md), T4 (main checkout), T5 (worktree; cherry-pick when done, then review). Then T6 (webhook; needs T4; retry on 40P01, SetLastPush, TokenCache.Invalidate), T7 UI (only AFTER UI Wave 1), T8 + gate. Dev DB is at goose 7: do NOT run API/worker from HEAD on it until the user approves 00008 (backup first, API and worker stopped).
 UI redesign (user-approved 2027-01-01: look, logo A Wing stack, Delete to Settings danger zone, dark only): spec plans/2027-01-01-ui-railway-style.md. Wave 0 running in a worktree (record ui/wave-0.md). Then Wave 1: 4 parallel engineers A pages, B canvas/create, C configuration, D panel (file ownership in spec section 9; merge order A, C, D, B), review + browser walk, new README screenshot (README has none now).
 User actions later: create the dev GitHub App (runbook/github-app.md) before the Plan 5 gate; approve 00008, optional live push through the tunnel, push to origin.
+
+## Checkpoint 2027-01-01, after Plan 5 Task 5 merge
+
+- UI Wave 0 merged (`d99027b`, record `cb42acc`). Wave 1 runs as four parallel workers in worktrees: A pages, B canvas and create, C configuration, D service panel, deployments and logs. Merge order A (any time), C, D, B, with build, lint and check:logic after each; then the brand consistency pass and the CLAUDE.md UI section, the review and browser walk, and a new README screenshot.
+- Plan 5 Task 5 (private clones) merged as `2f549c0`; build, vet and `go test -short ./...` pass on it. Its review is running (`plan5/task-5-review.md`).
+- Plan 5 Task 4 (repo and branch API) is in progress in the main checkout; it must unlink a service whose `repoUrl` changes. The Task 3 review is running.
+- The CLAUDE.md text proposed in `plan5/task-5.md` goes in with Task 8, as the plan says.
+- Task 7 (UI) also needs the codes `github_access_revoked` and `github_unavailable`.
+- Nothing is pushed since `2bee114`. Migration 00008 is not applied to the dev DB (needs approval).
+
+## Checkpoint 2027-01-01, UI Wave 1 merged
+
+- UI: A `b776ad3` + `aa622c3`, C `880dce2`, D `7e1b85d`, B `be79b0a`; 174 logic checks, lint 0 errors, build ok. The consistency pass runs in its own worktree. Then: independent review, browser walk with real data, CLAUDE.md UI section, README screenshot, Plan 5 Task 7.
+- Plan 5: Task 3 fixes `bd28e98`, Task 4 `b78798c`, Task 5 `2f549c0`. Running: Task 4 fix round (`p5-t4fix`), Task 5 fix round R1 to R4 (`agent-a11660b98a9896d51`), Task 6 (`p5-task6`, based on `7e1b85d`).
+- Merge order: Task 5 fixes, Task 4 fixes, then Task 6; `server.go` may conflict. Merge in a clean worktree first, test, then bring it into `go-migration`.
+- CLAUDE.md text collected in the records goes in with Task 8 (Tasks 3, 4, 5, 6) and with the UI consistency merge (UI section).
+- The user is away (afk) and asked to keep working. Still needing the user: pushes, migration 00008 on the dev DB plus restart, the dev GitHub App.

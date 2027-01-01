@@ -8,7 +8,7 @@ import { IMAGE_HINT, defaultImageName, imageProblem } from "../lib/imageRef";
 import { HELP_BRANCH, defaultServiceName } from "../lib/settings";
 import { moveIndex, rankCommands } from "../lib/commands";
 import { isImeKey } from "../lib/ime";
-import { SECRET_INPUT_PROPS, color, font, fontSize, inputStyle, labelStyle, noticeStyle, radius, shadow, space, weight, z } from "../lib/theme";
+import { SECRET_INPUT_PROPS, color, font, fontSize, helpStyle, inputStyle, labelStyle, noticeStyle, radius, shadow, space, weight, z } from "../lib/theme";
 import { useDialogFocus } from "../hooks/useDialogFocus";
 import { ChevronRightIcon, CloseIcon, DatabaseIcon, EmptyServiceIcon, GitHubMark, ImageIcon, SearchIcon } from "./brand/icons";
 import { TypeIcon } from "./TypeIcon";
@@ -24,8 +24,7 @@ import type { DetectResult } from "../lib/detect";
 // card (Deploy from there); a database and a Docker image (P2-7) are created
 // and deployed at once; an empty service (P2-7: an app without a repo yet)
 // is created and opens its Settings, where the repository is entered.
-// The search on top finds a source, or a database by its name. Styled with the design tokens (lib/theme.ts) and keyboard-trapped with
-// useDialogFocus (UI polish next steps 1 and 4).
+// The search on top finds a source, or a database by its name.
 
 type Step = "menu" | "repo" | "image" | "database" | "empty" | "detect";
 type Database = "postgres" | "mysql" | "redis" | "mongodb";
@@ -62,7 +61,6 @@ const TITLES: Record<Step, string | null> = {
 };
 
 const field: CSSProperties = { ...inputStyle, fontSize: fontSize.md };
-const helpStyle: CSSProperties = { marginTop: 6, fontSize: fontSize.sm, color: color.textMuted, lineHeight: 1.5 };
 const problemStyle: CSSProperties = { ...helpStyle, color: color.dangerText };
 
 interface Row {
@@ -338,7 +336,7 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
 
   const footer = (submitTestId: string, label: string, enabled: boolean) => (
     <div style={{ display: "flex", gap: space.sm, justifyContent: "flex-end" }}>
-      <Button variant="ghost" onClick={close}>Cancel</Button>
+      <Button onClick={close}>Cancel</Button>
       <Button type="submit" variant="primary" data-testid={submitTestId} disabled={!enabled} loading={busy}>{label}</Button>
     </div>
   );
@@ -356,14 +354,14 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
         data-testid="new-service-menu"
         className="cp-rise"
         onKeyDown={onKeyDown}
-        style={{ background: color.surface, borderRadius: radius.xl, width: "100%", maxWidth: step === "detect" ? 520 : 440, maxHeight: anchor ? `calc(100vh - ${anchor.top + 16}px)` : "78vh", overflow: "auto", border: `1px solid ${color.borderStrong}`, boxShadow: anchor ? shadow.menu : shadow.dialog }}
+        style={{ position: "relative", background: color.surface, borderRadius: radius.xl, width: "100%", maxWidth: step === "detect" ? 520 : 440, maxHeight: anchor ? `calc(100vh - ${anchor.top + 16}px)` : "78vh", overflow: "auto", border: `1px solid ${color.borderStrong}`, boxShadow: anchor ? shadow.menu : shadow.dialog }}
         onClick={(e) => e.stopPropagation()}
       >
         <div style={{ padding: title && step !== "detect" ? "10px 10px 10px 8px" : "10px 10px 10px 20px", borderBottom: `1px solid ${color.border}`, display: "flex", alignItems: "center", gap: space.sm }}>
           {title && step !== "detect" && (
             <IconButton label="Back" tooltipSide="bottom" icon={<span style={{ display: "flex", transform: "rotate(180deg)" }}><ChevronRightIcon size={16} /></span>} onClick={back} />
           )}
-          <h2 id="new-service-title" style={{ margin: 0, fontSize: fontSize.base, fontWeight: 600, color: color.text, flex: 1 }}>{title ?? "New service"}</h2>
+          <h2 id="new-service-title" style={{ margin: 0, fontSize: fontSize.lg, fontWeight: weight.semibold, lineHeight: 1.4, flex: 1 }}>{title ?? "New service"}</h2>
           <IconButton label="Close" tooltipSide="bottom" icon={<CloseIcon size={16} />} onClick={close} />
         </div>
 
@@ -403,7 +401,7 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
                 // An input method's Enter picks a word; it must not submit.
                 onKeyDown={(e) => e.key === "Enter" && isImeKey(e.nativeEvent) && e.preventDefault()}
                 className="cp-input"
-                style={{ ...field, ...(repoProblem ? { borderColor: color.danger } : {}) }}
+                style={{ ...field, border: `1px solid ${repoProblem ? color.danger : color.borderInput}` }}
               />
               <div id="new-repo-url-help" role={repoProblem ? "alert" : undefined} style={repoProblem ? problemStyle : helpStyle}>
                 {repoProblem ?? REPO_URL_HINT}

@@ -11,7 +11,7 @@ import {
   MALFORMED_REF_TEXT, parseDotenv, parseRefData, refCheckText, refExpr, savedRowChecks, serializeDotenv, type RefCheck, type RefData,
 } from "../lib/references";
 import { isImeKey } from "../lib/ime";
-import { SECRET_INPUT_PROPS, clippedValue, color, font, fontSize, inputStyle, noticeStyle, radius, space, weight } from "../lib/theme";
+import { SECRET_INPUT_PROPS, clippedValue, color, font, fontSize, inputStyle, noticeStyle, radius, space, weight, layout } from "../lib/theme";
 import { revealByKeys } from "../lib/serviceActions";
 import { HelpText } from "./HelpText";
 import { ReferenceInput } from "./ReferenceInput";
@@ -35,7 +35,7 @@ interface EnvVar {
 
 const mono: CSSProperties = { fontFamily: font.mono, fontSize: fontSize.md };
 
-export const REFERENCES_HELP =
+const REFERENCES_HELP =
   "Reference another service's variable with `${{service.VARIABLE}}` (the service's name as in its private domain, e.g. `${{postgres.DATABASE_URL}}`) and a shared variable with `${{shared.VARIABLE}}`. Type `${{` for suggestions. References are resolved when this service deploys, one level deep; an unknown one fails the deploy. Any text of the form `${{name.VARIABLE}}` is read as a reference; there is no way to escape it. A value made only of references holds no secret and is shown as written.";
 
 function VariablesHelp({ serviceType }: { serviceType: string }) {
@@ -74,7 +74,7 @@ function VariablesHelp({ serviceType }: { serviceType: string }) {
 
 // RefHints lists each reference of a value and whether the project has it,
 // plus warnings (a malformed ${{, open question 2).
-export function RefHints({ checks, warnings = [] }: { checks: RefCheck[]; warnings?: string[] }) {
+function RefHints({ checks, warnings = [] }: { checks: RefCheck[]; warnings?: string[] }) {
   if (checks.length === 0 && warnings.length === 0) return null;
   const warn = { fontSize: fontSize.sm, color: color.warningText, lineHeight: 1.5 } as const;
   return (
@@ -348,7 +348,7 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
       await navigator.clipboard.writeText(refExpr(slug, key));
       toast({ tone: "success", title: "Reference copied", detail: refExpr(slug, key) });
     } catch {
-      toast({ tone: "danger", title: "Could not copy to the clipboard." });
+      toast({ tone: "danger", title: "Could not copy the reference" });
     }
   }
 
@@ -423,7 +423,7 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
   }
 
   return (
-    <div style={{ padding: space.xl, color: color.text, display: "flex", flexDirection: "column", gap: space.lg }}>
+    <div style={{ padding: layout.panelBody, color: color.text, display: "flex", flexDirection: "column", gap: space.lg }}>
       {error && <div role="alert" style={noticeStyle("error")}>{error}</div>}
 
       <div style={{ display: "flex", alignItems: "flex-start", gap: space.sm }}>
@@ -462,6 +462,7 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
             value={raw}
             onChange={(e) => setRaw(e.target.value)}
             {...SECRET_INPUT_PROPS}
+            className="cp-input"
             rows={Math.min(Math.max(raw.split("\n").length + 2, 8), 24)}
             style={{ ...inputStyle, ...mono, lineHeight: 1.6, resize: "vertical", whiteSpace: "pre", overflowX: "auto" }}
           />
@@ -476,7 +477,7 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
           />
           <div style={{ display: "flex", alignItems: "center", gap: space.sm, marginTop: space.md }}>
             <Button variant="primary" onClick={() => void saveRaw()} disabled={rawBlocked} loading={saving}>{saving ? "Saving…" : "Save changes"}</Button>
-            <Button onClick={closeRaw} disabled={saving}>Cancel</Button>
+            <Button variant="ghost" onClick={closeRaw} disabled={saving}>Cancel</Button>
             <span style={{ fontSize: fontSize.sm, color: color.textMuted }}>{diffSummary(diff, before)}</span>
           </div>
         </section>
@@ -496,7 +497,7 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
                 e.stopPropagation();
                 closeAdd();
               }}
-              style={{ border: `1px solid ${color.accentBorder}`, borderRadius: 10, background: color.surface, padding: space.md }}
+              style={{ border: `1px solid ${color.accentBorder}`, borderRadius: radius.card, padding: space.md }}
             >
               <div style={{ display: "flex", flexWrap: "wrap", gap: space.sm, alignItems: "flex-start" }}>
                 <input
@@ -540,9 +541,7 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
             <RowsSkeleton label="Loading variables…" />
           ) : envVars.length === 0 ? (
             !adding && (
-              <div style={{ border: `1px dashed ${color.borderStrong}`, borderRadius: 10, padding: space.sm }}>
-                <EmptyState headingLevel="h3" title="No variables yet" detail="Add one with New variable, or paste a .env file in the Raw editor." />
-              </div>
+              <EmptyState boxed headingLevel="h3" title="No variables yet" detail="Add one with New variable, or paste a .env file in the Raw editor." />
             )
           ) : (
             <div ref={tableRef}>

@@ -32,19 +32,6 @@ export function findRefs(value: string): Ref[] {
   return out;
 }
 
-// isPureReference mirrors refs.IsPure: references back to back, no literal
-// text. The API lists such a value unmasked (PROD-2).
-export function isPureReference(value: string): boolean {
-  const refs = findRefs(value);
-  if (refs.length === 0) return false;
-  let last = 0;
-  for (const r of refs) {
-    if (r.start !== last) return false;
-    last = r.end;
-  }
-  return last === value.length;
-}
-
 // hasMalformedRef: the value holds a "${{" that starts no well-formed
 // reference; the worker uses such text as written (open question 2).
 export function hasMalformedRef(value: string): boolean {

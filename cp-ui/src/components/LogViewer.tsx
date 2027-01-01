@@ -159,7 +159,7 @@ export function LogViewer({ deploymentId, deploymentStatus, wrap, onWrapChange }
           </div>
         )}
 
-        <div style={{ position: "relative", flex: 1, minHeight: 160, display: "flex", flexDirection: "column", border: `1px solid ${color.border}`, borderRadius: 10, background: color.bg, overflow: "hidden" }}>
+        <div style={{ position: "relative", flex: 1, minHeight: 160, display: "flex", flexDirection: "column", border: `1px solid ${color.border}`, borderRadius: radius.card, background: color.bg, overflow: "hidden" }}>
           {/* Focusable, so the keyboard can scroll it. */}
           <div ref={scrollRef} onScroll={handleScroll} tabIndex={0} role="region" aria-label={view === "build" ? "Build logs" : "Deploy logs"} style={{ flex: 1, minHeight: 0, overflow: "auto", outlineOffset: -2 }}>
             {shown.length === 0 ? (

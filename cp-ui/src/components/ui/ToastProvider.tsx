@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { color, font, fontSize, shadow, weight, z } from "../../lib/theme";
+import { color, font, fontSize, layout, shadow, weight, z, radius } from "../../lib/theme";
 import { CheckIcon, CloseIcon, InfoIcon, WarningIcon } from "../brand/icons";
 import { Button } from "./Button";
 import { IconButton } from "./IconButton";
@@ -43,7 +43,7 @@ function ToastCard({ toast, onDismiss }: { toast: ToastOptions; onDismiss: () =>
       onBlur={() => setFocused(false)}
       style={{
         display: "flex", alignItems: "flex-start", gap: 10, padding: "12px 8px 12px 14px", pointerEvents: "auto",
-        background: color.surfaceOverlay, border: `1px solid ${edge}`, borderRadius: 10, boxShadow: shadow.menu, color: color.text,
+        background: color.surfaceOverlay, border: `1px solid ${edge}`, borderRadius: radius.card, boxShadow: shadow.menu, color: color.text,
       }}
     >
       <span style={{ color: fg, display: "flex", padding: "2px 0" }}><Icon size={16} /></span>
@@ -68,7 +68,11 @@ function ToastCard({ toast, onDismiss }: { toast: ToastOptions; onDismiss: () =>
   );
 }
 
-// ToastProvider shows toasts bottom right, newest last, at most three.
+// Beside the canvas controls. Not bottom right: the service panel has its Save
+// and Delete service buttons there, and a toast would cover them.
+const TOAST_LEFT = layout.rail + 56;
+
+// ToastProvider shows toasts bottom left, newest last, at most three.
 // data-beside-modal: their keys are not the open panel's (useDialogFocus).
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<{ id: number; options: ToastOptions; dismiss: () => void }[]>([]);
@@ -83,7 +87,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       {children}
       {toasts.length > 0 &&
         createPortal(
-          <div data-beside-modal style={{ position: "fixed", right: 20, bottom: 20, zIndex: z.toast, width: 360, maxWidth: "calc(100vw - 40px)", display: "flex", flexDirection: "column", gap: 8, pointerEvents: "none", fontFamily: font.sans }}>
+          <div data-beside-modal style={{ position: "fixed", left: TOAST_LEFT, bottom: 20, zIndex: z.toast, width: 360, maxWidth: "calc(100vw - 128px)", display: "flex", flexDirection: "column", gap: 8, pointerEvents: "none", fontFamily: font.sans }}>
             {toasts.map((t) => <ToastCard key={t.id} toast={t.options} onDismiss={t.dismiss} />)}
           </div>,
           document.body,

@@ -19,7 +19,6 @@ export const CanvasIcon = (p: IconProps) => <Glyph {...p}><rect x="9" y="3" widt
 export const ProjectsIcon = (p: IconProps) => <Glyph {...p}><rect x="4" y="4" width="7" height="7" rx="1.5" /><rect x="13" y="4" width="7" height="7" rx="1.5" /><rect x="4" y="13" width="7" height="7" rx="1.5" /><rect x="13" y="13" width="7" height="7" rx="1.5" /></Glyph>;
 export const BracesIcon = (p: IconProps) => <Glyph {...p}><path d="M8 4c-3 0-2 4-2 5s-1 3-3 3c2 0 3 2 3 3s-1 5 2 5M16 4c3 0 2 4 2 5s1 3 3 3c-2 0-3 2-3 3s1 5-2 5" /></Glyph>;
 export const SearchIcon = (p: IconProps) => <Glyph {...p}><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4.5 4.5" /></Glyph>;
-export const SettingsIcon = (p: IconProps) => <Glyph {...p}><path d="M4 7h9M19 7h1M4 17h1M11 17h9" /><circle cx="16" cy="7" r="2.5" /><circle cx="8" cy="17" r="2.5" /></Glyph>;
 export const SignOutIcon = (p: IconProps) => <Glyph {...p}><path d="M10 4H6a1.5 1.5 0 0 0-1.5 1.5v13A1.5 1.5 0 0 0 6 20h4M15 8l4 4-4 4M19 12H10" /></Glyph>;
 
 // Marks
@@ -42,7 +41,6 @@ export const EditIcon = (p: IconProps) => <Glyph {...p}><path d="M5 19l1-4L16.5 
 export const TrashIcon = (p: IconProps) => <Glyph {...p}><path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 12.5h9l1-12.5M10.5 11v5M13.5 11v5" /></Glyph>;
 export const EyeIcon = (p: IconProps) => <Glyph {...p}><path d="M2.5 12C5 7.5 8.3 5.5 12 5.5s7 2 9.5 6.5c-2.5 4.5-5.8 6.5-9.5 6.5S5 16.5 2.5 12z" /><circle cx="12" cy="12" r="2.8" /></Glyph>;
 export const EyeOffIcon = (p: IconProps) => <Glyph {...p}><path d="M6 7.5C4.7 8.6 3.5 10.1 2.5 12c2.5 4.5 5.8 6.5 9.5 6.5 1.6 0 3.1-.4 4.5-1.1M10 5.7c.7-.1 1.3-.2 2-.2 3.7 0 7 2 9.5 6.5-.6 1.1-1.3 2.1-2.1 2.9M4 4l16 16" /></Glyph>;
-export const RefreshIcon = (p: IconProps) => <Glyph {...p}><path d="M19 12a7 7 0 1 1-2-4.9L19.5 9.5M19.5 4.5v5h-5" /></Glyph>;
 export const WrapIcon = (p: IconProps) => <Glyph {...p}><path d="M4 6h16M4 12h12.5a3.5 3.5 0 0 1 0 7H12M14.5 16.5L12 19l2.5 2.5M4 18h4" /></Glyph>;
 export const FitIcon = (p: IconProps) => <Glyph {...p}><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></Glyph>;
 export const ArrangeIcon = (p: IconProps) => <Glyph {...p}><rect x="3.5" y="9" width="6" height="6" rx="1" /><rect x="14.5" y="3.5" width="6" height="6" rx="1" /><rect x="14.5" y="14.5" width="6" height="6" rx="1" /><path d="M9.5 12H12M14.5 6.5H12v11h2.5" /></Glyph>;

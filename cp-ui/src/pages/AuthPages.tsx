@@ -51,7 +51,7 @@ function AuthLayout({ title, subtitle, onSubmit, children }: { title: string; su
         }}
         style={{
           position: "relative", width: "100%", maxWidth: 392, margin: "auto", padding: 30,
-          background: CARD_FILL, border: `1px solid ${color.borderStrong}`, borderRadius: 14, boxShadow: shadow.dialog,
+          background: CARD_FILL, border: `1px solid ${color.borderStrong}`, borderRadius: radius.xl, boxShadow: shadow.dialog,
         }}
       >
         <Link to="/" style={{ display: "inline-flex", marginBottom: 28, borderRadius: radius.md }}>

@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { check } from "./harness.ts";
 import { cardStatus, deployStage, serviceStatus, shownLogId, splitDeployments, stageLabels } from "../../src/lib/deployStage.ts";
+import { nodeView } from "../../src/lib/canvasStatus.ts";
 import { relativeTime, startedText } from "../../src/lib/relativeTime.ts";
 import { copyText, fileText, filterLines, logFileName } from "../../src/components/deployments/logLines.ts";
 
@@ -47,6 +48,10 @@ await check("cardStatus uses the real status (F3)", () => {
   assert.deepEqual(cardStatus(row("a", "failed", 1)), { label: "Failed", tone: "failed" });
   assert.deepEqual(cardStatus(row("a", "failed", 1, { stoppedAt: "2027-01-01T00:00:00Z" })), { label: "Failed", tone: "failed" });
   assert.deepEqual(cardStatus(row("a", "building", 1)), { label: "Building", tone: "pending" });
+  assert.deepEqual(cardStatus(row("a", "queued", 1)), { label: "Queued", tone: "pending" });
+  // Built and waiting: on the track it is at Deploy (F1).
+  assert.deepEqual(cardStatus(row("a", "queued", 1, { image: IMG })), { label: "Deploying", tone: "pending" });
+  assert.deepEqual(cardStatus(row("a", "paused", 1)), { label: "Paused", tone: "neutral" });
 });
 
 await check("serviceStatus says both for a service that serves and deploys", () => {
@@ -54,11 +59,26 @@ await check("serviceStatus says both for a service that serves and deploys", () 
   const label = (...d: ReturnType<typeof row>[]) => serviceStatus(d).label;
   assert.equal(label(), "Offline");
   assert.equal(label(live), "Online");
-  assert.equal(label(row("n", "building", 1), live), "Online · building");
+  assert.equal(label(row("n", "building", 1), live), "Online · deploying");
   assert.equal(label(row("n", "building", 1)), "Building");
   assert.equal(label(row("n", "failed", 1), live), "Online · last deploy failed");
   assert.equal(label(row("n", "failed", 1)), "Deploy failed");
   assert.equal(label(row("n", "deployed", 1, { stoppedAt: "2027-01-01T00:00:00Z" })), "Offline");
+});
+
+await check("one wording: the panel and the canvas say the same for every state", () => {
+  const live = row("l", "deployed", 60);
+  for (const status of ["queued", "building", "deploying", "failed", "deployed"]) {
+    for (const image of [null, IMG]) {
+      for (const rest of [[], [live]]) {
+        const rows = [row("n", status, 1, { image }), ...rest];
+        const { label, tone } = nodeView("app", rows);
+        assert.deepEqual({ label, tone }, serviceStatus(rows), `${status} ${image} ${rest.length}`);
+        // Without a live deployment beside it, the card's word is the service's.
+        if (rest.length === 0 && tone === "pending") assert.equal(cardStatus(rows[0]).label, label);
+      }
+    }
+  }
 });
 
 await check("splitDeployments: newest, the live one wherever it is, history", () => {

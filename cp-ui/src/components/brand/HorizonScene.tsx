@@ -1,4 +1,6 @@
-import { useId } from "react";
+import { useEffect, useId, useRef } from "react";
+import { usePrefersReducedMotion } from "../../hooks/usePrefersReducedMotion";
+import { motion } from "../../lib/theme";
 import { SCENE_STYLE, SkyGradient, Stars, Trail } from "./scenery";
 import { makeStars } from "./stars";
 
@@ -11,9 +13,21 @@ const CLOUDS = [
 
 // HorizonScene fills its parent (position: relative): the horizon from cruise
 // altitude with our own wing in front. Put text on the left half, above the
-// horizon. Static and decorative.
-export function HorizonScene() {
+// horizon. Decorative, and static: with entrance, the plane flies up to its
+// place once when the scene appears (not with reduced motion). The offset
+// follows the last part of its trail.
+export function HorizonScene({ entrance = false }: { entrance?: boolean }) {
   const id = useId();
+  const plane = useRef<SVGGElement>(null);
+  const reduced = usePrefersReducedMotion();
+  useEffect(() => {
+    if (!entrance || reduced) return;
+    const flight = plane.current?.animate(
+      [{ transform: "translate(-210px, 98px)", opacity: 0 }, { opacity: 1, offset: 0.3 }, { transform: "none", opacity: 1 }],
+      { duration: 1200, easing: motion.ease },
+    );
+    return () => flight?.cancel();
+  }, [entrance, reduced]);
   return (
     <svg viewBox="0 0 1440 640" preserveAspectRatio="xMidYMax slice" aria-hidden="true" style={SCENE_STYLE}>
       <defs>
@@ -40,7 +54,7 @@ export function HorizonScene() {
       {CLOUDS.map((c) => (
         <path key={`${c.x}-${c.y}`} transform={`translate(${c.x} ${c.y}) scale(${c.s})`} fill={`url(#${id}cloud)`} opacity={c.near ? 0.55 : 0.8} d={CLOUD} />
       ))}
-      <Trail id={`${id}trail`} d="M520 430Q780 350 1030 226" x={1052} y={214} size={50} angle={62} />
+      <Trail id={`${id}trail`} d="M520 430Q780 350 1030 226" x={1052} y={214} size={50} angle={62} planeRef={plane} />
       {/* our wing, its tip turned up, with the green starboard light */}
       <path d="M1440 500C1330 520 1230 530 1138 528L1112 474l-9 2 5 62c90 24 220 40 332 102z" fill={`url(#${id}wing)`} />
       <path d="M1440 500C1330 520 1230 530 1138 528L1112 474" fill="none" stroke="#9cc3d8" strokeWidth="1.5" opacity=".8" />

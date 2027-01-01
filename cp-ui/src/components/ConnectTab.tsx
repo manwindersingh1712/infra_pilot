@@ -1,16 +1,16 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { apiFetch, humanizeApiError } from "../lib/api";
 import {
-  cliCommand, cliHint, connectPath, connectReference, connectReferenceHint, connectRows, connectionPanelState, copyButtonLabel, localUrlRow, noPasswordNotice, parseConnectInfo,
-  type ConnectInfo, type CopyResult, type DeploymentLike,
+  cliCommand, cliHint, connectPath, connectReference, connectReferenceHint, connectRows, connectionPanelState, localUrlRow, noPasswordNotice, parseConnectInfo,
+  type ConnectInfo, type ConnectRow, type DeploymentLike,
 } from "../lib/serviceActions";
-import { clippedValue, color, font, fontSize, noticeStyle, radius, space, weight } from "../lib/theme";
+import { clippedValue, color, font, fontSize, layout, noticeStyle, radius, space, weight } from "../lib/theme";
 import { EyeIcon, EyeOffIcon } from "./brand/icons";
 import { Button } from "./ui/Button";
 import { CopyButton } from "./ui/CopyButton";
 import { EmptyState, ErrorState } from "./ui/states";
 import { Skeleton, SkeletonGroup } from "./ui/Skeleton";
-import { Delayed } from "./settings/Delayed";
+import { MASK } from "./settings/VariableRows";
 
 // The Connect tab of a managed database (Plan 4 P2-5): the variables it
 // publishes to the project's other services (GET /services/:id/connect),
@@ -34,7 +34,7 @@ const section: CSSProperties = { display: "flex", flexDirection: "column", gap: 
 const card: CSSProperties = {
   background: color.surface,
   border: `1px solid ${color.border}`,
-  borderRadius: 10,
+  borderRadius: radius.card,
 };
 
 const mono: CSSProperties = { fontFamily: font.mono, fontSize: fontSize.md, color: color.text };
@@ -64,8 +64,6 @@ export function ConnectTab({
   const [revealing, setRevealing] = useState(false);
   const [revealError, setRevealError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const [copied, setCopied] = useState<CopyResult>(null);
-  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // The generation of the current answer: a reveal that finishes after the
   // deployment changed is dropped.
   // (A plain object, not a ref: the effect's cleanup bumps it on purpose.)
@@ -94,30 +92,6 @@ export function ConnectTab({
       setRevealError(null);
     };
   }, [serviceId, deploymentId, attempt, generation]);
-
-  useEffect(
-    () => () => {
-      if (copyTimer.current) clearTimeout(copyTimer.current);
-    },
-    []
-  );
-
-  function flash(field: string, ok: boolean) {
-    setCopied({ field, ok });
-    if (copyTimer.current) clearTimeout(copyTimer.current);
-    copyTimer.current = setTimeout(() => setCopied(null), 2000);
-  }
-
-  function copy(text: string, field: string) {
-    if (!navigator.clipboard?.writeText) {
-      flash(field, false);
-      return;
-    }
-    navigator.clipboard.writeText(text).then(
-      () => flash(field, true),
-      () => flash(field, false)
-    );
-  }
 
   // fetchRevealed asks for the plain values once; later calls reuse them.
   async function fetchRevealed(): Promise<ConnectInfo | null> {
@@ -150,17 +124,16 @@ export function ConnectTab({
     if (await fetchRevealed()) setShow(true);
   }
 
-  // copySecret copies the plain value of field; flashField is the button
-  // whose label shows the outcome (a variable row's "Copy value").
-  async function copySecret(field: string, flashField = field) {
+  // plainValue is what a Copy button puts on the clipboard. A secret that is
+  // still masked is asked for first; without an answer it throws, and the
+  // button says so. Nothing is shown by it.
+  async function plainValue(row: ConnectRow): Promise<string> {
+    if (row.copyValue !== null) return row.copyValue;
     const info = await fetchRevealed();
-    if (!info || masked.kind !== "ready") {
-      flash(flashField, false);
-      return;
-    }
-    const row = [...connectRows(masked.info, info, false), localUrlRow(masked.info, info, false)].find((r) => r?.field === field);
-    if (row?.copyValue) copy(row.copyValue, flashField);
-    else flash(flashField, false);
+    const rows = info && masked.kind === "ready" ? [...connectRows(masked.info, info, false), localUrlRow(masked.info, info, false)] : [];
+    const value = rows.find((r) => r?.field === row.field)?.copyValue;
+    if (!value) throw new Error("no value to copy");
+    return value;
   }
 
   if (deploymentId === null) {
@@ -171,34 +144,30 @@ export function ConnectTab({
           ? { title: "Deploying…", detail: "Connection details appear when the deployment finishes." }
           : { title: "Not running", detail: "Deploy the database to see its connection details." };
     return (
-      <div style={{ padding: space.xl }}>
-        <div data-testid="connection-empty" style={{ border: `1px dashed ${color.borderStrong}`, borderRadius: 10, padding: space.sm }}>
-          <EmptyState headingLevel="h3" title={notice.title} detail={notice.detail || undefined} />
-        </div>
+      <div style={{ padding: layout.panelBody }}>
+        <EmptyState boxed testId="connection-empty" headingLevel="h3" title={notice.title} detail={notice.detail || undefined} />
       </div>
     );
   }
 
   if (masked.kind === "loading") {
     return (
-      <div style={{ padding: space.xl }} aria-busy="true">
-        <Delayed>
-          <SkeletonGroup label="Loading connection details…">
-            <div style={section}>
-              <Skeleton width={130} height={20} />
-              <Skeleton height={112} radius={10} />
-              <Skeleton width={90} height={20} />
-              <Skeleton height={220} radius={10} />
-            </div>
-          </SkeletonGroup>
-        </Delayed>
+      <div style={{ padding: layout.panelBody }} aria-busy="true">
+        <SkeletonGroup label="Loading connection details…">
+          <div style={section}>
+            <Skeleton width={130} height={20} />
+            <Skeleton height={112} radius={radius.card} />
+            <Skeleton width={90} height={20} />
+            <Skeleton height={220} radius={radius.card} />
+          </div>
+        </SkeletonGroup>
       </div>
     );
   }
 
   if (masked.kind === "failed") {
     return (
-      <div style={{ padding: space.xl }}>
+      <div style={{ padding: layout.panelBody }}>
         <ErrorState
           testId="connect-error"
           headingLevel="h3"
@@ -217,22 +186,11 @@ export function ConnectTab({
   const cli = cliCommand(info);
   const address = `${info.host}:${info.port}`;
 
-  const copyButton = (field: string, value: string | null, secret: boolean, label = "Copy", ariaLabel = `Copy ${field}`, flashField = field) => (
-    <Button
-      size="sm"
-      variant="ghost"
-      aria-label={ariaLabel}
-      onClick={() => (value !== null ? copy(value, flashField) : secret ? void copySecret(field, flashField) : undefined)}
-      disabled={value === null && !secret}
-      // PP-PROD-2: wide enough for "Copied!", so the button beside it never shifts.
-      style={{ minWidth: label === "Copy" ? 68 : 92 }}
-    >
-      {copyButtonLabel(copied, flashField, label)}
-    </Button>
-  );
+  // A secret that is not revealed is drawn as the same mask as in Variables.
+  const drawn = (row: ConnectRow) => (row.secret && !(show && revealed) ? MASK : row.value);
 
   return (
-    <div style={{ padding: space.xl, display: "flex", flexDirection: "column", gap: space.xl, color: color.text }}>
+    <div style={{ padding: layout.panelBody, display: "flex", flexDirection: "column", gap: space.xl, color: color.text }}>
       <section style={section}>
       <h3 style={sectionTitle}>Private network</h3>
       <div style={{ ...card, padding: space.lg, display: "flex", flexDirection: "column", gap: space.md }}>
@@ -240,7 +198,7 @@ export function ConnectTab({
           <span style={{ ...monoValue, flex: 1, fontSize: fontSize.base }} data-field="host" title={address}>
             {address}
           </span>
-          <CopyButton iconOnly size="sm" label="Copy host" value={address} />
+          <CopyButton iconOnly size="sm" label="Copy the private address" value={address} />
         </div>
         <p style={muted}>
           Services in this project reach this database at this address. It is not exposed to the internet.
@@ -255,13 +213,13 @@ export function ConnectTab({
               <span style={{ ...monoValue, flex: 1 }} data-field="local" title={`${info.local.host}:${info.local.port}`}>
                 {info.local.host}:{info.local.port}
               </span>
-              <CopyButton iconOnly size="sm" label="Copy local" value={`${info.local.host}:${info.local.port}`} />
+              <CopyButton iconOnly size="sm" label="Copy the local address" value={`${info.local.host}:${info.local.port}`} />
             </div>
             {localUrl && (
               <div style={{ display: "flex", alignItems: "center", gap: space.md }} data-field={localUrl.field}>
                 <span style={{ fontSize: fontSize.sm, color: color.textMuted, minWidth: 96 }}>{localUrl.label}</span>
-                <span style={{ ...(localUrl.secret ? secretValue : monoValue), flex: 1 }} title={localUrl.secret ? undefined : localUrl.value}>{localUrl.value}</span>
-                {copyButton(localUrl.field, localUrl.copyValue, localUrl.secret)}
+                <span style={{ ...(localUrl.secret ? secretValue : monoValue), flex: 1 }} title={localUrl.secret ? undefined : localUrl.value}>{drawn(localUrl)}</span>
+                <CopyButton size="sm" variant="ghost" label="Copy" ariaLabel="Copy the local URL" getValue={() => plainValue(localUrl)} />
               </div>
             )}
             <p style={muted}>For use from your machine only (development). Other services cannot reach 127.0.0.1; they use the private address above.</p>
@@ -317,13 +275,13 @@ export function ConnectTab({
             </span>
             {/* P2-5 re-review RR-3: a cut-off value shows in full on hover (never a secret). */}
             <span role="cell" style={{ ...(row.secret ? secretValue : monoValue), color: color.textMuted, marginRight: space.sm }} title={row.secret ? undefined : row.value}>
-              {row.value}
+              {drawn(row)}
             </span>
             <span role="cell">
-              {copyButton(row.field, connectReference(info, row.field), false, "Copy", `Copy reference to ${row.field}`, `ref:${row.field}`)}
+              <CopyButton size="sm" variant="ghost" label="Copy" ariaLabel={`Copy reference to ${row.field}`} value={connectReference(info, row.field)} />
             </span>
             <span role="cell">
-              {copyButton(row.field, row.copyValue, row.secret, "Copy value", `Copy value of ${row.field}`, `value:${row.field}`)}
+              <CopyButton size="sm" variant="ghost" label="Copy value" ariaLabel={`Copy value of ${row.field}`} getValue={() => plainValue(row)} />
             </span>
           </div>
         ))}
@@ -345,7 +303,7 @@ export function ConnectTab({
               >
                 {cli}
               </code>
-              <CopyButton iconOnly size="sm" label="Copy cli" value={cli} />
+              <CopyButton iconOnly size="sm" label="Copy the command" value={cli} />
             </div>
             <p style={muted}>{cliHint(info)}</p>
           </div>

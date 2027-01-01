@@ -2,6 +2,7 @@ import { useState } from "react";
 import { cardStatus } from "../../lib/deployStage";
 import { deploymentHeading } from "../../lib/deploymentLabel";
 import { relativeTime } from "../../lib/relativeTime";
+import { layout } from "../../lib/theme";
 import { EmptyArt } from "../brand/EmptyArt";
 import { LogViewer } from "../LogViewer";
 import { StatusBadge } from "../StatusBadge";
@@ -26,7 +27,7 @@ export function LogsTab({ deployments, loaded, shownId, onPick, serviceType, bra
   const shown = deployments.find((d) => d.id === shownId);
   if (!shownId) {
     return (
-      <div style={{ padding: 24 }}>
+      <div style={{ padding: layout.panelBody }}>
         {loaded
           ? <EmptyState art={<EmptyArt kind="logs" />} title="No logs yet" headingLevel="h3" detail="Deploy the service first to see its logs." />
           : <SkeletonGroup label="Loading deployments…"><Skeleton height={36} /></SkeletonGroup>}

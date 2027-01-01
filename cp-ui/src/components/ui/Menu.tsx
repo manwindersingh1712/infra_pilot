@@ -163,7 +163,7 @@ export function Menu({ trigger, items, label, align = "start", header, width = 2
               onKeyDown={onListKey}
               style={{
                 position: "fixed", minWidth: width, maxWidth: 320, overflowY: "auto", padding: space.xs, outline: "none",
-                background: color.surfaceOverlay, border: `1px solid ${color.borderStrong}`, borderRadius: 10, boxShadow: shadow.menu, fontFamily: font.sans,
+                background: color.surfaceOverlay, border: `1px solid ${color.borderStrong}`, borderRadius: radius.card, boxShadow: shadow.menu, fontFamily: font.sans,
               }}
             >
               {header && <div role="none" style={{ padding: "8px 10px 10px", marginBottom: space.xs, borderBottom: `1px solid ${color.border}` }}>{header}</div>}

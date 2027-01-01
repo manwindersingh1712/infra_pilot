@@ -23,7 +23,7 @@ const clip = { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis
 
 // ServiceNode is one service on the chart: icon, name, public host (or type),
 // status, and the volume strip. Hover, selection and the handles are the
-// cp-node classes in canvas/CanvasStyles.
+// cp-node classes in index.css.
 export function ServiceNode({ data }: NodeProps<ServiceNodeType>) {
   const connecting = useConnection((c) => c.inProgress);
   const { name, serviceType, view, volume } = data;

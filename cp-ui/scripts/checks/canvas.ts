@@ -1,7 +1,7 @@
 // Checks of redesign worker B: canvas, new service menu, command palette.
 import assert from "node:assert/strict";
 import { check } from "./harness.ts";
-import { CARD_FOOTPRINT, READABLE_ZOOM, edgeEnds, freeSlotNear, initialView, panForPanel, pointOnPath, type Rect } from "../../src/lib/canvasLayout.ts";
+import { READABLE_ZOOM, edgeEnds, initialView, panForPanel, pointOnPath, type Rect } from "../../src/lib/canvasLayout.ts";
 import { MAX_PLANES, flightsOf, mergeDeployments, needsOwnDeployments, nodeView, type CanvasDeployment } from "../../src/lib/canvasStatus.ts";
 import { moveIndex, rankCommands } from "../../src/lib/commands.ts";
 
@@ -114,12 +114,6 @@ await check("pointOnPath: place and heading on the curve", () => {
   assert.equal(mid.y, 50);
   assert.ok(mid.angle > 45 && mid.angle < 90);
   assert.equal(pointOnPath("M-10.5,0 C-20,0 -30,0 -40,0", 1).x, -40);
-});
-
-await check("freeSlotNear: the redesigned card keeps its distance", () => {
-  const taken = { id: "a", positionX: 0, positionY: 0 };
-  const p = freeSlotNear([taken], "new", { x: 120, y: 71 }, undefined, CARD_FOOTPRINT);
-  assert.ok(Math.abs(p.x) >= 300 || Math.abs(p.y) >= 192, JSON.stringify(p));
 });
 
 await check("rankCommands: prefix first, then words, keywords and substrings", () => {

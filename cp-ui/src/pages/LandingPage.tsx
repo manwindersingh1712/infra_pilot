@@ -1,13 +1,11 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { HorizonScene } from "../components/brand/HorizonScene";
 import { BranchIcon, ChevronRightIcon, DatabaseIcon, LockIcon } from "../components/brand/icons";
 import { Logo } from "../components/brand/Logo";
-import { PLANE_PATH } from "../components/brand/plane";
 import { ProductPreview } from "../components/projects/ProductPreview";
 import { buttonLinkProps } from "../components/ui/buttonLink";
-import { usePrefersReducedMotion } from "../hooks/usePrefersReducedMotion";
-import { color, font, fontSize, layout, lineHeight, motion, radius, weight } from "../lib/theme";
+import { color, font, fontSize, layout, lineHeight, radius, weight } from "../lib/theme";
 
 // Each of these is true of the product today (redesign F9). In production the
 // build log is a summary, so nothing here promises the full build output.
@@ -39,29 +37,14 @@ const FEATURES: { icon: ReactNode; title: string; text: ReactNode }[] = [
   },
 ];
 
-// usePlaneEntrance flies the scene's plane up to its place once. The offset
-// follows the last part of the trail the scene already shows.
-function usePlaneEntrance() {
-  const ref = useRef<HTMLDivElement>(null);
-  const reduced = usePrefersReducedMotion();
-  useEffect(() => {
-    const plane = ref.current?.querySelector(`path[d="${PLANE_PATH}"]`);
-    if (!plane || reduced) return;
-    const flight = plane.animate([{ translate: "-210px 98px", opacity: 0 }, { opacity: 1, offset: 0.3 }, { translate: "0 0", opacity: 1 }], { duration: 1200, easing: motion.ease });
-    return () => flight.cancel();
-  }, [reduced]);
-  return ref;
-}
-
 const COLUMN = { width: "100%", maxWidth: layout.page + 64, margin: "0 auto", padding: "0 32px" } as const;
 
 export function LandingPage() {
-  const scene = usePlaneEntrance();
   return (
     <div style={{ minHeight: "100vh", background: color.bg, color: color.text, fontFamily: font.sans }}>
       {/* Taller on a wide window, so the horizon stays under the text. */}
       <div style={{ position: "relative", minHeight: "max(680px, 46vw)", display: "flex", flexDirection: "column" }}>
-        <div ref={scene}><HorizonScene /></div>
+        <HorizonScene entrance />
         {/* The clouds fade into the page instead of ending at a line. */}
         <div aria-hidden="true" style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 72, background: `linear-gradient(transparent, ${color.bg})` }} />
         <header style={{ ...COLUMN, position: "relative", display: "flex", alignItems: "center", gap: 8, paddingTop: 22 }}>
@@ -88,7 +71,7 @@ export function LandingPage() {
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(420px, 1fr))", gap: "40px 64px" }}>
             {FEATURES.map((f) => (
               <div key={f.title} style={{ display: "flex", gap: 16 }}>
-                <span aria-hidden="true" style={{ display: "grid", placeItems: "center", width: 38, height: 38, flexShrink: 0, border: `1px solid ${color.borderStrong}`, borderRadius: 10, background: color.surface, color: color.accentText }}>{f.icon}</span>
+                <span aria-hidden="true" style={{ display: "grid", placeItems: "center", width: 38, height: 38, flexShrink: 0, border: `1px solid ${color.borderStrong}`, borderRadius: radius.card, background: color.surface, color: color.accentText }}>{f.icon}</span>
                 <div>
                   <h3 style={{ margin: "0 0 6px", fontSize: fontSize.lg, fontWeight: weight.semibold }}>{f.title}</h3>
                   <p style={{ margin: 0, maxWidth: 460, fontSize: 15, lineHeight: 1.6, color: color.textMuted, textWrap: "pretty" }}>{f.text}</p>

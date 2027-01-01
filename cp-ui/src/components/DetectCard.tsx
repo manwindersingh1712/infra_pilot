@@ -4,7 +4,7 @@ import {
   builderBadge, commandRows, detectedLine, elapsedLabel, ignoredLine, pollDetectRun, startErrorMessage,
   type DetectOutcome, type DetectResult,
 } from "../lib/detect";
-import { color, font, fontSize, noticeStyle } from "../lib/theme";
+import { color, font, fontSize, noticeStyle, radius, weight } from "../lib/theme";
 import { Badge } from "./ui/Badge";
 import { Button, Spinner } from "./ui/Button";
 
@@ -37,7 +37,7 @@ interface DetectCardProps {
 }
 
 const box: React.CSSProperties = {
-  border: `1px solid ${color.border}`, borderRadius: 10, background: color.surface, padding: 16, display: "flex", flexDirection: "column", gap: 12,
+  border: `1px solid ${color.border}`, borderRadius: radius.card, background: color.surface, padding: 16, display: "flex", flexDirection: "column", gap: 12,
   fontSize: fontSize.md, lineHeight: 1.5, color: color.text,
 };
 const muted: React.CSSProperties = { color: color.textMuted };
@@ -181,7 +181,7 @@ export function DetectCard({ serviceId, autoStart = false, onDeploy, onOpenSetti
 
       {state.kind === "result" && state.outcome.kind === "failed" && (
         <>
-          <div role="alert" data-testid="detect-failed" style={{ ...bad, fontWeight: 600 }}>{state.outcome.title}</div>
+          <div role="alert" data-testid="detect-failed" style={{ ...bad, fontWeight: weight.semibold }}>{state.outcome.title}</div>
           <AmberList items={state.outcome.hints} testId="detect-hints" />
           <div style={actions}>
             {onOpenSettings && (
@@ -211,7 +211,7 @@ export function DetectCard({ serviceId, autoStart = false, onDeploy, onOpenSetti
   );
 }
 
-export function DetectResultView({ result, children }: { result: DetectResult; children?: React.ReactNode }) {
+function DetectResultView({ result, children }: { result: DetectResult; children?: React.ReactNode }) {
   const detected = detectedLine(result.providers, result.versions);
   const rows = commandRows(result);
   const ignored = ignoredLine(result.ignored);
@@ -219,7 +219,7 @@ export function DetectResultView({ result, children }: { result: DetectResult; c
     <>
       <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
         <Badge tone="neutral" data-testid="detect-builder">{builderBadge(result.builder, { dockerfile: result.dockerfile })}</Badge>
-        {detected && <span data-testid="detect-providers" style={{ fontWeight: 600 }}>Detected: {detected}</span>}
+        {detected && <span data-testid="detect-providers" style={{ fontWeight: weight.semibold }}>Detected: {detected}</span>}
       </div>
       {rows.length > 0 && (
         <div style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "6px 16px" }}>

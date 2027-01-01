@@ -11,7 +11,7 @@ import {
 } from "../lib/settings";
 import { imageProblem } from "../lib/imageRef";
 import { isImeKey } from "../lib/ime";
-import { SECRET_INPUT_PROPS, color, font, fontSize, noticeStyle } from "../lib/theme";
+import { SECRET_INPUT_PROPS, color, font, fontSize, noticeStyle, radius, helpStyle, labelStyle } from "../lib/theme";
 import { AmberList, DetectCard } from "./DetectCard";
 import { HelpText } from "./HelpText";
 import { ExternalLinkIcon } from "./brand/icons";
@@ -23,12 +23,10 @@ import { Skeleton, SkeletonGroup } from "./ui/Skeleton";
 import { ErrorState } from "./ui/states";
 import { ChangeBar, type BarMessage } from "./settings/ChangeBar";
 import { DangerZone } from "./settings/DangerZone";
-import { Delayed } from "./settings/Delayed";
 import { focusSettingsNav } from "./settings/focusNav";
 import { NameField } from "./settings/NameField";
 import { Section, SettingsSections, type SectionItem } from "./settings/Sections";
 import { SourceSection } from "./settings/SourceSection";
-import { fieldHelp, fieldLabel } from "./settings/styles";
 
 // The Settings tab (Plan 4 Task 12): Service, Source, Detection, Build,
 // Deploy, Networking and the danger zone, with a section menu. A field set in
@@ -243,13 +241,11 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
       invalid: err !== null,
       mono: opts.mono,
       "aria-describedby": [err && `setting-${k}-error`, opts.help && `setting-${k}-help`].filter(Boolean).join(" ") || undefined,
-      // borderColor is always there: React warns when Input's own, set only
-      // while invalid, comes and goes beside its border shorthand.
-      style: { borderColor: err !== null ? color.danger : color.borderInput, maxWidth: SHORT.has(k) ? 220 : undefined },
+      style: { maxWidth: SHORT.has(k) ? 220 : undefined },
     };
     return (
       <div>
-        <label htmlFor={`setting-${k}`} style={fieldLabel}>
+        <label htmlFor={`setting-${k}`} style={labelStyle}>
           {FIELD_LABELS[k]}
           {badge && <Badge tone="info" data-testid={`origin-${k}`} style={{ padding: "1px 7px" }}>{badge}</Badge>}
         </label>
@@ -270,7 +266,7 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
           </div>
         )}
         {opts.help && (
-          <div id={`setting-${k}-help`} style={fieldHelp}>
+          <div id={`setting-${k}-help`} style={helpStyle}>
             {opts.help.map((h, i) => <div key={i}><HelpText text={h} /></div>)}
           </div>
         )}
@@ -289,19 +285,19 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
       <div style={{ minWidth: 0 }}>{value}</div>
     </div>
   );
-  const factCard = { border: `1px solid ${color.border}`, borderRadius: 10 } as const;
+  const factCard = { border: `1px solid ${color.border}`, borderRadius: radius.card } as const;
   const domain = loaded?.slug ? (
     <div data-testid="private-domain">
       <div style={{ display: "flex", alignItems: "center", gap: 8, minHeight: 20 }}>
         <code style={{ fontFamily: font.mono, color: color.text, overflowWrap: "anywhere" }}>{privateDomain(loaded.slug)}</code>
         <span style={{ margin: "-4px 0" }}><CopyButton iconOnly size="sm" label="Copy private domain" value={privateDomain(loaded.slug)} /></span>
       </div>
-      <div style={fieldHelp}>
+      <div style={helpStyle}>
         {managed
           ? "Other services in this project reach the database at this name. The Connect tab has the full address. Not reachable from outside the project."
           : "Other services in this project reach it at this name, on the port the app listens on. Not reachable from outside the project."}
       </div>
-      <div data-testid="private-domain-note" style={fieldHelp}>
+      <div data-testid="private-domain-note" style={helpStyle}>
         Active once the service is deployed under this name. If it was last deployed before private domains were added, or renamed since, deploy it again.
       </div>
     </div>
@@ -342,14 +338,12 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
     return (
       <SettingsSections testId={rootId} sections={shownSections("service")}>
         {serviceSection}
-        <Delayed>
-          <SkeletonGroup label="Loading settings…">
-            <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-              <Skeleton width={90} height={20} />
-              {[1, 2, 3].map((n) => <Skeleton key={n} height={36} radius={8} />)}
-            </div>
-          </SkeletonGroup>
-        </Delayed>
+        <SkeletonGroup label="Loading settings…">
+          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            <Skeleton width={90} height={20} />
+            {[1, 2, 3].map((n) => <Skeleton key={n} height={36} radius={radius.lg} />)}
+          </div>
+        </SkeletonGroup>
         {dangerSection}
       </SettingsSections>
     );
@@ -358,7 +352,7 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
   const notes = info && (info.ignored.length > 0 || info.warnings.length > 0) && (
     <div style={{ fontSize: fontSize.sm }} data-testid="settings-notes">
       <AmberList items={info.warnings} />
-      {info.ignored.length > 0 && <div style={fieldHelp}>Ignored keys: {info.ignored.join(", ")}</div>}
+      {info.ignored.length > 0 && <div style={helpStyle}>Ignored keys: {info.ignored.join(", ")}</div>}
     </div>
   );
 

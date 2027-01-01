@@ -1,4 +1,5 @@
 // What the canvas shows about a service, from its deployments. Pure module.
+import { serviceStatus } from "./deployStage.ts";
 import { isManagedDb, pickConnectionDeployment, type DeploymentLike, type StatusTone } from "./serviceActions.ts";
 
 export interface CanvasDeployment extends DeploymentLike {
@@ -16,22 +17,6 @@ export interface NodeView {
   host: string | null;
 }
 
-const time = (d: DeploymentLike) => Date.parse(d.createdAt);
-
-function newestOf(deployments: CanvasDeployment[]): CanvasDeployment | null {
-  return deployments.reduce<CanvasDeployment | null>((best, d) => (best === null || time(d) > time(best) ? d : best), null);
-}
-
-// progressLabel: a deployment waits as "queued" twice, before the build and,
-// with an image, after it (F1); the second wait is part of the deploy.
-function progressLabel(d: CanvasDeployment): string | null {
-  if (d.stoppedAt) return null;
-  if (d.status === "building") return "Building";
-  if (d.status === "deploying") return "Deploying";
-  if (d.status === "queued") return d.image ? "Deploying" : "Queued";
-  return null;
-}
-
 function hostOf(url: string | null | undefined): string | null {
   if (!url) return null;
   try {
@@ -41,18 +26,11 @@ function hostOf(url: string | null | undefined): string | null {
   }
 }
 
-// nodeView is a node's status line (F5): a live service that redeploys, or
-// whose last deploy failed, says both; a failed first deploy is not "Offline".
+// nodeView is serviceStatus plus what only the canvas needs.
 export function nodeView(serviceType: string, deployments: CanvasDeployment[]): NodeView {
+  const status = serviceStatus(deployments);
   const live = pickConnectionDeployment(deployments);
-  const newest = newestOf(deployments);
-  // Any unfinished deployment counts, also one that a newer, already failed
-  // one overtook.
-  const running = newestOf(deployments.filter((d) => progressLabel(d) !== null));
-  const host = live && !isManagedDb(serviceType) ? hostOf(live.runtimeUrl) : null;
-  if (running) return { label: live ? "Online · deploying" : progressLabel(running)!, tone: "pending", deploying: true, host };
-  if (newest?.status === "failed") return { label: live ? "Online · last deploy failed" : "Deploy failed", tone: "failed", deploying: false, host };
-  return live ? { label: "Online", tone: "success", deploying: false, host } : { label: "Offline", tone: "neutral", deploying: false, host: null };
+  return { ...status, deploying: status.tone === "pending", host: live && !isManagedDb(serviceType) ? hostOf(live.runtimeUrl) : null };
 }
 
 // needsOwnDeployments says whether GET /deployments (the caller's newest 50)

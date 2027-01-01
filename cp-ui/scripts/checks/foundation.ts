@@ -2,7 +2,7 @@
 // shortcut labels.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { buttonStyle, color, cssVars } from "../../src/lib/theme.ts";
+import { color, cssVars } from "../../src/lib/theme.ts";
 import { isApple, shortcutLabel } from "../../src/components/ui/platform.ts";
 import { check } from "./harness.ts";
 
@@ -49,8 +49,7 @@ await check("contrast: filled buttons (dark ink on accent, never white; white on
   assert.ok(ratio(parse(color.accentInk), parse(color.accent)) >= 7);
   assert.ok(ratio(parse(color.accentInk), parse(color.accentHover)) >= 7);
   assert.ok(ratio(parse("#ffffff"), parse(color.accent)) < 4.5, "white on accent stays forbidden");
-  assert.ok(ratio(parse("#ffffff"), parse(color.dangerSolid)) >= 4.5);
-  assert.equal(buttonStyle("primary").color, color.accentInk);
+  assert.ok(ratio(parse(color.dangerInk), parse(color.dangerSolid)) >= 4.5);
 });
 
 await check("the contrast table of the redesign spec (section 6) still describes the tokens", () => {

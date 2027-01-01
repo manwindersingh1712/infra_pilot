@@ -18,7 +18,7 @@ export function ProductPreview() {
     <div
       role="img"
       aria-label="Example project: an api service that is deploying, connected to a Postgres database and a Redis database, with its live logs beside the canvas."
-      style={{ overflow: "hidden", border: `1px solid ${color.borderStrong}`, borderRadius: 14, background: color.bg, boxShadow: shadow.dialog, userSelect: "none" }}
+      style={{ overflow: "hidden", border: `1px solid ${color.borderStrong}`, borderRadius: radius.xl, background: color.bg, boxShadow: shadow.dialog, userSelect: "none" }}
     >
       <div aria-hidden="true">
         <div style={{ display: "flex", alignItems: "center", gap: 10, height: layout.topBar, padding: "0 16px", fontSize: fontSize.base, fontWeight: weight.medium }}>
@@ -48,7 +48,7 @@ export function ProductPreview() {
               <TypeIcon type="app" size={26} />
               api
             </div>
-            <div style={{ display: "flex", alignItems: "center", gap: 14, padding: 14, border: `1px solid ${color.infoBorder}`, borderRadius: 10 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 14, padding: 14, border: `1px solid ${color.infoBorder}`, borderRadius: radius.card }}>
               <StatusBadge tone="pending" label="Deploying" />
               <div style={{ minWidth: 0 }}>
                 <div style={{ fontSize: fontSize.base, fontWeight: weight.medium }}>main · a1b2c3d</div>
@@ -59,7 +59,7 @@ export function ProductPreview() {
               Deploy logs
               <StatusBadge variant="dot" tone="success" label="Live" />
             </div>
-            <div style={{ flex: 1, padding: "12px 14px", border: `1px solid ${color.border}`, borderRadius: 10, background: color.bg, fontFamily: font.mono, fontSize: fontSize.sm, lineHeight: lineHeight.log }}>
+            <div style={{ flex: 1, padding: "12px 14px", border: `1px solid ${color.border}`, borderRadius: radius.card, background: color.bg, fontFamily: font.mono, fontSize: fontSize.sm, lineHeight: lineHeight.log }}>
               <Line time="12:05:04">Running migrations</Line>
               <Line time="12:05:07">Migrations finished</Line>
               <Line time="12:05:09">Connected to postgres.internal</Line>
@@ -80,7 +80,7 @@ export function ProductPreview() {
 
 function Node({ x, y, type, name, detail, tone, status, volume, selected }: { x: number; y: number; type: string; name: string; detail: string; tone: StatusTone; status: string; volume?: boolean; selected?: boolean }) {
   return (
-    <div style={{ position: "absolute", left: x, top: y, width: 240, overflow: "hidden", border: `1px solid ${selected ? color.accent : color.borderStrong}`, borderRadius: 10, background: color.surface, boxShadow: shadow.card }}>
+    <div style={{ position: "absolute", left: x, top: y, width: 240, overflow: "hidden", border: `1px solid ${selected ? color.accent : color.borderStrong}`, borderRadius: radius.xl, background: color.surface, boxShadow: shadow.card }}>
       <div style={{ display: "flex", gap: 11, padding: "13px 14px 0" }}>
         <TypeIcon type={type} size={26} />
         <div style={{ lineHeight: lineHeight.snug }}>
@@ -92,7 +92,7 @@ function Node({ x, y, type, name, detail, tone, status, volume, selected }: { x:
       {volume && (
         <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 14px", borderTop: `1px solid ${color.border}`, background: color.surfaceRaised, fontSize: fontSize.sm, color: color.textMuted }}>
           <VolumeIcon size={14} />
-          Data volume
+          Persistent volume
         </div>
       )}
     </div>

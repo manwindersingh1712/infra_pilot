@@ -5,7 +5,7 @@ import {
   parseConvertAnswer, whatChangesLines,
 } from "../lib/convert";
 import type { DetectOutcome } from "../lib/detect";
-import { color, fontSize } from "../lib/theme";
+import { color, fontSize, radius, weight } from "../lib/theme";
 import { DetectCard } from "./DetectCard";
 import { Button } from "./ui/Button";
 
@@ -33,7 +33,7 @@ interface ConvertBannerProps {
 }
 
 const wrap: React.CSSProperties = {
-  margin: "12px 24px 0", padding: 16, borderRadius: 10, border: `1px solid ${color.warningBorder}`, background: color.warningSoft, color: color.text,
+  margin: "12px 24px 0", padding: 16, borderRadius: radius.card, border: `1px solid ${color.warningBorder}`, background: color.warningSoft, color: color.text,
   fontSize: fontSize.md, lineHeight: 1.5, display: "flex", flexDirection: "column", gap: 12,
 };
 const start: React.CSSProperties = { alignSelf: "flex-start" };
@@ -126,7 +126,7 @@ export function ConvertBanner({ service, onConverted, onDeploy }: ConvertBannerP
       {step.kind === "checking" && <div role="status" style={{ color: color.textMuted }}>Checking what changes…</div>}
       {lines && (
         <div data-testid="convert-changes">
-          <div style={{ fontWeight: 600, marginBottom: 4 }}>{WHAT_CHANGES_TITLE}</div>
+          <div style={{ fontWeight: weight.semibold, marginBottom: 4 }}>{WHAT_CHANGES_TITLE}</div>
           {lines.length > 0 ? (
             <ul style={{ margin: 0, paddingLeft: 20 }}>
               {lines.map((l, i) => (

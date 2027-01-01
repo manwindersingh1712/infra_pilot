@@ -110,7 +110,7 @@ export function ReferenceInput({
           style={{
             position: "absolute", top: "calc(100% + 4px)", left: 0, right: 0, zIndex: 20, margin: 0, padding: space.xs,
             listStyle: "none", maxHeight: 220, overflowY: "auto", background: color.surfaceOverlay,
-            border: `1px solid ${color.borderStrong}`, borderRadius: 10, boxShadow: shadow.menu,
+            border: `1px solid ${color.borderStrong}`, borderRadius: radius.card, boxShadow: shadow.menu,
           }}
         >
           {items.map((c, i) => (

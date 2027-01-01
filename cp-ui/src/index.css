@@ -77,6 +77,8 @@ textarea:not([aria-invalid="true"]):focus {
   border-color: var(--cp-accent) !important;
 }
 
+/* Positioned absolutely: give a scrolling parent position: relative, or this
+   text makes the clipped box around it scrollable. */
 .sr-only {
   position: absolute;
   width: 1px;
@@ -113,7 +115,7 @@ textarea:not([aria-invalid="true"]):focus {
 .cp-btn--ghost:hover:not(:disabled),
 .cp-btn--ghost[aria-expanded="true"] { background: var(--cp-neutral-soft); color: var(--cp-text); }
 .cp-btn--danger { background: var(--cp-danger-soft); color: var(--cp-danger-text); border-color: var(--cp-danger-border); }
-.cp-btn--danger:hover:not(:disabled) { background: var(--cp-danger-solid); color: #fff; border-color: transparent; }
+.cp-btn--danger:hover:not(:disabled) { background: var(--cp-danger-solid); color: var(--cp-danger-ink); border-color: transparent; }
 .cp-btn:active:not(:disabled) { transform: translateY(1px); }
 
 /* ---- Input, Textarea, Select */
@@ -140,6 +142,31 @@ textarea:not([aria-invalid="true"]):focus {
 /* ---- Entrances (opacity and transform only) */
 .cp-rise { animation: cp-rise var(--cp-base) var(--cp-ease); }
 .cp-fade { animation: cp-fade var(--cp-base) var(--cp-ease); }
+
+/* ---- Project card, New service rows */
+.cp-card-link { background: var(--cp-surface); border: 1px solid var(--cp-border-strong); transition: background var(--cp-fast), border-color var(--cp-fast); }
+.cp-card-link:hover { background: var(--cp-surface-raised); border-color: var(--cp-border-input); }
+.cp-new-row { background: transparent; }
+.cp-new-row:hover, .cp-new-row:focus-visible, .cp-new-row[data-active] { background: var(--cp-neutral-soft); }
+
+/* ---- Canvas: nodes, handles, connections, controls. React Flow's own
+   style.css comes with the canvas page, so its classes are doubled up where
+   the two would tie. */
+.react-flow__node { border-radius: 12px; }
+.react-flow__node.react-flow__node-service.draggable { cursor: pointer; }
+.react-flow__node.react-flow__node-service.draggable.dragging { cursor: grabbing; }
+.cp-node { background: var(--cp-surface); border-color: var(--cp-border-strong); transition: background var(--cp-fast), border-color var(--cp-fast); }
+.react-flow__node:hover .cp-node { background: var(--cp-surface-raised); }
+.react-flow__node.selected .cp-node { border-color: var(--cp-accent); outline: 1px solid var(--cp-accent); }
+.cp-handle.react-flow__handle { width: 8px; height: 8px; min-width: 0; min-height: 0; border: 2px solid var(--cp-canvas); box-sizing: content-box; background: var(--cp-accent); opacity: 0; transition: opacity var(--cp-fast); }
+.cp-handle.react-flow__handle::after { content: ""; position: absolute; inset: -10px; border-radius: 50%; }
+.react-flow__node:hover .cp-handle,
+.react-flow__node:focus-visible .cp-handle,
+.cp-node[data-connecting] .cp-handle { opacity: 1; }
+.react-flow__edge:focus-visible { outline: none !important; }
+.react-flow__edge:focus-visible .cp-edge.cp-edge { stroke: var(--cp-accent); stroke-width: 2.6; }
+.cp-edge { transition: stroke var(--cp-fast); }
+.cp-control:not(:first-child) { border-top: 1px solid var(--cp-border) !important; }
 
 /* ---- React Flow's attribution (required by its licence), on dark */
 :root { --xy-attribution-background-color: transparent; }

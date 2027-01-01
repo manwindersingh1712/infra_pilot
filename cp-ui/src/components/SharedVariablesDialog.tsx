@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 
 import { apiFetch, humanizeApiError } from "../lib/api";
 import { keyProblem, refExpr, sharedDeletedNotice, SHARED_NAMESPACE } from "../lib/references";
 import { isImeKey } from "../lib/ime";
-import { SECRET_INPUT_PROPS, clippedValue, color, font, fontSize, inputStyle, noticeStyle, space, weight } from "../lib/theme";
+import { SECRET_INPUT_PROPS, clippedValue, color, font, fontSize, inputStyle, noticeStyle, space, weight, radius } from "../lib/theme";
 import { refocusInside } from "../hooks/useDialogFocus";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { CopyIcon, EyeIcon, EyeOffIcon, PlusIcon, TrashIcon } from "./brand/icons";
@@ -150,7 +150,7 @@ export function SharedVariablesDialog({ projectId, open, onClose }: { projectId:
       await navigator.clipboard.writeText(refExpr(SHARED_NAMESPACE, key));
       toast({ tone: "success", title: "Reference copied", detail: refExpr(SHARED_NAMESPACE, key) });
     } catch {
-      toast({ tone: "danger", title: "Could not copy to the clipboard." });
+      toast({ tone: "danger", title: "Could not copy the reference" });
     }
   }
 
@@ -195,7 +195,7 @@ export function SharedVariablesDialog({ projectId, open, onClose }: { projectId:
               e.stopPropagation();
               closeAdd();
             }}
-            style={{ border: `1px solid ${color.accentBorder}`, borderRadius: 10, padding: space.md }}
+            style={{ border: `1px solid ${color.accentBorder}`, borderRadius: radius.card, padding: space.md }}
           >
             <div style={{ display: "flex", gap: space.sm, alignItems: "center" }}>
               <input
@@ -234,9 +234,7 @@ export function SharedVariablesDialog({ projectId, open, onClose }: { projectId:
           <RowsSkeleton label="Loading shared variables…" />
         ) : vars.length === 0 ? (
           !adding && (
-            <div style={{ border: `1px dashed ${color.borderStrong}`, borderRadius: 10, padding: space.sm }}>
-              <EmptyState headingLevel="h3" title="No shared variables yet" detail="Add values several services need, such as an API key or a region." />
-            </div>
+            <EmptyState boxed headingLevel="h3" title="No shared variables yet" detail="Add values several services need, such as an API key or a region." />
           )
         ) : (
           <VariableTable label="Shared variables">

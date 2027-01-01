@@ -4,7 +4,7 @@ import { color, fontSize } from "../lib/theme";
 import { Badge, type BadgeTone } from "./ui/Badge";
 
 // StatusBadge (ui-polish next step 2, D5) is the one status element of the
-// console: deployment cards, the deployments list and canvas nodes use it,
+// console: deployment cards, the panel header and canvas nodes use it,
 // so a status has the same colour everywhere (theme tokens only).
 // variant "pill" is a Badge; "dot" is a coloured dot plus text (canvas
 // nodes). The text is always visible, never colour alone.

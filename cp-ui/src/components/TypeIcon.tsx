@@ -3,8 +3,7 @@ import { serviceTypeLabel } from "../lib/serviceActions";
 
 // TypeIcon draws every service type on one 32 grid, in its product's usual
 // colour but as our own drawing, not the vendor's logo. An unknown type gets
-// a neutral box. (Redesign Wave 1 removes the older copies for Redis, MongoDB
-// and the legacy types from ServiceNode and ServiceDetailsPanel.)
+// a neutral box.
 const WHITE = { stroke: "#eef3f9", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", fill: "none" } as const;
 
 const tile = (fill: string, mark: ReactNode) => (

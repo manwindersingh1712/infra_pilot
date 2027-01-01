@@ -58,24 +58,41 @@ export function deployStage(d: StageDeployment, serviceType?: string): DeploySta
   }
 }
 
-// cardStatus words a deployment's card and history row (F3). Unlike
-// deploymentBadge (the canvas' and the lists' words) a live one is Active and
-// a replaced one Removed; a failed one stays Failed, also once stopped.
+// progressWord is the word for a deployment on its way, null for any other. A
+// deployment waits as "queued" twice, before the build and, with an image,
+// after it (F1); the second wait is part of the deploy.
+function progressWord(d: StageDeployment): string | null {
+  if (d.stoppedAt) return null;
+  if (d.status === "building") return "Building";
+  if (d.status === "deploying" || (d.status === "queued" && d.image)) return "Deploying";
+  return d.status === "queued" ? "Queued" : null;
+}
+
+// cardStatus words one deployment: its card, its history row, the log picker
+// (F3). A live one is Active and a replaced one Removed; a failed one stays
+// Failed, also once stopped.
 export function cardStatus(d: StageDeployment): { label: string; tone: StatusTone } {
   if (d.status === "deployed") return d.stoppedAt ? { label: "Removed", tone: "neutral" } : { label: "Active", tone: "success" };
   if (d.status === "failed") return { label: "Failed", tone: "failed" };
-  const label = d.status.charAt(0).toUpperCase() + d.status.slice(1);
-  return { label, tone: isInProgress(d.status) ? "pending" : "neutral" };
+  const word = progressWord(d);
+  return word ? { label: word, tone: "pending" } : { label: d.status.charAt(0).toUpperCase() + d.status.slice(1), tone: "neutral" };
 }
 
-// serviceStatus is the dot and word beside the service's name. A service that
-// keeps serving during or after another deployment says both.
-export function serviceStatus(newestFirst: (StageDeployment & DeploymentLike)[]): { label: string; tone: StatusTone } {
-  const newest = newestFirst[0];
-  if (!newest) return { label: "Offline", tone: "neutral" };
-  const live = pickConnectionDeployment(newestFirst) !== null;
-  if (isInProgress(newest.status)) return { label: live ? `Online · ${newest.status}` : cardStatus(newest).label, tone: "pending" };
-  if (newest.status === "failed") return { label: live ? "Online · last deploy failed" : "Deploy failed", tone: "failed" };
+function newestOf<T extends DeploymentLike>(deployments: T[]): T | null {
+  return deployments.reduce<T | null>((best, d) => (best === null || Date.parse(d.createdAt) > Date.parse(best.createdAt) ? d : best), null);
+}
+
+// serviceStatus is the one status of a service (F5; the table in the redesign
+// spec 8.3), on the canvas and beside the panel's title. A service that keeps
+// serving during or after another deployment says both; a failed first deploy
+// is not "Offline". The order of the list does not matter.
+export function serviceStatus(deployments: (StageDeployment & DeploymentLike)[]): { label: string; tone: StatusTone } {
+  const live = pickConnectionDeployment(deployments) !== null;
+  // Any unfinished deployment counts, also one that a newer, already failed
+  // one overtook.
+  const running = newestOf(deployments.filter((d) => progressWord(d) !== null));
+  if (running) return { label: live ? "Online · deploying" : progressWord(running)!, tone: "pending" };
+  if (newestOf(deployments)?.status === "failed") return { label: live ? "Online · last deploy failed" : "Deploy failed", tone: "failed" };
   return live ? { label: "Online", tone: "success" } : { label: "Offline", tone: "neutral" };
 }
 

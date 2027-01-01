@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { AppShell } from "../components/AppShell";
 import { EmptyArt } from "../components/brand/EmptyArt";
-import { PlusIcon, ProjectsIcon } from "../components/brand/icons";
+import { CanvasIcon, PlusIcon, ProjectsIcon, SignOutIcon } from "../components/brand/icons";
 import type { Command } from "../components/CommandPalette";
 import { CreateProjectDialog } from "../components/projects/CreateProjectDialog";
 import { PROJECT_GRID } from "../components/projects/grid";
@@ -12,7 +12,7 @@ import { Button } from "../components/ui/Button";
 import { Input } from "../components/ui/Input";
 import { Segmented } from "../components/ui/Segmented";
 import { EmptyState, ErrorState } from "../components/ui/states";
-import { apiFetch, humanizeApiError } from "../lib/api";
+import { apiFetch, humanizeApiError, logout } from "../lib/api";
 import { createPreviewLoader, FILTER_FROM, serviceStates, visibleProjects, type MiniStatus, type Project, type ProjectSort } from "../lib/projectsView";
 import type { DeploymentLike } from "../lib/serviceActions";
 import { color, fontSize, layout, radius, weight } from "../lib/theme";
@@ -60,8 +60,9 @@ export function ProjectsPage() {
   const shown = useMemo(() => visibleProjects(projects ?? [], query, sort), [projects, query, sort]);
   const commands = useMemo<Command[]>(
     () => [
-      { id: "new-project", group: "Create", label: "New project", icon: <PlusIcon size={16} />, run: () => setCreating(true) },
-      ...(projects ?? []).map((p): Command => ({ id: `project-${p.id}`, group: "Go to", label: p.name, keywords: ["project"], icon: <ProjectsIcon size={16} />, run: () => navigate(`/projects/${p.id}`) })),
+      { id: "new-project", group: "Create", label: "New project", icon: <PlusIcon size={18} />, run: () => setCreating(true) },
+      ...(projects ?? []).map((p): Command => ({ id: `project-${p.id}`, group: "Go to", label: p.name, hint: "Project", icon: <CanvasIcon size={18} />, run: () => navigate(`/projects/${p.id}`) })),
+      { id: "sign-out", group: "Actions", label: "Sign out", keywords: ["log out", "logout"], icon: <SignOutIcon size={18} />, run: () => void logout().finally(() => navigate("/")) },
     ],
     [projects, navigate],
   );

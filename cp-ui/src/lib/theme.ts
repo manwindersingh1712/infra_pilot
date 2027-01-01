@@ -34,7 +34,8 @@ export const color = {
   dangerText: "#ffa3a8",
   dangerSoft: "rgba(242,97,107,0.12)",
   dangerBorder: "rgba(242,97,107,0.40)",
-  dangerSolid: "#c93a46", // filled destructive button, white text
+  dangerSolid: "#c93a46", // filled destructive button
+  dangerInk: "#ffffff", // text on dangerSolid
   warning: "#f0b03f",
   warningText: "#f7cf7d",
   warningSoft: "rgba(240,176,63,0.12)",
@@ -52,12 +53,13 @@ export const color = {
 } as const;
 
 export const space = { xs: 4, sm: 8, md: 12, lg: 16, xl: 24, xxl: 32, xxxl: 48 } as const;
-export const radius = { sm: 4, md: 6, lg: 8, xl: 12, pill: 999 } as const; // badge 6, control 8, card 10 to 12
+// badge 6, control 8, card (also menus and toasts) 10, panel, dialog and canvas node 12
+export const radius = { sm: 4, md: 6, lg: 8, card: 10, xl: 12, pill: 999 } as const;
 export const fontSize = { xs: 11, sm: 12, md: 13, base: 14, lg: 16, xl: 20, xxl: 24, display: 48 } as const;
 export const lineHeight = { tight: 1.15, snug: 1.35, normal: 1.5, log: 1.65 } as const;
 export const weight = { regular: 400, medium: 500, semibold: 600 } as const;
 export const control = { sm: 28, md: 32, lg: 40 } as const; // heights
-export const layout = { topBar: 48, rail: 52, panelMax: 880, panelInset: 8, page: 1200 } as const;
+export const layout = { topBar: 48, rail: 52, panelMax: 880, panelInset: 8, panelBody: "20px 24px 24px", page: 1200 } as const;
 export const shadow = {
   card: "0 6px 20px rgba(0,0,0,.28)",
   menu: "0 14px 36px rgba(0,0,0,.45)",
@@ -113,41 +115,21 @@ export function clippedValue(secret: boolean): CSSProperties {
     : { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 };
 }
 
+// The label above a control and the help or problem text under it
+// (components/ui/Field uses both).
 export const labelStyle: CSSProperties = {
-  display: "block",
+  display: "flex",
+  alignItems: "center",
+  gap: space.sm,
+  minHeight: 20,
+  marginBottom: 6,
   fontSize: fontSize.md,
-  fontWeight: 500,
+  fontWeight: weight.medium,
   color: color.text,
-  marginBottom: space.sm,
 };
+export const helpStyle: CSSProperties = { marginTop: 6, fontSize: fontSize.sm, color: color.textMuted, lineHeight: lineHeight.normal };
 
 export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
-
-// buttonStyle is for a native <button>; new code uses components/ui/Button,
-// which also has hover and pressed states.
-export function buttonStyle(variant: ButtonVariant, disabled = false): CSSProperties {
-  const base: CSSProperties = {
-    minHeight: control.md,
-    padding: "6px 12px",
-    borderRadius: radius.lg,
-    fontSize: fontSize.md,
-    fontWeight: weight.medium,
-    cursor: disabled ? "not-allowed" : "pointer",
-    opacity: disabled ? 0.6 : 1,
-    transition: `background ${motion.fast}ms, border-color ${motion.fast}ms`,
-    border: "1px solid transparent",
-  };
-  switch (variant) {
-    case "primary":
-      return { ...base, background: color.accent, color: color.accentInk, fontWeight: weight.semibold };
-    case "danger":
-      return { ...base, background: color.dangerSoft, color: color.dangerText, borderColor: color.dangerBorder };
-    case "ghost":
-      return { ...base, background: "transparent", color: color.textMuted };
-    default:
-      return { ...base, background: color.surface, color: color.text, borderColor: color.borderStrong };
-  }
-}
 
 export type NoticeTone = "error" | "warning" | "info";
 

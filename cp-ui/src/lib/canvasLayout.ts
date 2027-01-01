@@ -25,17 +25,14 @@ export interface Footprint {
   height: number;
 }
 
-// The card before the redesign. Only the default footprint of freeSlotNear,
-// whose checks (scripts/check-api-logic.ts) assert this size's grid; the
-// canvas passes CARD_FOOTPRINT. The gap keeps a new node clear of its
-// neighbours' edges.
-export const NODE_WIDTH = 200;
-export const NODE_HEIGHT = 90;
+// The gap keeps a new node clear of its neighbours' edges.
 const GAP_X = 60;
 const GAP_Y = 50;
+const STEP_X = CARD_FOOTPRINT.width + GAP_X;
+const STEP_Y = CARD_FOOTPRINT.height + GAP_Y;
 
-function overlaps(a: { x: number; y: number }, b: { x: number; y: number }, size: Footprint): boolean {
-  return Math.abs(a.x - b.x) < size.width + GAP_X && Math.abs(a.y - b.y) < size.height + GAP_Y;
+function overlaps(a: { x: number; y: number }, b: { x: number; y: number }): boolean {
+  return Math.abs(a.x - b.x) < STEP_X && Math.abs(a.y - b.y) < STEP_Y;
 }
 
 // freeSlotNear (Part 2 gate PROD-2 / UI-3) returns the top-left corner for a
@@ -43,14 +40,12 @@ function overlaps(a: { x: number; y: number }, b: { x: number; y: number }, size
 // coordinates, usually the viewport centre), never overlapping another node
 // (nodes other than `newId`, with a gap). Slots are searched ring by ring
 // around the slot that holds the centre, closest first.
-export function freeSlotNear(services: Positioned[], newId: string, center: { x: number; y: number }, maxRings = 30, size: Footprint = { width: NODE_WIDTH, height: NODE_HEIGHT }): { x: number; y: number } {
-  const STEP_X = size.width + GAP_X;
-  const STEP_Y = size.height + GAP_Y;
+export function freeSlotNear(services: Positioned[], newId: string, center: { x: number; y: number }, maxRings = 30): { x: number; y: number } {
   const others = services.filter((s) => s.id !== newId).map((s) => ({ x: s.positionX, y: s.positionY }));
-  const baseX = Math.round((center.x - size.width / 2) / STEP_X) * STEP_X;
-  const baseY = Math.round((center.y - size.height / 2) / STEP_Y) * STEP_Y;
-  const cx = center.x - size.width / 2;
-  const cy = center.y - size.height / 2;
+  const cx = center.x - CARD_FOOTPRINT.width / 2;
+  const cy = center.y - CARD_FOOTPRINT.height / 2;
+  const baseX = Math.round(cx / STEP_X) * STEP_X;
+  const baseY = Math.round(cy / STEP_Y) * STEP_Y;
   for (let ring = 0; ring <= maxRings; ring++) {
     const candidates: { x: number; y: number }[] = [];
     for (let i = -ring; i <= ring; i++) {
@@ -60,7 +55,7 @@ export function freeSlotNear(services: Positioned[], newId: string, center: { x:
       }
     }
     candidates.sort((a, b) => Math.hypot(a.x - cx, a.y - cy) - Math.hypot(b.x - cx, b.y - cy) || a.y - b.y || a.x - b.x);
-    const free = candidates.find((c) => !others.some((o) => overlaps(c, o, size)));
+    const free = candidates.find((c) => !others.some((o) => overlaps(c, o)));
     if (free) return free;
   }
   // Everything near is taken: below the lowest node.

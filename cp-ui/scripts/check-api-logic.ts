@@ -9,15 +9,15 @@ import "./checks/config.ts";
 import "./checks/deployments.ts";
 import { readFileSync } from "node:fs";
 import { refreshSession, withStorageLock, type RefreshCallResult, type RefreshDeps } from "../src/lib/refresh.ts";
-import { isValidProjectName, projectInitial, projectNameTooLong } from "../src/lib/projectName.ts";
+import { isValidProjectName, projectNameTooLong } from "../src/lib/projectName.ts";
 import { NAME_RESERVED, NAME_TOO_LONG, NAME_TOO_SHORT, nameProblem, nameTakenMessage, nextSlug, noteRename, pendingRunningSlug, privateDomain, renamedMessage, renameNote, reservedProblem, slugCandidate, slugify, svcFallbackNote } from "../src/lib/serviceName.ts";
 import { isImeKey } from "../src/lib/ime.ts";
 import { defaultImageName, imageProblem, parseImage, IMAGE_HOST_MESSAGE, IMAGE_SHAPE_MESSAGE, IMAGE_URL_MESSAGE } from "../src/lib/imageRef.ts";
 import { repoUrlProblem, REPO_URL_SSH_MESSAGE, REPO_URL_FILE_MESSAGE, REPO_URL_HINT, REPO_URL_HTTP_MESSAGE } from "../src/lib/repoUrl.ts";
-import { canvasNodeIdAt, freeSlotNear, newServiceOverlaps, NODE_HEIGHT, NODE_WIDTH } from "../src/lib/canvasLayout.ts";
+import { canvasNodeIdAt, freeSlotNear, newServiceOverlaps, CARD_FOOTPRINT } from "../src/lib/canvasLayout.ts";
 import { deploymentHeading } from "../src/lib/deploymentLabel.ts";
 import { purgeDetail, revealByKeys, serviceTypeLabel } from "../src/lib/serviceActions.ts";
-import { SECRET_INPUT_PROPS, buttonStyle, clippedValue, escapeClosesPanel, noticeStyle, tabKeyTarget } from "../src/lib/theme.ts";
+import { SECRET_INPUT_PROPS, clippedValue, escapeClosesPanel, noticeStyle, tabKeyTarget } from "../src/lib/theme.ts";
 import { ApiError, codeOf, humanizeApiError, rateLimitMessage, parseErrorBody, parseErrorCode, parseRetryAfter, SESSION_EXPIRED_MESSAGE } from "../src/lib/errors.ts";
 import {
   DETECT_POLL_MS, DETECT_WINDOW_MS, builderBadge, commandRows, detectedLine, elapsedLabel, failedOutcome, ignoredLine, isFileOrigin, nextPollStep,
@@ -31,7 +31,7 @@ import {
   changeTargetPort, convertBannerText, convertErrorMessage, convertFailedNote, parseConvertAnswer, whatChangesLines,
 } from "../src/lib/convert.ts";
 import { defaultView, failureSummary, filterView, isWorkerPredeployLine, lineKind, noSummaryText } from "../src/lib/deployLogs.ts";
-import { isLegacyBuildType, isManagedDb, isRemovedBuilderType, needsRepo, nodeStatus } from "../src/lib/serviceActions.ts";
+import { isLegacyBuildType, isManagedDb, isRemovedBuilderType, needsRepo } from "../src/lib/serviceActions.ts";
 import {
   DEFAULT_RATE_LIMIT_WAIT_S, MAX_SILENT_IN_WINDOW, SILENT_WINDOW_MS, recentSilent, FAILED_OPENS_BEFORE_HINT, HIDDEN_STALE_MS, MAX_LINES, MIN_RESTART_GAP_MS, STABLE_MS,
   TOO_MANY_STREAMS_MESSAGE, attemptsAfterClose, backoffDelay, bufferAppend, bufferMerge, bufferReset,
@@ -41,13 +41,13 @@ import {
 } from "../src/lib/logStream.ts";
 
 import {
-  DELETE_CLOSED, DELETING_NOTICE, beginDelete, cliCommand, connectPath, connectRows, deploymentBadge, cancelDelete,
+  DELETE_CLOSED, DELETING_NOTICE, beginDelete, cliCommand, connectPath, connectRows, cancelDelete,
   classifyDeleteError, connectedServiceNames, deletePath, failDelete, openDelete, parseConnectInfo,
-  pickConnectionDeployment, NO_PASSWORD_TEXT, localUrlRow, noPasswordNotice, cliHint, ARM_GUARD_MS, isDeliberateConfirm, safeEncodeURIComponent, connectionPanelState, copyButtonLabel, connectReference, connectReferenceHint, connectSlug, deploymentsOf,
-  type ConnectInfo, type ConnectRow, PURGE_ARMED_LABEL, PURGE_ARM_MS, PURGE_LABEL, disarmPurge, nextFocusIndex, shouldClosePanel, deleteFailedNotice, purgeButtonLabel,
+  pickConnectionDeployment, NO_PASSWORD_TEXT, localUrlRow, noPasswordNotice, cliHint, ARM_GUARD_MS, isDeliberateConfirm, safeEncodeURIComponent, connectionPanelState, connectReference, connectReferenceHint, connectSlug, deploymentsOf,
+  type ConnectInfo, type ConnectRow, PURGE_ARMED_LABEL, PURGE_ARM_MS, PURGE_LABEL, disarmPurge, shouldClosePanel, deleteFailedNotice, purgeButtonLabel,
 } from "../src/lib/serviceActions.ts";
 import {
-  applyCompletion, checkRefs, completionContext, completions, diffSummary, diffVars, findRefs, hasMalformedRef, isPureReference, keyProblem,
+  applyCompletion, checkRefs, completionContext, completions, diffSummary, diffVars, findRefs, hasMalformedRef, keyProblem,
   MALFORMED_REF_TEXT, parseDotenv, parseRefData, parseSuggestions, refCheckText, refExpr, savedRowChecks, serializeDotenv, suggestionDoneText,
   sharedDeletedNotice, suggestionExistsQuestion, suggestionKeptText, suggestionQuestion, suggestionSameText, suggestionStep, tabAccepts, type RefData,
 } from "../src/lib/references.ts";
@@ -677,29 +677,32 @@ await check("newServiceOverlaps: only a new service on top of another", () => {
 });
 
 await check("freeSlotNear: free slot near the centre, never on a node (UI-3)", () => {
+  // A card's footprint plus the gap, and the centre of the card at (0, 0).
+  const STEP = { x: 300, y: 192 };
+  const HALF = { x: CARD_FOOTPRINT.width / 2, y: CARD_FOOTPRINT.height / 2 };
   const s = (id: string, x: number, y: number) => ({ id, positionX: x, positionY: y });
   const clear = (p: { x: number; y: number }, nodes: Array<{ id: string; positionX: number; positionY: number }>, newId: string) =>
-    nodes.filter((n) => n.id !== newId).every((n) => Math.abs(n.positionX - p.x) >= NODE_WIDTH + 60 || Math.abs(n.positionY - p.y) >= NODE_HEIGHT + 50);
+    nodes.filter((n) => n.id !== newId).every((n) => Math.abs(n.positionX - p.x) >= STEP.x || Math.abs(n.positionY - p.y) >= STEP.y);
   // Empty canvas: the slot holding the centre.
-  const alone = freeSlotNear([s("new", 0, 0)], "new", { x: 100, y: 45 });
+  const alone = freeSlotNear([s("new", 0, 0)], "new", HALF);
   assert.deepEqual(alone, { x: 0, y: 0 });
   // The centre is taken: a neighbouring slot, not on top.
   const busy = [s("a", 0, 0), s("new", 0, 0)];
-  const p = freeSlotNear(busy, "new", { x: 100, y: 45 });
+  const p = freeSlotNear(busy, "new", HALF);
   assert.ok(clear(p, busy, "new"), `slot ${JSON.stringify(p)} overlaps`);
-  assert.ok(Math.abs(p.x) <= 260 && Math.abs(p.y) <= 140, "adjacent slot");
+  assert.ok(Math.abs(p.x) <= STEP.x && Math.abs(p.y) <= STEP.y, "adjacent slot");
   // A crowded 3x3 block around the centre: still clear, still nearby.
   const crowd = [s("new", 0, 0)];
-  for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) crowd.push(s(`n${i}${j}`, i * 260, j * 140));
-  const q = freeSlotNear(crowd, "new", { x: 100, y: 45 });
+  for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) crowd.push(s(`n${i}${j}`, i * STEP.x, j * STEP.y));
+  const q = freeSlotNear(crowd, "new", HALF);
   assert.ok(clear(q, crowd, "new"), `slot ${JSON.stringify(q)} overlaps`);
-  assert.ok(Math.abs(q.x) <= 520 && Math.abs(q.y) <= 280, "second ring");
+  assert.ok(Math.abs(q.x) <= 2 * STEP.x && Math.abs(q.y) <= 2 * STEP.y, "second ring");
   // Off-grid nodes (dragged) are respected too.
   const dragged = [s("a", 30, 20), s("new", 0, 0)];
-  assert.ok(clear(freeSlotNear(dragged, "new", { x: 100, y: 45 }), dragged, "new"));
+  assert.ok(clear(freeSlotNear(dragged, "new", HALF), dragged, "new"));
   // Near a far-away viewport centre.
   const far = freeSlotNear([s("a", 0, 0), s("new", 0, 0)], "new", { x: 5000, y: 3000 });
-  assert.ok(Math.abs(far.x + NODE_WIDTH / 2 - 5000) < 260 && Math.abs(far.y + NODE_HEIGHT / 2 - 3000) < 140);
+  assert.ok(Math.abs(far.x + HALF.x - 5000) < STEP.x && Math.abs(far.y + HALF.y - 3000) < STEP.y);
 });
 
 await check("canvasNodeIdAt: the node under a backdrop click (PROD-6)", () => {
@@ -857,9 +860,6 @@ await check("connectReference: the main Copy is ${{<slug>.<KEY>}}, never a value
   assert.equal(connectReferenceHint(info("mongodb", "m.internal", [])),
     "Reference these in another service's Variables, for example ${{m.MONGO_URL}} (available after a redeploy); the value follows password changes and is resolved on that service's next deploy.");
   assert.equal(connectSlug(connectFixture({ host: "odd" })), "odd", "a host without .internal is kept");
-  assert.equal(copyButtonLabel(null, "value:X", "Copy value"), "Copy value");
-  assert.equal(copyButtonLabel({ field: "value:X", ok: true }, "value:X", "Copy value"), "Copied!");
-  assert.equal(copyButtonLabel({ field: "ref:X", ok: true }, "value:X", "Copy value"), "Copy value", "the reference copy does not flash the value button");
 });
 
 await check("noPasswordNotice: promises only what a redeploy does (P2-5 PROD-4)", () => {
@@ -913,13 +913,6 @@ await check("deploymentsOf keeps only the service's own rows", () => {
   assert.equal(deploymentsOf("a", rows).length, 1);
   assert.equal(deploymentsOf("c", rows).length, 0);
   assert.equal(connectionPanelState(deploymentsOf("c", rows)).kind, "none", "the previous service's live row must not drive the new one");
-});
-
-await check("copyButtonLabel: Copied! only after a successful write", () => {
-  assert.equal(copyButtonLabel(null, "url"), "Copy");
-  assert.equal(copyButtonLabel({ field: "url", ok: true }, "url"), "Copied!");
-  assert.equal(copyButtonLabel({ field: "url", ok: false }, "url"), "Copy failed");
-  assert.equal(copyButtonLabel({ field: "url", ok: true }, "host"), "Copy");
 });
 
 await check("delete dialog: managed databases need an explicit choice", () => {
@@ -1015,19 +1008,6 @@ await check("timeout error: its own message, not the network one", () => {
   assert.deepEqual(o, { kind: "error", message: m });
 });
 
-await check("nextFocusIndex: wraps at both ends, enters from outside", () => {
-  assert.equal(nextFocusIndex(0, 3, false), 1);
-  assert.equal(nextFocusIndex(2, 3, false), 0);
-  assert.equal(nextFocusIndex(0, 3, true), 2);
-  assert.equal(nextFocusIndex(2, 3, true), 1);
-  assert.equal(nextFocusIndex(-1, 3, false), 0);
-  assert.equal(nextFocusIndex(-1, 3, true), 2);
-  assert.equal(nextFocusIndex(5, 3, false), 0);
-  assert.equal(nextFocusIndex(0, 1, false), 0);
-  assert.equal(nextFocusIndex(0, 1, true), 0);
-  assert.equal(nextFocusIndex(0, 0, false), -1);
-});
-
 await check("classifyDeleteError: 404 is success, the rest is readable", () => {
   assert.deepEqual(classifyDeleteError(new ApiError(404, "service_not_found")), { kind: "done" });
   assert.deepEqual(classifyDeleteError(new ApiError(404, "")), { kind: "done" });
@@ -1069,15 +1049,6 @@ await check("connectedServiceNames: both directions, once each, never itself", (
   assert.deepEqual(connectedServiceNames("a", services, conns), ["B", "C"]);
   assert.deepEqual(connectedServiceNames("d", services, conns), ["C"]);
   assert.deepEqual(connectedServiceNames("b", services, []), []);
-});
-
-await check("deploymentBadge: a stopped deployed row reads Stopped, not a green deployed", () => {
-  assert.deepEqual(deploymentBadge("deployed", null), { label: "deployed", tone: "success" });
-  assert.deepEqual(deploymentBadge("deployed", undefined), { label: "deployed", tone: "success" });
-  assert.deepEqual(deploymentBadge("deployed", "2026-10-13T10:00:00Z"), { label: "Stopped", tone: "neutral" });
-  assert.deepEqual(deploymentBadge("failed", "2026-10-13T10:00:00Z"), { label: "failed", tone: "failed" });
-  for (const st of ["queued", "building", "deploying"]) assert.deepEqual(deploymentBadge(st, null), { label: st, tone: "pending" });
-  assert.deepEqual(deploymentBadge("weird", null), { label: "weird", tone: "neutral" });
 });
 
 await check("repoUrlProblem rejects ssh/git@/file/http and accepts https", () => {
@@ -1380,16 +1351,6 @@ await check("one managed-database helper for all four types", () => {
   assert.equal(beginDelete(openDelete(), "app", null).send, true);
 });
 
-await check("nodeStatus: online only with a live deployment (PROD-5)", () => {
-  const d = (status: string, stoppedAt: string | null = null, s = 1) => ({ serviceId: "s", status, stoppedAt, hostPort: null, createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, s)).toISOString() });
-  assert.equal(nodeStatus([]), null);
-  assert.equal(nodeStatus([d("failed")]), "offline");
-  assert.equal(nodeStatus([d("building", null, 2), d("failed")]), "deploying");
-  assert.equal(nodeStatus([d("failed", null, 2), d("deployed")]), "online");
-  assert.equal(nodeStatus([d("deployed", "2026-01-01T00:00:09Z")]), "offline");
-  assert.equal(nodeStatus([d("queued")]), "deploying");
-});
-
 // ---- deployment logs
 
 const L = (source: LogEntry["source"], message: string, s: number): LogEntry => ({ deploymentId: "d", source, message, timestamp: new Date(Date.UTC(2026, 0, 1, 0, 0, s)).toISOString() });
@@ -1607,10 +1568,7 @@ await check("tabKeyTarget follows the WAI-ARIA tabs pattern", () => {
   assert.equal(tabKeyTarget(-1, "ArrowRight", 3), 1);
 });
 
-await check("buttonStyle and noticeStyle cover every variant", () => {
-  assert.equal(buttonStyle("primary").background, "#5fd0e8");
-  assert.equal(buttonStyle("secondary", true).cursor, "not-allowed");
-  assert.equal(buttonStyle("danger").color, "#ffa3a8");
+await check("noticeStyle covers every tone", () => {
   assert.equal(noticeStyle("error").color, "#ffa3a8");
   assert.equal(noticeStyle("warning").color, "#f7cf7d");
   assert.equal(noticeStyle("info").color, "#a3c8ff");
@@ -1619,12 +1577,6 @@ await check("buttonStyle and noticeStyle cover every variant", () => {
 await check("UI polish PROD-3: Escape typed in a form field never closes the panel", () => {
   for (const tag of ["INPUT", "TEXTAREA", "SELECT", "input"]) assert.equal(escapeClosesPanel(tag), false, tag);
   for (const tag of ["BUTTON", "DIV", "A", ""]) assert.equal(escapeClosesPanel(tag), true, tag);
-});
-
-await check("UI polish PROD-4: the project tile letter keeps a whole character", () => {
-  assert.equal(projectInitial("  api"), "a");
-  assert.equal(projectInitial("\u{1F680} launch"), "\u{1F680}");
-  assert.equal(projectInitial("   "), "P");
 });
 
 await check("P2-6: findRefs mirrors the Go grammar (internal/refs)", () => {
@@ -1726,14 +1678,6 @@ await check("P2-6: canvas suggestions parse and read as a question", () => {
   assert.equal(suggestionQuestion(s[0]), "Add DATABASE_URL to api?");
   assert.equal(suggestionDoneText(s[0]), "Added DATABASE_URL to api. Deploy api to use it.");
   assert.deepEqual(parseSuggestions({ id: "c" }), []);
-});
-
-await check("P2-6 PROD-2: a value made only of references is pure", () => {
-  assert.equal(isPureReference("${{db.DATABASE_URL}}"), true);
-  assert.equal(isPureReference("${{ db.PGUSER }}${{shared.X}}"), true);
-  for (const v of ["", "plain", " ${{db.X}}", "${{db.X}}/app", "postgres://${{db.U}}:pw@h", "${{db.X}} ${{db.Y}}", "${{db}}", "$${{db.X}}"]) {
-    assert.equal(isPureReference(v), false, v);
-  }
 });
 
 await check("P2-6 open question 2: malformed ${{ is flagged", () => {

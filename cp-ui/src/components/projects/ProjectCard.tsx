@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { cardSummary, type CanvasPreview, type MiniStatus, type PreviewLoader, type Project } from "../../lib/projectsView";
-import { color, fontSize, motion, radius, weight } from "../../lib/theme";
+import { color, fontSize, radius, weight } from "../../lib/theme";
 import { CanvasMiniature } from "./CanvasMiniature";
 
 // ProjectCard is one link to the project. Its miniature is asked for when the
@@ -9,7 +9,6 @@ import { CanvasMiniature } from "./CanvasMiniature";
 export function ProjectCard({ project, loader, states }: { project: Project; loader: PreviewLoader; states: Map<string, MiniStatus> }) {
   const ref = useRef<HTMLAnchorElement>(null);
   const [canvas, setCanvas] = useState<CanvasPreview | null>(null);
-  const [hovered, setHovered] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -29,13 +28,8 @@ export function ProjectCard({ project, loader, states }: { project: Project; loa
     <Link
       ref={ref}
       to={`/projects/${project.id}`}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
-      style={{
-        display: "block", overflow: "hidden", textDecoration: "none", color: color.text, background: hovered ? color.surfaceRaised : color.surface,
-        border: `1px solid ${hovered ? color.borderInput : color.borderStrong}`, borderRadius: radius.xl,
-        transition: `border-color ${motion.fast}ms, background ${motion.fast}ms`,
-      }}
+      className="cp-card-link"
+      style={{ display: "block", overflow: "hidden", textDecoration: "none", color: color.text, borderRadius: radius.xl }}
     >
       <CanvasMiniature canvas={canvas} states={states} />
       <div style={{ padding: "14px 16px 15px", borderTop: `1px solid ${color.border}` }}>

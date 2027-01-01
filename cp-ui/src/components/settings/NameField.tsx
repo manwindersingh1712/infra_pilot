@@ -2,11 +2,10 @@ import { useEffect, useState } from "react";
 import { humanizeApiError, renameService } from "../../lib/api";
 import { ApiError } from "../../lib/errors";
 import { NAME_TOO_SHORT, nameProblem, nameTakenMessage, renamedMessage, renameNote, reservedProblem } from "../../lib/serviceName";
-import { color, fontSize } from "../../lib/theme";
+import { color, fontSize, helpStyle, labelStyle } from "../../lib/theme";
 import { HelpText } from "../HelpText";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
-import { fieldHelp, fieldLabel } from "./styles";
 
 // NameField renames the service (PATCH /services/:id, Plan 4 P2-1). It has
 // its own Rename button: a name is not a build setting and has its own 409.
@@ -55,7 +54,7 @@ export function NameField({ serviceId, name, slug, runningSlug, onRenamed, onSlu
   const bad = shownProblem !== null || msg?.tone === "error";
   return (
     <div data-testid="settings-name">
-      <label htmlFor="setting-name" style={fieldLabel}>Name</label>
+      <label htmlFor="setting-name" style={labelStyle}>Name</label>
       <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
         <Input
           id="setting-name"
@@ -71,7 +70,7 @@ export function NameField({ serviceId, name, slug, runningSlug, onRenamed, onSlu
           }}
           onBlur={() => setTouched(true)}
           onEnter={() => void rename()}
-          style={{ flex: 1, borderColor: bad ? color.danger : color.borderInput }} // see ServiceSettingsTab field()
+          style={{ flex: 1 }}
         />
         <Button data-testid="setting-name-save" disabled={!changed || problem !== null} loading={busy} onClick={() => void rename()}>
           {busy ? "Renaming…" : "Rename"}
@@ -87,7 +86,7 @@ export function NameField({ serviceId, name, slug, runningSlug, onRenamed, onSlu
           {shownProblem ? shownProblem : msg ? <HelpText text={msg.text} /> : null}
         </div>
       )}
-      <div id="setting-name-help" style={fieldHelp}>
+      <div id="setting-name-help" style={helpStyle}>
         <HelpText text={renameNote(saved.slug, draft, saved.name, runningSlug)} />
       </div>
     </div>

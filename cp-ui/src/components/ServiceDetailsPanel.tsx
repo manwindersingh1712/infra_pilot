@@ -391,7 +391,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService,
 
         <Tabs label="Service sections" idPrefix="svc" testIdPrefix="tab-" items={tabs} value={activeTab} onChange={showTab} />
 
-        <TabPanel idPrefix="svc" value={activeTab} style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
+        <TabPanel idPrefix="svc" value={activeTab} style={{ position: "relative", flex: 1, minHeight: 0, overflow: "auto" }}>
           {activeTab === "deployments" ? (
             <DeploymentsTab
               key={service.id}

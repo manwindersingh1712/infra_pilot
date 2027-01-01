@@ -1,8 +1,7 @@
 import { useState } from "react";
-import { codeMessage } from "../../lib/errors";
 import { splitDeployments } from "../../lib/deployStage";
 import { EMPTY_SERVICE_DEPLOY_HINT, isManagedDb } from "../../lib/serviceActions";
-import { color, fontSize, noticeStyle, radius, weight } from "../../lib/theme";
+import { color, fontSize, layout, noticeStyle, radius, weight } from "../../lib/theme";
 import { ChevronRightIcon, ExternalLinkIcon } from "../brand/icons";
 import { DeploymentStageTracker } from "../DeploymentStageTracker";
 import { Button } from "../ui/Button";
@@ -51,7 +50,7 @@ export function DeploymentsTab({ serviceType, branch, deployments, loaded, loadE
   const common = { serviceType, branch, onViewLogs, portAction };
 
   return (
-    <div style={{ padding: "20px 24px 24px", display: "flex", flexDirection: "column", gap: 14 }}>
+    <div style={{ padding: layout.panelBody, display: "flex", flexDirection: "column", gap: 14 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 16, minHeight: 32 }}>
         <div style={{ flex: 1, minWidth: 0 }}>
           {url && (
@@ -61,7 +60,7 @@ export function DeploymentsTab({ serviceType, branch, deployments, loaded, loadE
               <span className="sr-only">(opens in a new tab)</span>
             </a>
           )}
-          {blocked && <p data-testid="deploy-blocked" style={{ margin: 0, fontSize: fontSize.md, color: color.textMuted }}>{codeMessage("builder_removed")}</p>}
+          {blocked && <p data-testid="deploy-blocked" style={{ margin: 0, fontSize: fontSize.md, color: color.textMuted }}>You can deploy it after the switch to auto-detect.</p>}
           {!blocked && noRepo && (
             <p id="deploy-no-repo" data-testid="deploy-no-repo" style={{ margin: 0, fontSize: fontSize.md, color: color.textMuted }}>
               {EMPTY_SERVICE_DEPLOY_HINT}{" "}
@@ -84,17 +83,16 @@ export function DeploymentsTab({ serviceType, branch, deployments, loaded, loadE
           <ErrorState title="Could not load the deployments" message={loadError} onRetry={onRetry} headingLevel="h3" />
         ) : (
           <SkeletonGroup label="Loading deployments…">
-            <Skeleton height={156} radius={10} />
+            <Skeleton height={156} radius={radius.card} />
           </SkeletonGroup>
         )
       ) : !newest ? (
-        <div style={{ border: `1px dashed ${color.borderStrong}`, borderRadius: 10, padding: "24px 0" }}>
-          <EmptyState
-            title="No deployments yet"
-            headingLevel="h3"
-            detail={blocked ? undefined : noRepo ? "Connect a repository in Settings to deploy this service." : "Select Deploy to create the first one."}
-          />
-        </div>
+        <EmptyState
+          boxed
+          title="No deployments yet"
+          headingLevel="h3"
+          detail={blocked || noRepo ? "They will be listed here." : "Select Deploy to create the first one."}
+        />
       ) : (
         <>
           <Card padding={0} style={{ background: color.surfaceRaised }}>
@@ -121,7 +119,7 @@ export function DeploymentsTab({ serviceType, branch, deployments, loaded, loadE
                 <span style={{ color: color.textSubtle, fontWeight: weight.regular }}>{history.length}</span>
               </button>
               {historyOpen && (
-                <ul style={{ listStyle: "none", margin: "8px 0 0", padding: 0, border: `1px solid ${color.border}`, borderRadius: 10 }}>
+                <ul style={{ listStyle: "none", margin: "8px 0 0", padding: 0, border: `1px solid ${color.border}`, borderRadius: radius.card }}>
                   {history.map((d, i) => (
                     <li key={d.id} style={i > 0 ? { borderTop: `1px solid ${color.border}` } : undefined}>
                       <DeploymentStageTracker {...common} compact deployment={d} isExpanded={expanded.has(d.id)} onToggle={() => toggle(d.id)} />

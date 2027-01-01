@@ -1,3 +1,4 @@
+import type { Ref } from "react";
 import { PlaneShape } from "./PlaneGlyph";
 
 // The sky shared by HorizonScene and RunwayScene. Plain SVG without filters;
@@ -33,8 +34,8 @@ export function Stars({ stars }: { stars: Star[] }) {
   );
 }
 
-// A plane with the trail it has just drawn.
-export function Trail({ id, d, x, y, size, angle }: { id: string; d: string; x: number; y: number; size: number; angle: number }) {
+// A plane with the trail it has just drawn. planeRef is the plane alone.
+export function Trail({ id, d, x, y, size, angle, planeRef }: { id: string; d: string; x: number; y: number; size: number; angle: number; planeRef?: Ref<SVGGElement> }) {
   return (
     <>
       <linearGradient id={id} x1="0" x2="1">
@@ -42,7 +43,7 @@ export function Trail({ id, d, x, y, size, angle }: { id: string; d: string; x: 
         <stop offset="1" stopColor="#b9ecf7" stopOpacity=".8" />
       </linearGradient>
       <path d={d} fill="none" stroke={`url(#${id})`} strokeWidth="2" />
-      <PlaneShape x={x} y={y} size={size} angle={angle} fill="#e6f6fb" />
+      <g ref={planeRef}><PlaneShape x={x} y={y} size={size} angle={angle} fill="#e6f6fb" /></g>
     </>
   );
 }

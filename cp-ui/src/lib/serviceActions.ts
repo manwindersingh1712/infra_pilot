@@ -35,29 +35,6 @@ const IN_PROGRESS = new Set(["queued", "building", "deploying"]);
 
 export type StatusTone = "success" | "failed" | "pending" | "neutral";
 
-// deploymentBadge words and colours a deployment's status badge. A row that is
-// "deployed" with stoppedAt set was superseded (its container was stopped), so
-// it reads "Stopped" in neutral grey instead of a green "deployed".
-export function deploymentBadge(status: string, stoppedAt?: string | null): { label: string; tone: StatusTone } {
-  if (status === "deployed") return stoppedAt ? { label: "Stopped", tone: "neutral" } : { label: "deployed", tone: "success" };
-  if (status === "failed") return { label: status, tone: "failed" };
-  if (IN_PROGRESS.has(status)) return { label: status, tone: "pending" };
-  return { label: status, tone: "neutral" };
-}
-
-export type NodeStatus = "online" | "deploying" | "offline";
-
-// nodeStatus is the canvas node's status from the service's deployments
-// (PROD-5): online with a live deployment, deploying while one is on its
-// way, offline otherwise (a failed first deploy is offline, not online).
-// null when no deployment row of the service is known (the caller falls back).
-export function nodeStatus(deployments: DeploymentLike[]): NodeStatus | null {
-  if (deployments.length === 0) return null;
-  if (pickConnectionDeployment(deployments)) return "online";
-  if (deployments.some((d) => IN_PROGRESS.has(d.status) && !d.stoppedAt)) return "deploying";
-  return "offline";
-}
-
 export type ConnectionPanelState<T> =
   | { kind: "live"; deployment: T }
   | { kind: "deploying" }
@@ -248,15 +225,6 @@ export function safeEncodeURIComponent(v: string): string {
   return encodeURIComponent(v.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD"));
 }
 
-export type CopyResult = { field: string; ok: boolean } | null;
-
-// copyButtonLabel: "Copied!" only after the clipboard write succeeded;
-// idle is the button's resting label ("Copy", "Copy value").
-export function copyButtonLabel(result: CopyResult, field: string, idle = "Copy"): string {
-  if (!result || result.field !== field) return idle;
-  return result.ok ? "Copied!" : "Copy failed";
-}
-
 // ---- delete
 
 // The service types (store/models.go). isManagedDb is the one helper for
@@ -310,11 +278,6 @@ export function isLegacyBuildType(serviceType: string): boolean {
 // STAFF-4/PROD-G3), so the panel offers no Deploy button for them.
 export function isRemovedBuilderType(serviceType: string): boolean {
   return serviceType === "nodejs" || serviceType === "nextjs" || serviceType === "react";
-}
-
-// hasTypeIcon: the types components/TypeIcon.tsx draws.
-export function hasTypeIcon(serviceType: string): boolean {
-  return serviceType === "app" || serviceType === "image" || serviceType === "postgres" || serviceType === "mysql";
 }
 
 // needsRepo: built from a git repository (app or a legacy type).
@@ -397,16 +360,6 @@ export const PURGE_ARMED_LABEL = "Click again to erase the data permanently";
 
 export function purgeButtonLabel(state: DeleteState): string {
   return state.phase === "confirm" && state.armed ? PURGE_ARMED_LABEL : PURGE_LABEL;
-}
-
-// nextFocusIndex implements a Tab focus trap over `count` focusable elements:
-// it wraps at both ends, and from outside the list (-1) it enters at the
-// first element (Tab) or the last (Shift+Tab).
-export function nextFocusIndex(current: number, count: number, shift: boolean): number {
-  if (count <= 0) return -1;
-  if (current < 0 || current >= count) return shift ? count - 1 : 0;
-  if (shift) return current === 0 ? count - 1 : current - 1;
-  return current === count - 1 ? 0 : current + 1;
 }
 
 const DELETE_MESSAGES: Record<string, string> = {

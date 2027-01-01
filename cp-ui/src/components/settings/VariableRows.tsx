@@ -1,16 +1,16 @@
 import type { ReactNode } from "react";
 import { clippedValue, color, font, fontSize, radius, weight } from "../../lib/theme";
 import { MoreIcon } from "../brand/icons";
+import { IconButton } from "../ui/IconButton";
 import { Menu, type MenuItem } from "../ui/Menu";
 import { Skeleton, SkeletonGroup } from "../ui/Skeleton";
-import { Delayed } from "./Delayed";
 
 export const MASK = "••••••••";
 
 // The bordered list both variable screens use: name, value, actions menu.
 export function VariableTable({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div role="table" aria-label={label} style={{ border: `1px solid ${color.border}`, borderRadius: 10, background: color.surface, overflow: "hidden" }}>
+    <div role="table" aria-label={label} style={{ border: `1px solid ${color.border}`, borderRadius: radius.card, background: color.surface, overflow: "hidden" }}>
       <div role="row" className="sr-only">
         <span role="columnheader">Name</span>
         <span role="columnheader">Value</span>
@@ -46,9 +46,7 @@ export function RowMenu({ name, items }: { name: string; items: MenuItem[] }) {
       align="end"
       items={items}
       trigger={(t) => (
-        <button type="button" {...t} data-row-key={name} aria-label={`Actions for ${name}`} className="cp-btn cp-btn--ghost" style={{ width: 32, height: 32, padding: 0, borderRadius: radius.lg }}>
-          <MoreIcon size={16} />
-        </button>
+        <IconButton {...t} data-row-key={name} label={`More actions for ${name}`} icon={<MoreIcon />} />
       )}
     />
   );
@@ -56,17 +54,15 @@ export function RowMenu({ name, items }: { name: string; items: MenuItem[] }) {
 
 export function RowsSkeleton({ label }: { label: string }) {
   return (
-    <Delayed>
-      <SkeletonGroup label={label}>
-        <div style={{ border: `1px solid ${color.border}`, borderRadius: 10, background: color.surface }}>
-          {[110, 84, 132].map((w, i) => (
-            <div key={w} style={{ display: "grid", gridTemplateColumns: "0.6fr 1fr", columnGap: 16, alignItems: "center", height: 44, padding: "0 16px", borderTop: i === 0 ? "none" : `1px solid ${color.border}` }}>
-              <Skeleton width={w} />
-              <Skeleton width="55%" />
-            </div>
-          ))}
-        </div>
-      </SkeletonGroup>
-    </Delayed>
+    <SkeletonGroup label={label}>
+      <div style={{ border: `1px solid ${color.border}`, borderRadius: radius.card, background: color.surface }}>
+        {[110, 84, 132].map((w, i) => (
+          <div key={w} style={{ display: "grid", gridTemplateColumns: "0.6fr 1fr", columnGap: 16, alignItems: "center", height: 44, padding: "0 16px", borderTop: i === 0 ? "none" : `1px solid ${color.border}` }}>
+            <Skeleton width={w} />
+            <Skeleton width="55%" />
+          </div>
+        ))}
+      </div>
+    </SkeletonGroup>
   );
 }

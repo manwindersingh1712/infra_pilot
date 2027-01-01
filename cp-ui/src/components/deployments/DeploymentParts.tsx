@@ -46,7 +46,7 @@ export function DeploymentMenu({ deployment, title, url }: { deployment: Deploym
   if (url) items.push({ id: "url", label: "Copy URL", testId: "copy-url", onSelect: () => void copy("URL", url) });
   return (
     <Menu
-      label="Deployment actions"
+      label={`Actions for ${title}`}
       align="end"
       items={items}
       trigger={(props) => <IconButton {...props} label={`More actions for ${title}`} icon={<MoreIcon />} />}

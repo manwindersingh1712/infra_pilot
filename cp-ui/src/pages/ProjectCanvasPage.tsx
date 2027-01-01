@@ -10,7 +10,6 @@ import { EmptyArt } from "../components/brand/EmptyArt";
 import { ArrangeIcon, BracesIcon, CanvasIcon, CopyIcon, DatabaseIcon, EmptyServiceIcon, FitIcon, GitHubMark, ImageIcon, PlusIcon, ProjectsIcon, SignOutIcon } from "../components/brand/icons";
 import { CanvasControls } from "../components/canvas/CanvasControls";
 import { CanvasSkeleton } from "../components/canvas/CanvasSkeleton";
-import { CanvasStyles } from "../components/canvas/CanvasStyles";
 import { ChartGrid, CompassRose } from "../components/canvas/ChartBackground";
 import { FlightPathEdge, type FlightEdgeType } from "../components/canvas/FlightPathEdge";
 import { SuggestionCard } from "../components/canvas/SuggestionCard";
@@ -89,6 +88,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   const [menuStart, setMenuStart] = useState<{ key: number; start?: NewServiceStart }>({ key: 0 });
   const [selectedService, setSelectedService] = useState<Service | null>(null);
   const flowRef = useRef<ReactFlowInstance<ServiceNodeType, FlightEdgeType> | null>(null);
+  const addButton = useRef<HTMLButtonElement>(null);
   const [addAnchor, setAddAnchor] = useState<{ top: number; right: number } | undefined>(undefined);
   const panelLeave = useRef<((go: () => void) => void) | null>(null);
   const canvasBoxRef = useRef<HTMLDivElement | null>(null);
@@ -160,7 +160,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
       window.dispatchEvent(new CustomEvent(ENV_CHANGED_EVENT, { detail: s.serviceId }));
     } catch (err) {
       dismissSuggestion();
-      fail(`Could not add ${s.key}.`, sentence(humanizeApiError(err)));
+      fail(`Could not add ${s.key}`, sentence(humanizeApiError(err)));
     } finally {
       setApplyingSuggestion(false);
     }
@@ -211,7 +211,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
     } catch (err) {
       if (seq !== loadSeq.current) return null;
       if (background) {
-        fail("Could not refresh the canvas.", sentence(humanizeApiError(err)));
+        fail("Could not refresh the canvas", sentence(humanizeApiError(err)));
       } else {
         setError(humanizeApiError(err));
       }
@@ -234,14 +234,14 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
     const box = canvasBoxRef.current?.getBoundingClientRect();
     if (flow && box && box.width > 0) {
       const center = flow.screenToFlowPosition({ x: box.left + box.width / 2, y: box.top + box.height / 2 });
-      const slot = freeSlotNear(loaded, serviceId, center, undefined, CARD_FOOTPRINT);
+      const slot = freeSlotNear(loaded, serviceId, center);
       try {
         await apiFetch(`/services/${serviceId}/position`, {
           method: "POST",
           body: JSON.stringify({ positionX: slot.x, positionY: slot.y })
         });
       } catch (err) {
-        fail("Could not place the new service.", `${sentence(humanizeApiError(err))} Drag it to where you want it.`);
+        fail("Could not place the new service", `${sentence(humanizeApiError(err))} Drag it to where you want it.`);
         return;
       }
       await loadCanvasData(true);
@@ -252,7 +252,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
     try {
       await apiFetch(`/projects/${projectId}/canvas/auto-layout`, { method: "POST" });
     } catch (err) {
-      fail("Could not arrange the new service.", `${sentence(humanizeApiError(err))} Drag it to where you want it.`);
+      fail("Could not arrange the new service", `${sentence(humanizeApiError(err))} Drag it to where you want it.`);
       return;
     }
     await loadCanvasData(true);
@@ -437,7 +437,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
       // Once React Flow has the new positions.
       requestAnimationFrame(() => requestAnimationFrame(fitAll));
     } catch (err) {
-      fail("Could not arrange the services.", sentence(humanizeApiError(err)));
+      fail("Could not arrange the services", sentence(humanizeApiError(err)));
     } finally {
       setArranging(false);
     }
@@ -450,7 +450,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
       setServices((prev) => prev.map((s) => (s.id === id ? { ...s, positionX: position.x, positionY: position.y } : s)));
     } catch (err) {
       console.error("Failed to update position:", err);
-      fail("Could not save the new position.", `${sentence(humanizeApiError(err))} It will reset when you reload.`);
+      fail("Could not save the new position", `${sentence(humanizeApiError(err))} It will reset when you reload.`);
     }
   }, [fail]);
   const onNodeDragStop = useCallback((_: unknown, node: Node) => void savePosition(node.id, node.position), [savePosition]);
@@ -525,7 +525,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
       } catch (err) {
         setEdges(eds => eds.filter(e => e.id !== newEdge.id));
         console.error("Failed to create connection:", err);
-        fail("Could not connect the services.", sentence(humanizeApiError(err)));
+        fail("Could not connect the services", sentence(humanizeApiError(err)));
       }
     },
     [setEdges, fail]
@@ -547,7 +547,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
           console.error("Failed to delete connection:", err);
           // React Flow already removed the edge locally; put it back.
           setEdges(eds => (eds.some(e => e.id === edge.id) ? eds : [...eds, edge]));
-          fail("Could not delete the connection.", sentence(humanizeApiError(err)));
+          fail("Could not delete the connection", sentence(humanizeApiError(err)));
         }
       }
     },
@@ -566,9 +566,9 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   async function copyId(what: string, id: string) {
     try {
       await navigator.clipboard.writeText(id);
-      toast({ tone: "success", title: `${what} copied.` });
+      toast({ tone: "success", title: `${what} copied` });
     } catch {
-      fail(`Could not copy the ${what.toLowerCase()}.`, id);
+      fail(`Could not copy the ${what.toLowerCase()}`, id);
     }
   }
 
@@ -626,8 +626,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
 
   return shell(
     <div style={{ height: "100%", position: "relative" }}>
-      <CanvasStyles />
-      <div ref={canvasBoxRef} onKeyDown={onCanvasKeyDown} onKeyUp={onCanvasKeyUp} style={{ position: "absolute", inset: 0, overflow: "hidden" }}>
+      <div ref={canvasBoxRef} onKeyDown={onCanvasKeyDown} onKeyUp={onCanvasKeyUp} style={{ position: "absolute", inset: 0, overflow: "clip" }}>
         <CompassRose />
         <ReactFlow
           onInit={(instance) => {
@@ -678,6 +677,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
           )}
           <Panel position="top-right" style={{ margin: 14 }}>
             <Button
+              ref={addButton}
               aria-haspopup="dialog"
               aria-expanded={isCreateModalOpen}
               icon={<PlusIcon size={15} />}
@@ -765,6 +765,11 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
           setServices((prev) => prev.filter((s) => s.id !== gone));
           setConnections((prev) => prev.filter((c) => c.sourceId !== gone && c.targetId !== gone));
           notify(DELETING_NOTICE);
+          // The closing panel gave the focus back to the node, which is gone
+          // now: Add takes it, unless the user moved on.
+          setTimeout(() => {
+            if (document.activeElement === document.body) addButton.current?.focus({ preventScroll: true });
+          }, 400);
           void loadCanvasData(true);
         }}
         onDeleteFailed={(name, message) => fail(deleteFailedNotice(name, message))}

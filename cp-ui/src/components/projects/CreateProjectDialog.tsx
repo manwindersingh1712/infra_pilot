@@ -2,7 +2,7 @@ import { useState } from "react";
 import { apiFetch, humanizeApiError } from "../../lib/api";
 import { isValidProjectName, projectNameTooLong } from "../../lib/projectName";
 import type { Project } from "../../lib/projectsView";
-import { color, noticeStyle } from "../../lib/theme";
+import { noticeStyle } from "../../lib/theme";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Field } from "../ui/Field";
@@ -43,6 +43,7 @@ export function CreateProjectDialog({ open, onClose, onCreated }: { open: boolea
       title="New project"
       width={440}
       onClose={close}
+      busy={creating}
       footer={
         <>
           <Button onClick={close} disabled={creating}>Cancel</Button>
@@ -69,9 +70,6 @@ export function CreateProjectDialog({ open, onClose, onCreated }: { open: boolea
           }}
           onEnter={() => void create()}
           data-autofocus
-          // Input toggles borderColor over the border shorthand, which React
-          // cannot undo: after an error the edge would stay the wrong colour.
-          style={{ border: undefined, borderWidth: 1, borderStyle: "solid", borderColor: tooLong ? color.danger : color.borderInput }}
         />
       </Field>
       {error && <div role="alert" style={{ ...noticeStyle("error"), marginTop: 14, overflowWrap: "anywhere" }}>{error}</div>}

@@ -13,7 +13,8 @@ function look({ invalid, mono }: FieldLook, height: number | undefined, style?: 
     ...(height ? { height, minHeight: height, padding: "0 12px" } : {}),
     fontSize: fontSize.md,
     ...(mono ? { fontFamily: font.mono } : {}),
-    ...(invalid ? { borderColor: color.danger } : {}),
+    // The whole shorthand, never borderColor beside it: React cannot undo that.
+    border: `1px solid ${invalid ? color.danger : color.borderInput}`,
     ...style,
   };
 }
@@ -66,12 +67,14 @@ export function Textarea({ invalid, mono, className, style, rows = 4, ...rest }:
 }
 
 export function Select({ invalid, mono, className, style, children, ...rest }: ComponentProps<"select"> & FieldLook) {
+  // The wrapper has the size, so the arrow stays at the field's own edge.
+  const { width = "100%", maxWidth, ...fieldStyle } = style ?? {};
   return (
-    <span style={{ position: "relative", display: "block", width: style?.width ?? "100%" }}>
+    <span style={{ position: "relative", display: "block", width, maxWidth }}>
       <select
         aria-invalid={invalid || undefined}
         className={`cp-input${className ? ` ${className}` : ""}`}
-        style={{ ...look({ invalid, mono }, 36, style), width: "100%", appearance: "none", paddingRight: 32, cursor: "pointer" }}
+        style={{ ...look({ invalid, mono }, 36, fieldStyle), width: "100%", appearance: "none", paddingRight: 32, cursor: "pointer" }}
         {...rest}
       >
         {children}

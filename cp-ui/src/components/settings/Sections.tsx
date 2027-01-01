@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { usePrefersReducedMotion } from "../../hooks/usePrefersReducedMotion";
-import { color, fontSize, radius, space, weight } from "../../lib/theme";
+import { color, fontSize, layout, radius, space, weight } from "../../lib/theme";
 import { Select } from "../ui/Input";
 
 export interface SectionItem {
@@ -69,10 +69,10 @@ export function SettingsSections({ sections, testId, children, bar }: { sections
 
   const current = sections.some((s) => s.id === active) ? active : sections[0]?.id;
   return (
-    <div ref={root} data-testid={testId} style={{ padding: space.xl, color: color.text, fontSize: fontSize.base }}>
+    <div ref={root} data-testid={testId} style={{ padding: layout.panelBody, color: color.text, fontSize: fontSize.base }}>
       <div style={{ display: "grid", gridTemplateColumns: wide ? "132px minmax(0, 1fr)" : "minmax(0, 1fr)", gap: wide ? space.xl : space.lg }}>
         {wide ? (
-          <nav aria-label="Settings sections" data-settings-nav style={{ position: "sticky", top: space.xl, alignSelf: "start", display: "grid", gap: space.xs }}>
+          <nav aria-label="Settings sections" data-settings-nav style={{ position: "sticky", top: 20, alignSelf: "start", display: "grid", gap: space.xs }}>
             {sections.map((s) => (
               <button
                 key={s.id}
@@ -103,7 +103,7 @@ export function SettingsSections({ sections, testId, children, bar }: { sections
 
 export function Section({ id, title, purpose, tone, children }: { id: string; title: string; purpose?: ReactNode; tone?: "danger"; children: ReactNode }) {
   return (
-    <section id={domId(id)} aria-labelledby={`${domId(id)}-title`} style={{ scrollMarginTop: space.xl }}>
+    <section id={domId(id)} aria-labelledby={`${domId(id)}-title`} style={{ scrollMarginTop: 20 }}>
       <h3 id={`${domId(id)}-title`} tabIndex={-1} style={{ margin: 0, width: "fit-content", borderRadius: radius.sm, fontSize: fontSize.lg, fontWeight: weight.semibold, lineHeight: 1.35, color: tone === "danger" ? color.dangerText : color.text }}>
         {title}
       </h3>

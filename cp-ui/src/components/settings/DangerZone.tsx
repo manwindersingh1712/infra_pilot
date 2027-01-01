@@ -1,4 +1,4 @@
-import { color, fontSize, weight } from "../../lib/theme";
+import { color, fontSize, weight, radius } from "../../lib/theme";
 import { Button } from "../ui/Button";
 import { Section } from "./Sections";
 
@@ -8,7 +8,7 @@ import { Section } from "./Sections";
 export function DangerZone({ name, managed, onDelete }: { name: string; managed: boolean; onDelete: () => void }) {
   return (
     <Section id="danger" title="Danger zone" tone="danger">
-      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 16, border: `1px solid ${color.dangerBorder}`, borderRadius: 10, padding: 16 }}>
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 16, border: `1px solid ${color.dangerBorder}`, borderRadius: radius.card, padding: 16 }}>
         <div style={{ flex: "1 1 260px", minWidth: 0 }}>
           <div style={{ fontWeight: weight.medium, overflowWrap: "anywhere" }}>Delete {name}</div>
           <div style={{ marginTop: 2, fontSize: fontSize.md, color: color.textMuted }}>

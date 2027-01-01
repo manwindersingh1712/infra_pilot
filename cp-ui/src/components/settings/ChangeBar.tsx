@@ -1,4 +1,4 @@
-import { color, fontSize, shadow } from "../../lib/theme";
+import { color, fontSize, shadow, radius } from "../../lib/theme";
 import { CloseIcon } from "../brand/icons";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
@@ -27,7 +27,7 @@ export function ChangeBar({ changes, saving, banner, fieldNote, onDiscard, onSav
       aria-label="Unsaved changes"
       style={{
         position: "sticky", bottom: 16, zIndex: 5, marginTop: 24, display: "flex", alignItems: "center", gap: 8, minHeight: 54, padding: "10px 10px 10px 16px",
-        background: color.surfaceOverlay, border: `1px solid ${color.borderStrong}`, borderRadius: 10, boxShadow: shadow.menu, fontSize: fontSize.base,
+        background: color.surfaceOverlay, border: `1px solid ${color.borderStrong}`, borderRadius: radius.card, boxShadow: shadow.menu, fontSize: fontSize.base,
       }}
     >
       <div style={{ flex: 1, minWidth: 0, lineHeight: 1.4 }}>

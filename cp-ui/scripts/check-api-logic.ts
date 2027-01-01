@@ -795,6 +795,12 @@ await check("connectReference: the main Copy is ${{<slug>.<KEY>}}, never a value
     // The reference holds no value: the same with or without a reveal.
     assert.ok(!connectReference(i, keys[1]).includes("*") && connectReference(i, keys[1]).endsWith(`.${keys[1]}}}`), type);
   }
+  // PP-PROD-1: without a stored password the URL is not published: a listed
+  // variable is the example, or the URL with "(available after a redeploy)".
+  assert.equal(connectReferenceHint(info("redis", "cache.internal", ["REDISHOST", "REDISPORT"])),
+    "Reference these in another service's Variables, for example ${{cache.REDISHOST}}; the value follows password changes and is resolved on that service's next deploy.");
+  assert.equal(connectReferenceHint(info("mongodb", "m.internal", [])),
+    "Reference these in another service's Variables, for example ${{m.MONGO_URL}} (available after a redeploy); the value follows password changes and is resolved on that service's next deploy.");
   assert.equal(connectSlug(connectFixture({ host: "odd" })), "odd", "a host without .internal is kept");
   assert.equal(copyButtonLabel(null, "value:X", "Copy value"), "Copy value");
   assert.equal(copyButtonLabel({ field: "value:X", ok: true }, "value:X", "Copy value"), "Copied!");

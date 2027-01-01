@@ -229,6 +229,32 @@ func (s *Store) AddDeploymentWarning(ctx context.Context, id, msg string) error 
 	return nil
 }
 
+// RemoveDeploymentWarning removes every warning of the deployment equal to
+// msg (as stored: cut like AddDeploymentWarning); a text it does not hold
+// is a no-op. A missing deployment is ErrNotFound. Part 2 gate PROD-5: the
+// port-discovery warning replaces the image's EXPOSE warning for the port
+// it routed to.
+func (s *Store) RemoveDeploymentWarning(ctx context.Context, id, msg string) error {
+	var exists bool
+	err := s.db.QueryRow(ctx,
+		`WITH upd AS (
+		   UPDATE "Deployment" SET "warnings" = COALESCE(
+		       (SELECT jsonb_agg(w ORDER BY n) FROM jsonb_array_elements("warnings") WITH ORDINALITY AS e(w, n)
+		         WHERE w <> to_jsonb(left($2::text, $3))), '[]'::jsonb),
+		     "updatedAt" = now()
+		   WHERE "id" = $1 AND "warnings" @> jsonb_build_array(left($2::text, $3))
+		   RETURNING 1)
+		 SELECT EXISTS (SELECT 1 FROM "Deployment" WHERE "id" = $1)`,
+		id, msg, MaxDeploymentWarningChars).Scan(&exists)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // MarkFailed records a failed deployment unless it already reached a final
 // state (deployed or failed). It returns true only when a row changed; a
 // missing row and a final row both give (false, nil).

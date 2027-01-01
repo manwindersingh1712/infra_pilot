@@ -110,7 +110,7 @@ func TestResolveRefsMessages(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 	_, err = resolveRefs(map[string]string{"A": "${{db.NOPE}}"}, scope)
-	if re := (*refError)(nil); !errors.As(err, &re) || re.line() != "Variable A references db.NOPE, but the service db has no variable NOPE. Fix the reference in Variables. [unknown_reference]" {
+	if re := (*refError)(nil); !errors.As(err, &re) || re.line() != "Variable A references db.NOPE, but the service db has no variable NOPE. It publishes DATABASE_URL, PGHOST, PGPORT, PGUSER, PGPASSWORD, PGDATABASE. Fix the reference in Variables. [unknown_reference]" {
 		t.Fatalf("%v", err)
 	}
 	// The first failing key in key order wins, so the message is stable.
@@ -263,4 +263,38 @@ func TestResolveRefsScrubListHasNoDuplicates(t *testing.T) {
 	if !seen[pw] || !seen["shared-api-key"] || len(res.scrub) > 6 {
 		t.Fatalf("scrub %q", res.scrub)
 	}
+}
+
+// Part 2 gate PROD-4: an unknown key of a managed database names what it
+// publishes (names only, never a value).
+func TestResolveRefsSuggestsPublishedKeys(t *testing.T) {
+	my := newRefTarget(refTargetInput{Slug: "my", ServiceType: store.TypeMySQL, Password: "pw-long-enough"})
+	fresh := newRefTarget(refTargetInput{Slug: "fresh", ServiceType: store.TypePostgres})
+	api := newRefTarget(refTargetInput{Slug: "api", ServiceType: store.TypeApp, User: map[string]string{"TOKEN": "t"}})
+	scope := refScope{services: map[string]*refTarget{"my": my, "fresh": fresh, "api": api}}
+	for _, c := range []struct{ ref, want string }{
+		{"${{my.DATABASE_URL}}", "Variable A references my.DATABASE_URL, but the service my has no variable DATABASE_URL. Did you mean MYSQL_URL? Fix the reference in Variables. [unknown_reference]"},
+		{"${{my.MYSQLPASWORD}}", "Variable A references my.MYSQLPASWORD, but the service my has no variable MYSQLPASWORD. Did you mean MYSQLPASSWORD? Fix the reference in Variables. [unknown_reference]"},
+		{"${{my.NOPE}}", "Variable A references my.NOPE, but the service my has no variable NOPE. It publishes MYSQL_URL, MYSQLHOST, MYSQLPORT, MYSQLUSER, MYSQLPASSWORD, MYSQLDATABASE. Fix the reference in Variables. [unknown_reference]"},
+		// Before its first deploy the URL and password are still named (they become available).
+		{"${{fresh.POSTGRES_URL}}", "Variable A references fresh.POSTGRES_URL, but the service fresh has no variable POSTGRES_URL. Did you mean DATABASE_URL? Fix the reference in Variables. [unknown_reference]"},
+		// An app's own keys are not loaded: no suggestion.
+		{"${{api.NOPE}}", "Variable A references api.NOPE, but the service api has no variable NOPE. Fix the reference in Variables. [unknown_reference]"},
+	} {
+		_, err := resolveRefs(map[string]string{"A": c.ref}, scope)
+		re := (*refError)(nil)
+		if !errors.As(err, &re) || re.line() != c.want {
+			t.Errorf("%s: %v\n got %q\nwant %q", c.ref, err, lineOf(re), c.want)
+		}
+		if err != nil && strings.Contains(err.Error(), "Did you mean") {
+			t.Errorf("Error() carries the suggestion: %v", err)
+		}
+	}
+}
+
+func lineOf(re *refError) string {
+	if re == nil {
+		return ""
+	}
+	return re.line()
 }

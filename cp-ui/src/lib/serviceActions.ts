@@ -188,10 +188,16 @@ const URL_KEY: Readonly<Record<string, string>> = {
 
 // connectReferenceHint is the sentence under the variables: reference them,
 // do not paste the values (a pasted password does not follow a password
-// change or a rename).
+// change or a rename). The example is the URL variable when it is listed;
+// without a stored password it is not published (PP-PROD-1), so the first
+// listed variable is, or with none the URL "(available after a redeploy)".
 export function connectReferenceHint(info: ConnectInfo): string {
-  const key = URL_KEY[info.serviceType] ?? info.variables[0]?.key;
-  const example = key ? `, for example ${connectReference(info, key)}` : "";
+  const url = URL_KEY[info.serviceType];
+  const listed = (k: string | undefined) => k !== undefined && info.variables.some((v) => v.key === k);
+  let example = "";
+  if (listed(url)) example = `, for example ${connectReference(info, url)}`;
+  else if (info.variables[0]) example = `, for example ${connectReference(info, info.variables[0].key)}`;
+  else if (url) example = `, for example ${connectReference(info, url)} (available after a redeploy)`;
   return `Reference these in another service's Variables${example}; the value follows password changes and is resolved on that service's next deploy.`;
 }
 

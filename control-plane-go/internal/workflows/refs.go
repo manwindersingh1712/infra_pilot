@@ -51,6 +51,10 @@ type refTarget struct {
 	// with a password (its URL and password): a reference to one of them
 	// before its first deploy is unresolved_reference, not unknown.
 	needsPassword map[string]bool
+	// published are a managed database's published keys in their fixed
+	// order (with or without a password yet): names an unknown_reference
+	// suggests (Part 2 gate PROD-4).
+	published []string
 }
 
 func newRefTarget(in refTargetInput) *refTarget {
@@ -67,6 +71,9 @@ func newRefTarget(in refTargetInput) *refTarget {
 			if esc := published.EscapeUserinfo(in.Password); esc != in.Password { // the form inside the URL (STAFF-2)
 				t.passwords = append(t.passwords, esc)
 			}
+		}
+		for _, v := range published.Masked(in.ServiceType, in.Slug, true) {
+			t.published = append(t.published, v.Key)
 		}
 		if in.Password == "" {
 			for _, v := range published.Masked(in.ServiceType, in.Slug, true) {
@@ -110,6 +117,9 @@ type refError struct {
 	// total: reference_too_large because of the whole env's cap, not the
 	// value's.
 	total bool
+	// suggest: the referenced managed database's published keys, or the
+	// one close to the reference (PROD-4); names only, line() only.
+	suggest []string
 }
 
 const (
@@ -144,8 +154,15 @@ func (e *refError) line() string {
 	case e.noService:
 		where = "there is no service named " + e.ref.Namespace + " in this project"
 	}
-	return fmt.Sprintf("Variable %s references %s, but %s. Fix the reference in Variables. [%s]",
-		e.key, e.ref.String(), where, e.code)
+	hint := ""
+	switch {
+	case len(e.suggest) == 1:
+		hint = " Did you mean " + e.suggest[0] + "?"
+	case len(e.suggest) > 1:
+		hint = " It publishes " + strings.Join(e.suggest, ", ") + "."
+	}
+	return fmt.Sprintf("Variable %s references %s, but %s.%s Fix the reference in Variables. [%s]",
+		e.key, e.ref.String(), where, hint, e.code)
 }
 
 func (e *refError) Error() string {
@@ -213,6 +230,9 @@ func resolveRefs(env map[string]string, scope refScope) (refResult, error) {
 				if errors.Is(err, errRefUnresolved) {
 					re.code = codeUnresolvedRef
 				}
+				if t := scope.services[r.Namespace]; errors.Is(err, errRefNoVar) && t != nil && !r.IsShared() {
+					re.suggest = suggestKeys(r.Key, t.published)
+				}
 				return "", re
 			}
 			if strings.Contains(val, refs.Open) {
@@ -250,6 +270,62 @@ func resolveRefs(env map[string]string, scope refScope) (refResult, error) {
 		res.env[k] = v
 	}
 	return res, nil
+}
+
+// suggestKeys is what an unknown_reference to key names among a managed
+// database's published keys (PROD-4): the one key within two edits of it
+// (a typo), else the one key with the same last "_" part (DATABASE_URL on
+// MySQL → MYSQL_URL), else all of them. Nil when there are none (an app's
+// own keys are not loaded, so nothing is suggested for it).
+func suggestKeys(key string, keys []string) []string {
+	if len(keys) == 0 {
+		return nil
+	}
+	pick := func(match func(string) bool) []string {
+		var out []string
+		for _, k := range keys {
+			if match(k) {
+				out = append(out, k)
+			}
+		}
+		return out
+	}
+	up := strings.ToUpper(key)
+	if c := pick(func(k string) bool { return editDistance(up, k) <= 2 }); len(c) == 1 {
+		return c
+	}
+	if i := strings.LastIndexByte(up, '_'); i >= 0 {
+		tail := up[i:]
+		if c := pick(func(k string) bool { return strings.HasSuffix(k, tail) }); len(c) == 1 {
+			return c
+		}
+	}
+	return slices.Clone(keys)
+}
+
+// editDistance is the Levenshtein distance of two short ASCII names; a
+// name longer than 64 bytes counts as far from everything.
+func editDistance(a, b string) int {
+	if len(a) > 64 || len(b) > 64 {
+		return 1 << 20
+	}
+	prev := make([]int, len(b)+1)
+	cur := make([]int, len(b)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		cur[0] = i
+		for j := 1; j <= len(b); j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
+		}
+		prev, cur = cur, prev
+	}
+	return prev[len(b)]
 }
 
 var (

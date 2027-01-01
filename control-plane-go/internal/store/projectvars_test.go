@@ -152,8 +152,27 @@ func TestKeyFilteredAndProjectWideEnvReads(t *testing.T) {
 	if err != nil || len(keys) != 1 || strings.Join(keys[f.ServiceID], ",") != "A,B" {
 		t.Fatalf("ProjectEnvKeys %v %v", keys, err)
 	}
-	vals, err := st.ProjectEnvValues(ctx, f.ProjectID)
-	if err != nil || len(vals) != 1 || len(vals[f.ServiceID]) != 2 || vals[f.ServiceID]["A"] != "enc:v1:a" {
-		t.Fatalf("ProjectEnvValues %v %v", vals, err)
+	vals := map[string]string{}
+	complete, err := st.ScanProjectEnvValues(ctx, f.ProjectID, "", 100, 1<<20, func(id, k, v string) bool {
+		vals[id+"/"+k] = v
+		return true
+	})
+	if err != nil || !complete || len(vals) != 2 || vals[f.ServiceID+"/A"] != "enc:v1:a" {
+		t.Fatalf("ScanProjectEnvValues %v %v %v", vals, complete, err)
+	}
+	// exceptID drops that service; false skips the rest of a service.
+	seen := 0
+	if complete, err := st.ScanProjectEnvValues(ctx, f.ProjectID, f.ServiceID, 100, 1<<20, func(string, string, string) bool { seen++; return true }); err != nil || !complete || seen != 0 {
+		t.Fatalf("exceptID: %d %v %v", seen, complete, err)
+	}
+	if complete, err := st.ScanProjectEnvValues(ctx, f.ProjectID, "", 100, 1<<20, func(string, string, string) bool { seen++; return false }); err != nil || !complete || seen != 1 {
+		t.Fatalf("skip: %d %v %v", seen, complete, err)
+	}
+	// Caps: rows, then bytes (each row counts, skipped ones too).
+	if complete, err := st.ScanProjectEnvValues(ctx, f.ProjectID, "", 1, 1<<20, func(string, string, string) bool { return false }); err != nil || complete {
+		t.Fatalf("row cap: %v %v", complete, err)
+	}
+	if complete, err := st.ScanProjectEnvValues(ctx, f.ProjectID, "", 100, len("enc:v1:a")+1, func(string, string, string) bool { return true }); err != nil || complete {
+		t.Fatalf("byte cap: %v %v", complete, err)
 	}
 }

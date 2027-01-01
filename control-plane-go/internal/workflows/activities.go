@@ -1163,11 +1163,17 @@ func (a *Activities) warnExposedPort(ctx context.Context, job store.Job, image s
 	if err != nil || len(exposed) != 1 || exposed[0] == port {
 		return
 	}
-	msg := fmt.Sprintf("Image declares port %d (EXPOSE); the app was given PORT=%d. This is fine if the app reads PORT. "+
-		"If it does not answer, set Target port to %d in Settings.", exposed[0], port, exposed[0])
+	msg := exposedPortWarning(exposed[0], port)
 	if err := a.Store.AddDeploymentWarning(ctx, job.DeploymentID, msg); err != nil {
 		a.Log.Warn("recording the exposed-port warning failed", "deploymentId", job.DeploymentID, "serviceId", job.ServiceID, "error", err)
 	}
+}
+
+// exposedPortWarning is the deployment warning for an image that EXPOSEs
+// only the port exposed while the app was given PORT=port.
+func exposedPortWarning(exposed, port int) string {
+	return fmt.Sprintf("Image declares port %d (EXPOSE); the app was given PORT=%d. This is fine if the app reads PORT. "+
+		"If it does not answer, set Target port to %d in Settings.", exposed, port, exposed)
 }
 
 // defaultDiscoverAfter is ActivityConfig.DiscoverAfter's default.
@@ -1389,6 +1395,11 @@ func (a *Activities) discoverRound(ctx context.Context, w *waitState) (res WaitR
 	if in.DeploymentID != "" {
 		if err := a.Store.AddDeploymentWarning(ctx, in.DeploymentID, msg); err != nil {
 			a.Log.Warn("recording the port-discovery warning failed", "deploymentId", in.DeploymentID, "serviceId", in.ServiceID, "error", err)
+		}
+		// PROD-5: the routed warning says what the EXPOSE one said, for the
+		// same port; keep only one of them.
+		if err := a.Store.RemoveDeploymentWarning(ctx, in.DeploymentID, exposedPortWarning(p, in.Port)); err != nil {
+			a.Log.Warn("removing the exposed-port warning failed", "deploymentId", in.DeploymentID, "serviceId", in.ServiceID, "error", err)
 		}
 	}
 	a.Log.Info("routing to the discovered port", "deploymentId", in.DeploymentID, "serviceId", in.ServiceID, "expected", in.Port, "port", p)

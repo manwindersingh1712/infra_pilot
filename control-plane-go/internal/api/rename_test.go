@@ -1,8 +1,10 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -188,5 +190,62 @@ func TestRenameListsReferencingServices(t *testing.T) {
 	// Nobody references "api".
 	if got := rename(api, "backend"); len(got) != 0 {
 		t.Fatalf("referencedBy %v", got)
+	}
+}
+
+// RC-STAFF-1: a value that does not decrypt is skipped with one WARN per
+// service (service id and key, never the value). RC-SEC-1: past the scan
+// cap (rows or bytes) referencedBy is omitted, and the UI falls back to its
+// generic text.
+func TestRenameReferencedByUndecryptableAndCap(t *testing.T) {
+	var buf bytes.Buffer
+	hs := newHarnessWith(t, func(d *Deps) { d.Log = slog.New(slog.NewTextHandler(&buf, nil)) })
+	ctx := context.Background()
+	f := testutil.Seed(t, hs.st, store.TypeApp)
+	tok := hs.token(f.UserID)
+	create := func(name string, body map[string]any) string {
+		t.Helper()
+		body["projectId"], body["name"] = f.ProjectID, name
+		rec := hs.do("POST", "/services", tok, body)
+		expectStatus(t, rec, 200)
+		return decode[map[string]any](t, rec)["id"].(string)
+	}
+	db := create("db", map[string]any{"database": "postgres"})
+	api := create("api", map[string]any{"repoUrl": "https://github.com/x/api.git"})
+	bad := create("bad", map[string]any{"repoUrl": "https://github.com/x/bad.git"})
+	expectStatus(t, hs.do("POST", "/services/"+api+"/env", tok, map[string]any{"key": "U", "value": "${{db.DATABASE_URL}}"}), 200)
+	for _, k := range []string{"BROKEN_A", "BROKEN_B"} {
+		if _, err := hs.st.UpsertEnvVar(ctx, bad, k, "enc:v1:not-a-ciphertext-value"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rename := func(name string) map[string]any {
+		t.Helper()
+		rec := hs.do("PATCH", "/services/"+db, tok, map[string]any{"name": name})
+		expectStatus(t, rec, 200)
+		return decode[map[string]any](t, rec)
+	}
+	got := rename("main")
+	if r, ok := got["referencedBy"].([]any); !ok || len(r) != 1 || r[0] != "api" {
+		t.Fatalf("referencedBy %v", got["referencedBy"])
+	}
+	logs := buf.String()
+	if n := strings.Count(logs, "could not decrypt"); n != 1 || !strings.Contains(logs, "serviceId="+bad) ||
+		!strings.Contains(logs, "key=BROKEN_A") || strings.Contains(logs, "not-a-ciphertext") {
+		t.Fatalf("want one WARN naming the service and key, never the value:\n%s", logs)
+	}
+
+	for _, c := range []struct {
+		name        string
+		rows, bytes int
+	}{{"rows", 1, 1 << 20}, {"bytes", 1000, 10}} {
+		t.Run(c.name, func(t *testing.T) {
+			defer func(r, b int) { referenceScanMaxRows, referenceScanMaxBytes = r, b }(referenceScanMaxRows, referenceScanMaxBytes)
+			referenceScanMaxRows, referenceScanMaxBytes = c.rows, c.bytes
+			got := rename("db-" + c.name)
+			if _, ok := got["referencedBy"]; ok {
+				t.Fatalf("referencedBy past the cap: %v", got["referencedBy"])
+			}
+		})
 	}
 }

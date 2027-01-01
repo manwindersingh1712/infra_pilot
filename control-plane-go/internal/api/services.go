@@ -13,7 +13,6 @@ import (
 	"infrapilot/internal/imageref"
 	"infrapilot/internal/refs"
 	"infrapilot/internal/runtime"
-	"infrapilot/internal/secrets"
 	"infrapilot/internal/store"
 )
 
@@ -232,7 +231,7 @@ func (s *Server) renameService(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	referencedBy := []string{}
+	referencedBy := &[]string{}
 	if updated.Slug != svc.Slug {
 		referencedBy = s.referencingServices(r, svc)
 	}
@@ -241,35 +240,76 @@ func (s *Server) renameService(w http.ResponseWriter, r *http.Request) {
 
 // renameAnswer is the renamed service plus referencedBy (GATE-STAFF-1): the
 // names of the project's other live services whose variables reference the
-// old slug, which must be updated by hand.
+// old slug, which must be updated by hand. Nil (omitted) when the scan did
+// not finish (RC-SEC-1 cap, or a read error): the UI then shows its generic
+// text.
 type renameAnswer struct {
 	store.Service
-	ReferencedBy []string `json:"referencedBy"`
+	ReferencedBy *[]string `json:"referencedBy,omitempty"`
 }
+
+// The most rows and stored bytes a rename reads to compute referencedBy
+// (RC-SEC-1). Variables are capped at 32 KiB each; past either cap the
+// answer omits referencedBy. Variables so tests can lower them.
+var (
+	referenceScanMaxRows  = 5000
+	referenceScanMaxBytes = 8 << 20
+)
 
 // referencingServices lists, sorted without regard to case, the names of
 // the other live services of old's project with a variable that holds
-// ${{<old.Slug>.…}}. Only names leave this function. It runs after the
-// rename committed, so a read or decrypt failure is logged (no value) and
-// skipped: the answer is a best-effort hint, never a reason to fail.
-func (s *Server) referencingServices(r *http.Request, old store.Service) []string {
-	out := []string{}
+// ${{<old.Slug>.…}}. Only names leave this function. Rows are decrypted one
+// at a time, and a service's remaining rows are skipped once it matched.
+// It runs after the rename committed, so it never fails the request: a
+// read error or the scan cap gives nil (logged, no value), and a value
+// that does not decrypt is skipped with one WARN per service naming the
+// key (RC-STAFF-1).
+func (s *Server) referencingServices(r *http.Request, old store.Service) *[]string {
 	ctx := r.Context()
-	values, err := s.Store.ProjectEnvValues(ctx, old.ProjectID)
+	matched := map[string]bool{}
+	warned := map[string]bool{}
+	complete, err := s.Store.ScanProjectEnvValues(ctx, old.ProjectID, old.ID, referenceScanMaxRows, referenceScanMaxBytes,
+		func(serviceID, key, value string) bool {
+			if store.IsSystemVarKey(key) {
+				return true // never resolved (P2-2)
+			}
+			plain, err := s.Secrets.Decrypt(value)
+			if err != nil {
+				if !warned[serviceID] {
+					warned[serviceID] = true
+					s.Log.Warn("rename: could not decrypt a variable, skipped for referencedBy",
+						"requestId", requestID(r), "serviceId", serviceID, "key", key)
+				}
+				return true
+			}
+			for _, ref := range refs.Find(plain) {
+				if !ref.IsShared() && ref.Namespace == old.Slug {
+					matched[serviceID] = true
+					return false
+				}
+			}
+			return true
+		})
 	if err != nil {
 		s.Log.Warn("rename: could not list referencing services", "requestId", requestID(r), "serviceId", old.ID, "error", err)
-		return out
+		return nil
 	}
-	svcs, err := s.Store.ListServices(ctx, old.ProjectID)
-	if err != nil {
-		s.Log.Warn("rename: could not list referencing services", "requestId", requestID(r), "serviceId", old.ID, "error", err)
-		return out
+	if !complete {
+		s.Log.Warn("rename: too many variables to list referencing services", "requestId", requestID(r), "serviceId", old.ID)
+		return nil
 	}
-	for _, other := range svcs {
-		if other.ID == old.ID || !referencesSlug(s.Secrets, values[other.ID], old.Slug) {
-			continue
+	out := []string{}
+	if len(matched) > 0 {
+		svcs, err := s.Store.ListServices(ctx, old.ProjectID)
+		if err != nil {
+			s.Log.Warn("rename: could not list referencing services", "requestId", requestID(r), "serviceId", old.ID, "error", err)
+			return nil
 		}
-		out = append(out, other.Name)
+		for _, other := range svcs {
+			if matched[other.ID] {
+				out = append(out, other.Name)
+			}
+		}
 	}
 	slices.SortFunc(out, func(a, b string) int {
 		if c := strings.Compare(strings.ToLower(a), strings.ToLower(b)); c != 0 {
@@ -277,27 +317,7 @@ func (s *Server) referencingServices(r *http.Request, old store.Service) []strin
 		}
 		return strings.Compare(a, b)
 	})
-	return out
-}
-
-// referencesSlug reports whether any of the encrypted values holds a
-// reference to slug. A value that does not decrypt is skipped.
-func referencesSlug(box *secrets.Box, values map[string]string, slug string) bool {
-	for k, v := range values {
-		if store.IsSystemVarKey(k) {
-			continue // never resolved (P2-2)
-		}
-		plain, err := box.Decrypt(v)
-		if err != nil {
-			continue
-		}
-		for _, ref := range refs.Find(plain) {
-			if !ref.IsShared() && ref.Namespace == slug {
-				return true
-			}
-		}
-	}
-	return false
+	return &out
 }
 
 // writeNameReserved answers a typed name whose slug is reserved ("shared",

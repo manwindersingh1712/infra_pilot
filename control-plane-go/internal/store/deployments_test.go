@@ -709,3 +709,27 @@ func TestHasOtherStartedDeployment(t *testing.T) {
 		t.Fatalf("another service's deployments must not count: got %v err %v", got, err)
 	}
 }
+
+// Part 2 gate PROD-5: one warning removed by its exact text; others stay.
+func TestRemoveDeploymentWarning(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	d, _ := st.CreateDeployment(ctx, f.ServiceID, "main")
+	for _, w := range []string{"a", "b", "c"} {
+		if err := st.AddDeploymentWarning(ctx, d.ID, w); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, w := range []string{"b", "missing"} { // a missing text is a no-op
+		if err := st.RemoveDeploymentWarning(ctx, d.ID, w); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, _ := st.GetDeployment(ctx, d.ID)
+	if !slices.Equal(got.Warnings, []string{"a", "c"}) {
+		t.Fatalf("warnings %#v", got.Warnings)
+	}
+	if err := st.RemoveDeploymentWarning(ctx, "00000000-0000-0000-0000-000000000000", "a"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("missing row: %v", err)
+	}
+}

@@ -114,29 +114,44 @@ func (s *Store) ProjectEnvKeys(ctx context.Context, projectID string) (map[strin
 	return out, rows.Err()
 }
 
-// ProjectEnvValues lists the stored (encrypted) variables of every live
-// service of the project, by service id, in one query. Used by a rename to
-// find the services whose values reference the old slug (GATE-STAFF-1).
-func (s *Store) ProjectEnvValues(ctx context.Context, projectID string) (map[string]map[string]string, error) {
+// ScanProjectEnvValues streams the stored (encrypted) variables of every
+// live service of the project except exceptID, ordered by service, to fn,
+// one row at a time (RC-SEC-1: a rename no longer holds or decrypts the
+// whole project at once). fn returns false to skip that service's remaining
+// rows. Every row read counts toward maxRows and its value's bytes toward
+// maxBytes; past either cap the scan stops and complete is false. Used by
+// a rename to find the services whose values reference the old slug
+// (GATE-STAFF-1).
+func (s *Store) ScanProjectEnvValues(ctx context.Context, projectID, exceptID string, maxRows, maxBytes int,
+	fn func(serviceID, key, value string) bool) (complete bool, err error) {
 	rows, err := s.db.Query(ctx,
 		`SELECT e."serviceId", e."key", e."value" FROM "EnvVar" e JOIN "Service" s ON s."id" = e."serviceId"
-		 WHERE s."projectId" = $1 AND s."deletedAt" IS NULL`, projectID)
+		 WHERE s."projectId" = $1 AND s."deletedAt" IS NULL AND e."serviceId" <> $2
+		 ORDER BY e."serviceId", e."key"`, projectID, exceptID)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 	defer rows.Close()
-	out := map[string]map[string]string{}
+	n, size, skip := 0, 0, ""
 	for rows.Next() {
 		var id, key, value string
 		if err := rows.Scan(&id, &key, &value); err != nil {
-			return nil, err
+			return false, err
 		}
-		if out[id] == nil {
-			out[id] = map[string]string{}
+		if n++; n > maxRows {
+			return false, nil
 		}
-		out[id][key] = value
+		if size += len(value); size > maxBytes {
+			return false, nil
+		}
+		if id == skip {
+			continue
+		}
+		if !fn(id, key, value) {
+			skip = id
+		}
 	}
-	return out, rows.Err()
+	return rows.Err() == nil, rows.Err()
 }
 
 // ListEnvVarsAfter returns up to limit env vars (every service, deleted ones

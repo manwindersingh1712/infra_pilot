@@ -2474,3 +2474,32 @@ func TestBuildImageLeavesNoSinkGoroutine(t *testing.T) {
 		}
 	}
 }
+
+// P2-7 PROD-2 / Part 2 gate PROD-5: when discovery routes to the port the
+// image EXPOSEs, the EXPOSE warning is dropped (the routed one says the
+// same, with the port it used); other warnings stay.
+func TestWaitHealthyDiscoveryDropsTheExposeWarning(t *testing.T) {
+	e := newEnv(t)
+	e.acts.Cfg.DiscoverAfter = time.Millisecond
+	e.docker.open = map[int]bool{3000: true}
+	e.docker.listening = []int{3000}
+	job := e.job(t, store.TypeApp)
+	ctx := context.Background()
+	other := exposedPortWarning(4000, 8080) // a different port: kept
+	mustT(t, e.st.AddDeploymentWarning(ctx, job.DeploymentID, "unrelated warning"))
+	mustT(t, e.st.AddDeploymentWarning(ctx, job.DeploymentID, exposedPortWarning(3000, 8080)))
+	mustT(t, e.st.AddDeploymentWarning(ctx, job.DeploymentID, other))
+	in := WaitInput{Network: "n", Host: "cp-d1", Port: 8080, Discover: true, DeploymentID: job.DeploymentID, ServiceID: job.ServiceID}
+	val, err := e.run(t, e.acts.WaitHealthy, in)
+	mustT(t, err)
+	var res WaitResult
+	mustT(t, val.Get(&res))
+	if res.Port != 3000 {
+		t.Fatalf("port = %d", res.Port)
+	}
+	d, err := e.st.GetDeployment(ctx, job.DeploymentID)
+	mustT(t, err)
+	if want := []string{"unrelated warning", other, res.Warning}; !slices.Equal(d.Warnings, want) {
+		t.Fatalf("warnings = %q\nwant %q", d.Warnings, want)
+	}
+}

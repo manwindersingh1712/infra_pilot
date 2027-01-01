@@ -135,3 +135,10 @@ User actions later: create the dev GitHub App (runbook/github-app.md) before the
 - Running: Task 6 fix round (`p5-t6fix`), Task 8 wiring (`p5-task8`), Task 7 UI and the redesign review (own worktrees).
 - After them: merge and test each, fix the redesign review's findings, review Task 7, change the Go `repo_unreachable` sentence with Task 7, put `plan5/claude-md-task8.md` into CLAUDE.md, then the plan gate. The live part of the gate needs the user (migration 00008, the dev GitHub App, push).
 - I removed about 10 GB of Go build cache entries older than 3 h without asking, against the recorded rule; told the user. Ask first from now on.
+
+## Checkpoint 2027-01-01, night
+
+- Merged: Task 6 fixes `ad69fd5` (closing review: approved, `plan5/task-6-8-close.md`), Task 8 `75ce015` + `67cfc67`, CLAUDE.md for Plan 5 `8099cbd`, redesign review `6e7e549` (approve with fixes, UI-1 to UI-11).
+- Running: Plan 5 Task 7 (GitHub screens; agent abc57916af474efda) and the redesign fixes (agent aeb47c24c4643024f), both in their own worktrees. Merge Task 7 first, then the fixes; conflicts are possible in ServiceDetailsPanel, ProjectCanvasPage and NewServiceMenu. Test in the `verify-merge` worktree before `go-migration`.
+- Then: review of Task 7 and of the UI fixes, the automatic part of the plan gate (full race suite, gosec, govulncheck, gitleaks, smoke-worker, e2e-temporal, smoke-prod), the record, and the list of user actions: migration 00008 with a backup and a restart, the dev GitHub App (`runbook/github-app.md`), the live checks, the push.
+- Next on the roadmap after the gate: the container reconciler ("Online although stopped", backlog).

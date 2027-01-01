@@ -92,31 +92,38 @@ export function svcFallbackNote(draft: string): string | null {
 }
 
 // PendingRename is a slug-changing rename the running deployment does not
-// know yet: the slug it answers at, and the deployments that existed when the
-// service was renamed.
+// know yet: the slug it answers at, the deployments that existed when the
+// service was renamed (null when their list had not loaded), and the time of
+// the rename on this browser's clock.
 export interface PendingRename {
   runningSlug: string;
-  knownDeployments: readonly string[];
+  knownDeployments: readonly string[] | null;
+  renamedAt: number;
 }
 
 interface DeploymentRef {
   id: string;
   status: string;
+  createdAt: string;
 }
 
 // pendingRunningSlug is the slug the running deployment answers at while a
 // rename still waits for a deploy, else undefined. A deployment created after
 // the rename that reached "deployed" ends the wait (BB-2); one that was in
-// flight at the rename does not (it loaded the old slug).
+// flight at the rename does not (it loaded the old slug). The known ids decide
+// when there are any, since the browser's clock may be off from the server's;
+// without them createdAt is compared with the rename time (FR-5).
 export function pendingRunningSlug(r: PendingRename | undefined, deployments: readonly DeploymentRef[]): string | undefined {
   if (!r) return undefined;
-  return deployments.some((d) => d.status === "deployed" && !r.knownDeployments.includes(d.id)) ? undefined : r.runningSlug;
+  const isLater = (d: DeploymentRef) => (r.knownDeployments ? !r.knownDeployments.includes(d.id) : Date.parse(d.createdAt) > r.renamedAt);
+  return deployments.some((d) => d.status === "deployed" && isLater(d)) ? undefined : r.runningSlug;
 }
 
 // noteRename records a rename away from oldSlug; a second rename before any
-// deploy keeps the slug that is really running.
-export function noteRename(prev: PendingRename | undefined, oldSlug: string, deployments: readonly DeploymentRef[]): PendingRename {
-  return { runningSlug: pendingRunningSlug(prev, deployments) ?? oldSlug, knownDeployments: deployments.map((d) => d.id) };
+// deploy keeps the slug that is really running. deployments is null when the
+// list has not loaded.
+export function noteRename(prev: PendingRename | undefined, oldSlug: string, deployments: readonly DeploymentRef[] | null, now: number): PendingRename {
+  return { runningSlug: pendingRunningSlug(prev, deployments ?? []) ?? oldSlug, knownDeployments: deployments?.map((d) => d.id) ?? null, renamedAt: now };
 }
 
 // renameNote is the help under the Name field (rulings 3-4, PROD-4).

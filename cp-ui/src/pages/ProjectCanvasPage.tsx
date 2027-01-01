@@ -689,6 +689,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
         <div
           role="region"
           aria-label="Suggested variable"
+          data-beside-modal
           style={{
             position: "fixed", bottom: "72px", left: "50%", transform: "translateX(-50%)", zIndex: 210, width: "min(440px, calc(100vw - 32px))",
             background: color.surface, border: `1px solid ${color.borderStrong}`, borderRadius: radius.lg, padding: "14px 16px",

@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { refreshSession, withStorageLock, type RefreshCallResult, type RefreshDeps } from "../src/lib/refresh.ts";
 import { isValidProjectName, projectInitial, projectNameTooLong } from "../src/lib/projectName.ts";
 import { NAME_RESERVED, NAME_TOO_LONG, NAME_TOO_SHORT, nameProblem, nameTakenMessage, nextSlug, noteRename, pendingRunningSlug, privateDomain, renamedMessage, renameNote, reservedProblem, slugCandidate, slugify, svcFallbackNote } from "../src/lib/serviceName.ts";
+import { isImeKey } from "../src/lib/ime.ts";
 import { defaultImageName, imageProblem, parseImage, IMAGE_HOST_MESSAGE, IMAGE_SHAPE_MESSAGE, IMAGE_URL_MESSAGE } from "../src/lib/imageRef.ts";
 import { repoUrlProblem, REPO_URL_SSH_MESSAGE, REPO_URL_FILE_MESSAGE, REPO_URL_HINT, REPO_URL_HTTP_MESSAGE } from "../src/lib/repoUrl.ts";
 import { canvasNodeIdAt, freeSlotNear, newServiceOverlaps, NODE_HEIGHT, NODE_WIDTH } from "../src/lib/canvasLayout.ts";
@@ -1858,7 +1859,7 @@ await check("BB-1: every field of the variable editors has the secret-input attr
 
 await check("walk PROD-4: a secret value scrolls, a non-secret one gets an ellipsis, and no title holds a revealed value", () => {
   assert.equal(clippedValue(false).textOverflow, "ellipsis");
-  assert.equal(clippedValue(true).textOverflow, undefined);
+  assert.equal(clippedValue(true).textOverflow, "ellipsis"); // FR-2
   assert.equal(clippedValue(true).overflowX, "auto");
   for (const name of ["VariablesTab", "SharedVariablesDialog"]) assert.doesNotMatch(component(name), /title=\{[^}]*(shown|revealed)/, name);
   assert.match(component("ConnectTab"), /title=\{row\.secret \? undefined/);
@@ -1875,19 +1876,39 @@ await check("walk PROD-3, PROD-5: type names and the erase-data line", () => {
 });
 
 await check("BB-2: the rename wait ends with a deployment made after the rename", () => {
-  const live = { id: "d1", status: "deployed" };
-  const inFlight = { id: "d2", status: "building" };
+  const live = { id: "d1", status: "deployed", createdAt: "2027-01-01T10:00:00Z" };
+  const inFlight = { id: "d2", status: "building", createdAt: "2027-01-01T10:59:00Z" };
   assert.equal(pendingRunningSlug(undefined, [live]), undefined);
-  const r = noteRename(undefined, "web", [inFlight, live]);
+  // The browser clock is ahead of the server: the known ids still decide.
+  const at = Date.parse("2027-01-01T11:00:00Z");
+  const r = noteRename(undefined, "web", [inFlight, live], at);
   assert.equal(pendingRunningSlug(r, [inFlight, live]), "web");
   // The deployment in flight at the rename loaded the old slug.
   assert.equal(pendingRunningSlug(r, [{ ...inFlight, status: "deployed" }, live]), "web");
-  assert.equal(pendingRunningSlug(r, [{ id: "d3", status: "building" }, live]), "web");
-  assert.equal(pendingRunningSlug(r, [{ id: "d3", status: "failed" }, live]), "web");
-  assert.equal(pendingRunningSlug(r, [{ id: "d3", status: "deployed" }, live]), undefined);
+  assert.equal(pendingRunningSlug(r, [{ id: "d3", status: "building", createdAt: "2027-01-01T10:58:00Z" }, live]), "web");
+  assert.equal(pendingRunningSlug(r, [{ id: "d3", status: "failed", createdAt: "2027-01-01T10:58:00Z" }, live]), "web");
+  assert.equal(pendingRunningSlug(r, [{ id: "d3", status: "deployed", createdAt: "2027-01-01T10:58:00Z" }, live]), undefined);
   // A second rename: before a deploy "web" still runs; after one, "api" does.
-  assert.equal(noteRename(r, "api", [live]).runningSlug, "web");
-  assert.equal(noteRename(r, "api", [{ id: "d3", status: "deployed" }, live]).runningSlug, "api");
+  assert.equal(noteRename(r, "api", [live], at).runningSlug, "web");
+  assert.equal(noteRename(r, "api", [{ id: "d3", status: "deployed", createdAt: "2027-01-01T10:58:00Z" }, live], at).runningSlug, "api");
+});
+
+await check("FR-5: a rename before the deployment list loaded compares times", () => {
+  const at = Date.parse("2027-01-01T11:00:00Z");
+  const r = noteRename(undefined, "web", null, at);
+  const d = (createdAt: string, status = "deployed") => ({ id: createdAt, status, createdAt });
+  assert.equal(pendingRunningSlug(r, []), "web");
+  assert.equal(pendingRunningSlug(r, [d("2027-01-01T10:00:00Z")]), "web");
+  assert.equal(pendingRunningSlug(r, [d("2027-01-01T11:00:05Z", "building")]), "web");
+  assert.equal(pendingRunningSlug(r, [d("2027-01-01T11:00:05Z")]), undefined);
+  // A loaded, empty list (never deployed) is known: any deployment is later.
+  assert.equal(pendingRunningSlug(noteRename(undefined, "web", [], at), [d("2027-01-01T10:59:00Z")]), undefined);
+});
+
+await check("FR-4: keys of an IME composition are recognised", () => {
+  assert.equal(isImeKey({ isComposing: true, keyCode: 27 }), true);
+  assert.equal(isImeKey({ isComposing: false, keyCode: 229 }), true);
+  assert.equal(isImeKey({ isComposing: false, keyCode: 27 }), false);
 });
 
 console.log(`ok: ${passed} checks passed`);

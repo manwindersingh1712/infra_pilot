@@ -102,6 +102,9 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService,
   // The "Set Target port to <p>" button on a discovery warning (Task 9 PROD-4).
   const [portAction, setPortAction] = useState<{ port: number; state: "saving" | "saved" | "error"; text?: string } | null>(null);
   const [deployments, setDeployments] = useState<Deployment[]>([]);
+  // The service whose deployment list has loaded; a rename before that knows
+  // no deployments (FR-5).
+  const [loadedFor, setLoadedFor] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [latestDeploymentId, setLatestDeploymentId] = useState<string | null>(null);
@@ -124,6 +127,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService,
     if (service?.id) {
       setLatestDeploymentId(null);
       setDeployments([]);
+      setLoadedFor(null);
       setActiveTab(initialTab ?? "deployments");
       setDeleteOpen(false);
       setPortAction(null);
@@ -207,6 +211,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService,
       const data = await apiFetch<Deployment[]>(`/deployments?serviceId=${requestedFor}`);
       if (shownServiceId.current !== requestedFor) return;
       setDeployments(data.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()));
+      setLoadedFor(requestedFor);
     } catch (err) {
       if (shownServiceId.current === requestedFor) setError(humanizeApiError(err));
     } finally {
@@ -748,7 +753,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService,
               initialPreview={presetDetect ?? null}
               onRenamed={onRenamed}
               runningSlug={pendingRunningSlug(renames[service.id], deploymentsOf(service.id, deployments))}
-              onSlugRenamed={(oldSlug) => setRenames((prev) => ({ ...prev, [service.id]: noteRename(prev[service.id], oldSlug, deploymentsOf(service.id, deployments)) }))}
+              onSlugRenamed={(oldSlug) => setRenames((prev) => ({ ...prev, [service.id]: noteRename(prev[service.id], oldSlug, loadedFor === service.id ? deploymentsOf(service.id, deployments) : null, Date.now()) }))}
             />
           ) : activeTab === "connection" ? (
             <ConnectTab

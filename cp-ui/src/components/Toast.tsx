@@ -25,6 +25,7 @@ export function Toast({ message, onDismiss, durationMs = 6000, tone = "error", s
   return (
     <div
       ref={ref}
+      data-beside-modal
       role={tone === "info" ? "status" : "alert"}
       style={{
         ...(stacked

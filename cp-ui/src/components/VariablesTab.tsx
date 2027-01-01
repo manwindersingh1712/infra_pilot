@@ -10,6 +10,7 @@ import {
   checkRefs, diffSummary, diffVars, ENV_CHANGED_EVENT, findRefs, generatedPasswordKey, hasMalformedRef, isGeneratedPassword, keyProblem,
   MALFORMED_REF_TEXT, parseDotenv, parseRefData, refCheckText, savedRowChecks, serializeDotenv, type RefCheck, type RefData,
 } from "../lib/references";
+import { isImeKey } from "../lib/ime";
 import { SECRET_INPUT_PROPS, buttonStyle, clippedValue, color, font, fontSize, inputStyle, noticeStyle, radius, space } from "../lib/theme";
 import { revealByKeys } from "../lib/serviceActions";
 import { HelpText } from "./HelpText";
@@ -498,7 +499,7 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
                             value={editing.value}
                             onChange={(e) => setEditing({ key: v.key, value: e.target.value })}
                             onKeyDown={(e) => {
-                              if (e.key === "Escape") {
+                              if (e.key === "Escape" && !isImeKey(e.nativeEvent)) {
                                 e.stopPropagation();
                                 closeEdit(v.key);
                               }

@@ -62,10 +62,10 @@ export const SECRET_INPUT_PROPS = { autoComplete: "off", autoCorrect: "off", aut
 
 // A one-line value that may be cut off (walk PROD-4). Non-secret: an ellipsis,
 // with the whole value in the element's title. Secret: no title may hold it,
-// so the revealed value scrolls sideways instead.
+// so the revealed value has the ellipsis and scrolls sideways (FR-2).
 export function clippedValue(secret: boolean): CSSProperties {
   return secret
-    ? { whiteSpace: "nowrap", overflowX: "auto", minWidth: 0 }
+    ? { whiteSpace: "nowrap", overflowX: "auto", textOverflow: "ellipsis", minWidth: 0 }
     : { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 };
 }
 

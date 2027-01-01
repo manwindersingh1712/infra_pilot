@@ -432,7 +432,7 @@ export function ProjectsPage() {
                 setCreateError(null);
               }}
               onKeyDown={(e) => e.key === "Enter" && createProject()}
-              autoFocus
+              data-autofocus
               style={{
                 width: "100%",
                 padding: "12px 16px",

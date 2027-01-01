@@ -1,4 +1,5 @@
 import { useId, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { isImeKey } from "../lib/ime";
 import { applyCompletion, completionContext, completions, tabAccepts, type Completion, type RefData } from "../lib/references";
 import { SECRET_INPUT_PROPS, color, font, fontSize, inputStyle, radius, space } from "../lib/theme";
 
@@ -44,7 +45,7 @@ export function ReferenceInput({
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLInputElement>) {
-    if (!open) return;
+    if (!open || isImeKey(e.nativeEvent)) return;
     switch (e.key) {
       case "ArrowDown":
         e.preventDefault();
@@ -61,6 +62,8 @@ export function ReferenceInput({
       case "Tab":
         if (tabAccepts(items[current])) {
           e.preventDefault();
+          // Not also the dialog's Tab, which would move focus away (FR-6).
+          e.stopPropagation();
           pick(items[current]);
         }
         break;

@@ -42,9 +42,10 @@
 # pull read the image; and the GitHub App (Plan 5 Task 8): off,
 # POST /webhooks/github is 404; on, with a throwaway key and secrets, both
 # binaries read their 0400 copy of the key, the worker has no client or webhook
-# secret, and through Caddy a signed ping is 200, an unsigned one 401, 5 MiB of
-# signed random bytes are accepted, one byte more is 413, and the limiter keys
-# on the client. The App id does not exist, so the startup check of both
+# secret, and through Caddy a signed ping is 200, an unsigned one 401, one for
+# another App 404, 5 MiB of signed random bytes are accepted, one byte more is
+# 413, and bad signatures are limited per client while signed deliveries pass.
+# The App id does not exist, so the startup check of both
 # binaries logs an error when GitHub answers; nothing here waits for that.
 # On exit (trap) both services are deleted with
 # purgeData=true (leftover app objects are then removed by their
@@ -593,10 +594,11 @@ openssl genrsa -out "$TMP/gh/key.pem" 2048 2>/dev/null || die "openssl genrsa fa
 docker run --rm --network none -v "$TMP/gh:/gh" busybox:1.36 sh -c \
   'install -o 65532 -g 65532 -m 0400 /gh/key.pem /gh/api.pem && install -o 0 -g 0 -m 0400 /gh/key.pem /gh/worker.pem' \
   || die "could not install the key copies"
+GH_APP_ID=999999999999
 GH_SECRET="$(openssl rand -hex 32)"
 GH_CLIENT_SECRET="$(openssl rand -hex 20)"
 cat >>"$ENVF" <<ENV
-GITHUB_APP_ID=999999999999
+GITHUB_APP_ID=$GH_APP_ID
 GITHUB_APP_SLUG=prodsmoke-no-such-app
 GITHUB_APP_CLIENT_ID=Iv1.prodsmoke
 GITHUB_APP_CLIENT_SECRET=$GH_CLIENT_SECRET
@@ -627,11 +629,14 @@ for _ in $(seq 1 60); do [[ "$(curl -s --max-time 3 "${CURL_TLS[@]}" "$API/ready
 # The throwaway secret is in openssl's argv for a moment.
 gh_sign() { printf 'sha256=%s' "$(openssl dgst -sha256 -hmac "$GH_SECRET" <"$1" | awk '{print $NF}')"; }
 gh_delivery() { openssl rand -hex 16 | sed -E 's/^(.{8})(.{4})(.{4})(.{4})/\1-\2-\3-\4-/'; }
-# hook EVENT FILE SIGNATURE [curl args]: sends the file, prints "<body> <code>".
+# hook EVENT FILE SIGNATURE [curl args]: sends the file as a delivery for the
+# App $target, prints "<body> <code>".
+target="$GH_APP_ID"
 hook() {
   local event="$1" file="$2" sig="$3"; shift 3
   curl -s --max-time 40 "${CURL_TLS[@]}" -H 'Content-Type: application/json' -H "X-GitHub-Event: $event" \
-    -H "X-GitHub-Delivery: $(gh_delivery)" -H "X-Hub-Signature-256: $sig" --data-binary @"$file" \
+    -H "X-GitHub-Delivery: $(gh_delivery)" -H "X-Hub-Signature-256: $sig" \
+    -H 'X-GitHub-Hook-Installation-Target-Type: integration' -H "X-GitHub-Hook-Installation-Target-ID: $target" --data-binary @"$file" \
     -w ' %{http_code}' "$@" "$API/webhooks/github" | tr -d '\n' || true
 }
 printf '{"zen":"Keep it logically awesome.","hook_id":1}' >"$TMP/ping.json"
@@ -640,6 +645,8 @@ got="$(hook ping "$TMP/ping.json" "$ping_sig")"; echo "signed ping: $got"
 [[ "$got" == *'"outcome":"pong"'*' 200' ]] || die "a signed ping must be 200 pong"
 got="$(hook ping "$TMP/ping.json" "")"; echo "unsigned ping: $got"
 [[ "$got" == *'invalid_signature'*' 401' ]] || die "an unsigned ping must be 401 invalid_signature"
+target=1; got="$(hook ping "$TMP/ping.json" "$ping_sig")"; target="$GH_APP_ID"; echo "signed ping for another App: $got"
+[[ "$got" == *'not_found'*' 404' ]] || die "a delivery for another App must be 404 not_found"
 # Random bytes: any rewrite on the way would break the signature. The API does
 # not decode the body of an event it ignores.
 head -c 5242880 /dev/urandom >"$TMP/5m.bin"
@@ -648,20 +655,25 @@ got="$(hook star "$TMP/5m.bin" "$(gh_sign "$TMP/5m.bin")")"; echo "signed 5 MiB 
 printf x >>"$TMP/5m.bin"
 got="$(hook star "$TMP/5m.bin" "$(gh_sign "$TMP/5m.bin")")"; echo "5 MiB and one byte: $got"
 [[ "$got" == *' 413' ]] || die "a body over 5 MiB must be 413"
-# Keyed on the client: another X-Forwarded-For per request must not help, and
-# Caddy's own address still has its own bucket afterwards.
+# Only bad signatures are limited, 10 in a burst per client. Another
+# X-Forwarded-For per request must not help, a signed delivery from the same
+# address must still pass, and Caddy's own address must have its own bucket.
+bad_sig="sha256=$(printf '0%.0s' {1..64})"
 codes=""
 for i in $(seq 1 30); do
-  got="$(hook ping "$TMP/ping.json" "" -H "X-Forwarded-For: 198.51.100.$i")"
+  got="$(hook ping "$TMP/ping.json" "$bad_sig" -H "X-Forwarded-For: 198.51.100.$i")"
   codes="$codes ${got##* }"; [[ "${got##* }" == 429 ]] && break
 done
-echo "unsigned webhooks with a made-up X-Forwarded-For:$codes"
-[[ "$codes" == *429 ]] || die "the webhook limiter never answered 429"
+echo "bad signatures with a made-up X-Forwarded-For:$codes"
+[[ "$codes" == " 401 401 401 401 401 401 401 401 401 401"*" 429" ]] || die "expected ten 401 and then a 429"
+got="$(hook ping "$TMP/ping.json" "$ping_sig")"; echo "signed ping from the same address: $got"
+[[ "$got" == *'"outcome":"pong"'*' 200' ]] || die "a signed ping must pass while bad signatures are limited"
 direct="$("${DC[@]}" exec -T caddy wget -q -S -O /dev/null --header 'Content-Type: application/json' --header 'X-GitHub-Event: ping' \
-  --header "X-GitHub-Delivery: $(gh_delivery)" --header "X-Hub-Signature-256: $ping_sig" --post-data "$(cat "$TMP/ping.json")" \
-  http://api:8080/webhooks/github 2>&1 | grep 'HTTP/' | sed 's/^ *//' || true)"
-echo "signed ping from Caddy's own address: $direct"
-[[ "$direct" == *" 200 "* ]] || die "expected 200 from a separate (Caddy) bucket, got '$direct'"
+  --header "X-GitHub-Delivery: $(gh_delivery)" --header 'X-GitHub-Hook-Installation-Target-Type: integration' \
+  --header "X-GitHub-Hook-Installation-Target-ID: $GH_APP_ID" --header "X-Hub-Signature-256: $bad_sig" \
+  --post-data '{}' http://api:8080/webhooks/github 2>&1 | grep 'HTTP/' | sed 's/^ *//' || true)"
+echo "bad signature from Caddy's own address: $direct"
+[[ "$direct" == *" 401 "* ]] || die "expected 401 from a separate (Caddy) bucket, got '$direct'"
 "${DC[@]}" logs api worker caddy >"$TMP/gh.log" 2>&1 || die "could not read the logs"
 if grep -qF -e "$GH_SECRET" -e "$GH_CLIENT_SECRET" -e 'PRIVATE KEY' "$TMP/gh.log"; then die "a GitHub secret reached a log"; fi
 echo "startup check (throwaway App, not asserted): $(grep -o '"msg":"github app [^"]*"' "$TMP/gh.log" | sort | uniq -c | tr -s ' \n' ' ' || true)"

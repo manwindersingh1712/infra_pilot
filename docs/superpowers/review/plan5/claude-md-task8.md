@@ -1,10 +1,8 @@
 # Plan 5 Task 8: CLAUDE.md text
 
-Exact replacements for `.claude/CLAUDE.md` as of go-migration `716403c`, merged from the records of Tasks 3 to 6 and checked against the code at that commit. Each "Find" text occurs exactly once; apply them in order. `.claude/CLAUDE.md` itself was not edited.
+Exact replacements for `.claude/CLAUDE.md` as of go-migration `b887b96`, merged from the records of Tasks 3 to 6 (fix rounds included) and checked against the code at that commit. Each "Find" text occurs exactly once; apply them in order. `.claude/CLAUDE.md` itself was not edited.
 
 Where a record and the code differed, the text follows the code: a connect has its own per-IP bucket and reports `linked`/`skipped` instead of a 409 in link-all mode (Task 3 fix round).
-
-## Apply now
 
 ### 1. Project Overview: what GitHub is for
 
@@ -131,7 +129,7 @@ burst 30) routes are rate limited per client IP, each class in its own bucket
 Replace with:
 
 ````text
-burst 30), `POST /github/installations` and GitHub webhook routes are rate limited per client IP, each class in its own bucket
+burst 30), `POST /github/installations` and GitHub webhook routes (the webhook: bad signatures only) are rate limited per client IP, each class in its own bucket
 ````
 
 ### 9. GET /services
@@ -244,8 +242,8 @@ Replace with:
 
 ````text
 - `GET /github/repos/:repoId/branches?installationId=&page=` - `{branches: [names], defaultBranch, hasNext, hiddenBranches, empty, truncated}`, cached like the repositories: names `gitsrc.ValidBranch` refuses are left out and counted for the page read; a default branch among them is null. `empty` (page 1): the repository has no commits. `truncated` (page 10): there are more than 1,000 branches; one that is not listed can still be used by name. Same errors, plus 404 `github_repo_not_found` for a malformed id
-- `POST /webhooks/github` - the App's webhook, no Bearer token: `X-Hub-Signature-256` over the raw body (at most 5 MiB, else 413 `request_too_large`) is checked before anything else (401 `invalid_signature`). 300/min per address, burst 100, its own bucket; a bad signature costs 10. Answers `{outcome, deployments}`: 202, or 200 for `duplicate_delivery` and `pong`; a body that does not parse is 400 `invalid_request`. A push queues a deployment of its head commit for every `app` service linked to that repository id and branch through the payload's installation, when the installation's user owns the service and auto-deploy is on. Not deployed: tags and deleted branches (`ignored_ref`); `[skip ci]`, `[ci skip]`, `[no ci]`, `[skip deploy]`, `[deploy skip]` or `***NO_CI***` in the head commit's message, in any letter case (`skipped_ci`; `[skip actions]`, `[actions skip]` and `skip-checks: true` do not count); a commit that already had a push deployment of the service (`duplicate_commit`, a force push back to it included); more than 20 push deployments per installation in 10 minutes (`rate_limited`). Otherwise `deployed:<n>`, or the first service's reason. `installation` (deleted, suspend, unsuspend) and `installation_repositories` (removed) change access: the next build fails `github_access_revoked`. The delivery and its effects are one transaction, retried on deadlock and limited to 20 s; a 500 means nothing was recorded, so it can be redelivered on GitHub, which never does that by itself. The body, the headers and the signature are never logged. Metric: `cp_github_webhooks_total{event,outcome}`
-- For tests, `scripts/github-webhook-replay.sh <payload.json> [--event push]` sends a signed payload to the local API; `go run ./scripts/webhook-only-proxy.go` is the only thing a tunnel may point at (`runbook/github-app.md`)
+- `POST /webhooks/github` - the App's webhook, no Bearer token: `X-Hub-Signature-256` over the raw body (at most 5 MiB) is the only credential. Checked in this order: a well-formed signature header (401 `invalid_signature`); `X-GitHub-Hook-Installation-Target-Type: integration` and `X-GitHub-Hook-Installation-Target-ID: <GITHUB_APP_ID>` (404 `not_found`; only a filter, they are unsigned); the declared length (413 `request_too_large`); one of 16 body slots in the process, at most 4 per client address (5 s wait, then 503 `webhook_busy`; 10 s to send the body, then 408 `request_timeout`); the signature over the raw body. Only bad signatures are rate limited (burst 10, 30/min per address, then 429); a signed delivery never is. Answers `{outcome, deployments}`: 202, or 200 for `duplicate_delivery` and `pong`; a body that does not parse is 400 `invalid_request`. A push queues a deployment of its head commit for every `app` service linked to that repository id and branch through the payload's installation, when the installation is neither removed nor suspended, its user owns the service and auto-deploy is on. Not deployed: tags and deleted branches (`ignored_ref`); `[skip ci]`, `[ci skip]`, `[no ci]`, `[skip deploy]`, `[deploy skip]` or `***NO_CI***` in the head commit's message, in any letter case (`skipped_ci`; `[skip actions]`, `[actions skip]` and `skip-checks: true` do not count); a commit that already had a push deployment of the service (`duplicate_commit`, a force push back to it included; `lastPush` stays as it is when the sha is the one it already holds); more than 20 push deployments per installation in 10 minutes (`rate_limited`). The outcome is `deployed:<n>`, or the first service's reason. Push deployments are ordered by arrival (the database clock, kept across retries). `installation` (deleted, suspend) and `installation_repositories` (removed) take access away: the next build fails `github_access_revoked`; `unsuspend` restores it, and each of these, and `added`, drops the cached token and lists. The delivery and its effects are one transaction, retried on deadlock and limited to 20 s; a 500 or 503 means nothing was recorded, so it can be redelivered on GitHub, which never does that by itself. The body, the headers and the signature are never logged. Metric: `cp_github_webhooks_total{event,outcome}`
+- For tests, `GITHUB_APP_ID=… scripts/github-webhook-replay.sh <payload.json> [--event push]` signs a payload (`GITHUB_WEBHOOK_SECRET`, exported) and sends it to the local API; `go run ./scripts/webhook-only-proxy.go` is the only thing a tunnel may point at (`runbook/github-app.md`)
 ````
 
 ### 17. GET /deployments: commitMessage and commitUrl
@@ -262,34 +260,4 @@ Replace with:
 one line of at most 200 characters, the first with visible text, cleaned by `QueueDeployment`), `commitUrl` (the commit on GitHub, from `builtCommitSha`, else a 40-hex `commitSha`, in the repository the service was built from when the deployment was queued: `Deployment."sourceRepo"`, owner/name only; null for deployments before migration 00008 and for a service whose `repoUrl` was not a plain `https://github.com/owner/name`)
 ````
 
-## Apply only when the code has them
-
-Two Task 6 rulings are not in the code at `716403c`. Apply these after the replacements above, once their fixes are merged. Task 7 (the UI) adds its own text.
-
-### 18. After the fix for "`lastPush` for the same commit again" (decisions.md "Plan 5 Task 6 rulings")
-
-Find:
-
-````text
-(`duplicate_commit`, a force push back to it included)
-````
-
-Replace with:
-
-````text
-(`duplicate_commit`, a force push back to it included; `lastPush` stays as it is when the sha is the one it already holds)
-````
-
-### 19. After the fix for "`installation_repositories` `added`"
-
-Find:
-
-````text
-`installation_repositories` (removed) change access: the next build fails `github_access_revoked`.
-````
-
-Replace with:
-
-````text
-`installation_repositories` (removed) change access: the next build fails `github_access_revoked`; `added` only drops the cached repository list.
-````
+Task 7 (the UI) adds its own text.

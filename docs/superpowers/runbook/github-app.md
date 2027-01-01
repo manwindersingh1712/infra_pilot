@@ -15,7 +15,7 @@ Details for each step are in the sections named.
 1. GitHub > your avatar > **Settings** > **Developer settings** > **GitHub Apps** > **New GitHub App** (section 2).
 2. Name `infrapilot-dev-<your-login>`, Homepage URL `http://localhost:5173`, Callback URL `http://localhost:5173/github/callback`. Tick **Request user authorization (OAuth) during installation** and keep **Expire user authorization tokens** ticked. Untick **Webhook > Active**.
 3. Repository permissions: **Contents: Read-only** (Metadata follows). Nothing else. Event: **Push**. Installable **Only on this account**. **Create GitHub App**. Do not install it yet.
-4. On the App's **General** page, **Generate a new client secret** and **Generate a private key**.
+4. In the App's settings, **Generate a new client secret** (on the **General** page, or under **Credentials**) and create a private key: **Credentials** > **New key** (on older pages **General** > **Generate a private key**).
 5. In a terminal run `openssl rand -hex 32` for the webhook secret.
 6. Move the downloaded `.pem` to `~/.config/infrapilot/github-app-dev.pem` and `chmod 600` it (section 3).
 7. Put these six lines into `control-plane-go/.env` yourself (section 4):
@@ -71,7 +71,7 @@ Do **not** click "Install App" now. An installation that does not start from Inf
 
 ## 3. Collect the six values
 
-On the App's **General** page (Settings > Developer settings > GitHub Apps > the App > **Edit**):
+On the App's **General** page (Settings > Developer settings > GitHub Apps > the App > **Edit**); GitHub's newer pages have the keys, and possibly the client secret, under **Credentials** in the sidebar:
 
 1. **App ID**: the number under "About". → `GITHUB_APP_ID`
 2. **Slug**: the last part of the "Public link", `https://github.com/apps/<slug>`. It is the App name lower-cased with spaces as dashes. → `GITHUB_APP_SLUG`
@@ -82,7 +82,7 @@ On the App's **General** page (Settings > Developer settings > GitHub Apps > the
    openssl rand -hex 32
    ```
    Put the same value in the App's webhook secret field (now, or in section 6) and in `.env`. → `GITHUB_WEBHOOK_SECRET`
-6. **Private key**: under "Private keys" click **Generate a private key**. The browser downloads `<slug>.<date>.private-key.pem`. Move it out of Downloads, outside the repository, readable by you only:
+6. **Private key**: **Credentials** > **New key** (on older pages **General** > **Generate a private key**). The browser downloads `<slug>.<date>.private-key.pem`. Move it out of Downloads, outside the repository, readable by you only:
    ```bash
    mkdir -p ~/.config/infrapilot
    chmod 700 ~/.config/infrapilot
@@ -108,9 +108,10 @@ GITHUB_WEBHOOK_SECRET=<openssl rand -hex 32 value>
 - Do **not** set `GITHUB_APP_PRIVATE_KEY` (the PEM in a variable): config refuses it with "use GITHUB_APP_PRIVATE_KEY_FILE" (CTO-7).
 - `GITHUB_APP_ID` switches the integration on and the other five become required: the API or worker refuses to start and names the missing variable. Without `GITHUB_APP_ID` the integration is off and public repo URLs work as before.
 - At startup both binaries log the key's fingerprint (first 12 hex of the SHA-256 of its DER public key) and `set`/`unset` for each secret, never a value.
-- The gate's replay script reads the webhook secret from your shell, never from `.env`. Export it without echoing it or saving it in shell history:
+- The gate's replay script reads the webhook secret and the App id from your shell, never from `.env`. Without the App id, or with another one than the API runs with, the API answers 404. Export the secret without echoing it or saving it in shell history:
   ```bash
   read -rs GITHUB_WEBHOOK_SECRET && export GITHUB_WEBHOOK_SECRET   # paste, then Enter
+  export GITHUB_APP_ID=<app id>
   ```
 - The API and worker pick the values up on their next restart (gate approval point 1).
 
@@ -157,7 +158,13 @@ The dev App's webhook stays inactive at all other times. If you skip this step, 
 
 Tell the orchestrator which one, never the value. The gate's gitleaks run covers `ghs_`, `ghu_` and `-----BEGIN` patterns.
 
-- **Private key** (the `.pem` was committed, shared or copied somewhere it should not be): whoever has it can read every repository the App is installed on. On the App's General page, **Generate a private key**, replace the file at the same path (`chmod 600`), restart the API and worker, check that both log `github app authenticated`, then **Delete** the old key on the same page. Delete it first if you believe it is being used: GitHub access then stops until the new key is in place. Deleting a key does not end installation tokens made with it; they expire within an hour. To stop those at once, **Suspend** the installation (Settings > Applications > Installed GitHub Apps > the App > Configure), wait an hour, then unsuspend it.
+- **Private key** (the `.pem` was committed, shared or copied somewhere it should not be): whoever has it can read every repository the App is installed on, and can change the App's webhook. Suspending the installation does not stop the second; only deleting the key does. GitHub does not delete an App's only key, so create the new one first:
+  1. **Suspend** the installation (Settings > Applications > Installed GitHub Apps > the App > Configure). Tokens already made stop working.
+  2. Create a new key: **Credentials** > **New key** (on older pages **General** > **Generate a private key**).
+  3. **Delete** the old key at once, on the same page.
+  4. Replace the file at the same path (`chmod 600`), restart the API and worker, and check that both log `github app authenticated`.
+  5. **General** > **Webhook**: **Active** must be off as you left it, the URL empty or one of yours, SSL verification enabled. Set a new webhook secret there and in `.env` (`openssl rand -hex 32`), and restart the API.
+  6. An hour after step 3 the old tokens have expired: **unsuspend** the installation.
 - **Client secret**: **Generate a new client secret**, put it in `.env`, restart the API, delete the old secret.
 - **Webhook secret**: `openssl rand -hex 32`, set it in the App and in `.env`, restart the API.
 
@@ -204,10 +211,11 @@ The files are not in any backup on purpose: a lost key is replaced with a new on
 2. `dcp up -d` (recreates the API and the worker). `dcp restart` does **not** read a changed `.env.production`.
 3. Check:
    ```bash
+   API_HOST=api.example.com   # your API_HOST; this shell does not read .env.production
    dcp logs api worker | grep -E '"msg":"github app (authenticated|authentication failed|check failed)"'   # authenticated, twice
-   curl -s -o /dev/null -w '%{http_code}\n' -X POST https://$API_HOST/webhooks/github    # 401 (404: still off)
+   curl -s -o /dev/null -w '%{http_code}\n' -X POST "https://$API_HOST/webhooks/github"    # 401 (404: still off)
    ```
-   Redeliver the `ping` on GitHub: response 200.
+   Redeliver the `ping` on GitHub: response 200 (404: the webhook belongs to another App than `GITHUB_APP_ID`).
 4. In the UI: account menu > **Connect GitHub**.
 
 To switch it off, comment out `GITHUB_APP_ID` and run `dcp up -d`. Services linked to a repository then fail to deploy with `worker_misconfigured`; the running versions keep serving.
@@ -219,29 +227,38 @@ To switch it off, comment out `GITHUB_APP_ID` and run `dcp up -d`. Services link
 | `… must not be accessible to group or others` | wrong mode: `sudo chmod 0400` both files |
 | compose: `bind source path does not exist` | no file at that path on the host |
 
+If the API logs `github webhook refused: too many deliveries are being read`, GitHub got a 503 and does not send that delivery again by itself: redeliver it (**Advanced** > **Recent Deliveries**).
+
 ### Rotate the private key
 
 GitHub accepts several keys at once, so nothing is interrupted. Yearly, and whenever someone who could read the host leaves.
 
-1. App > **General** > **Generate a private key** (the old one keeps working).
+1. In the App's settings: **Credentials** > **New key** (on older pages **General** > **Generate a private key**). The old key keeps working.
 2. Install the new file over both copies with the two `sudo install … .pem` commands above (same paths), and remove the download.
 3. `dcp restart api worker`. Keep the paths: compose does not recreate a container when only the path changes (`dcp up -d --force-recreate api worker` does).
 4. Check that `keyFingerprint` in the `githubApp` log field changed on both and that both log `github app authenticated`.
-5. **Delete** the old key on GitHub. Only now is the old file worthless.
+5. **Delete** the old key on the page of step 1. Only now is the old file worthless.
 
 ### Rotate the webhook secret
 
-An App has one webhook secret, so deliveries sent between steps 2 and 3 answer 401. GitHub does not send them again by itself.
+An App has one webhook secret, so deliveries sent between steps 2 and 3 answer 401, or 429 after the first ten. GitHub does not send them again by itself.
 
 1. `openssl rand -hex 32`, and put it into `GITHUB_WEBHOOK_SECRET` in `.env.production`.
 2. Set the same value in the App (**General** > **Webhook secret** > **Save changes**).
 3. At once: `dcp up -d api`.
-4. App > **Advanced** > **Recent Deliveries**: **Redeliver** the `installation` and `installation_repositories` deliveries that answered 401, oldest first, and of the `push` deliveries only the newest per repository and branch (an older one would deploy the older commit). A delivery that was already handled answers `duplicate_delivery`.
+4. App > **Advanced** > **Recent Deliveries**: **Redeliver** the `installation` and `installation_repositories` deliveries that answered 401 or 429, oldest first, and of the `push` deliveries only the newest per repository and branch (an older one would deploy the older commit). A delivery that was already handled answers `duplicate_delivery`.
 
 The client secret works like the key: GitHub keeps two, so generate a new one, change `.env.production`, `dcp up -d api`, then delete the old one.
 
 ### A leaked production key or secret
 
-- **Private key:** first **Suspend** the installation (the App's page under Installed GitHub Apps > Configure). That stops every token, also those already made, and every deploy of a linked service. Rotate the key as above, delete the old key, wait an hour for old tokens to expire, then unsuspend. Look at the organisation's or account's security log for clones you do not know, and treat secrets committed to those repositories as leaked too.
+- **Private key:** it can read every repository of the installation and change the App's webhook. Suspending stops the first, only deleting the key stops the second, and GitHub does not delete an App's only key. In this order:
+  1. **Suspend** the installation (Installed GitHub Apps > the App > Configure). Every token stops, also those already made, and so does every deploy of a linked service.
+  2. Create a new key: **Credentials** > **New key** (on older pages **General** > **Generate a private key**).
+  3. **Delete** the old key at once, on the same page.
+  4. Install the new file over both copies and `dcp restart api worker` (steps 2 to 4 of "Rotate the private key").
+  5. **General** > **Webhook**: **Active** on, the URL exactly `https://API_HOST/webhooks/github`, SSL verification enabled. Then set a new webhook secret even if all three are right ("Rotate the webhook secret"): the holder of the key could have set one they know.
+  6. An hour after step 3 the old tokens have expired: **unsuspend** the installation.
+  7. Look at the account's or organisation's security log for clones you do not know, and treat secrets committed to those repositories as leaked too. If the webhook had been changed, the pushes since then went elsewhere: deploy the affected services by hand.
 - **Webhook secret:** rotate it. Whoever had it could make a linked service with auto-deploy on deploy any commit GitHub serves for its repository (for a public repository that can include a commit from someone's fork), at most 20 per 10 minutes and installation, or mark an installation suspended or removed. They could not read code with it. Check the commits of the deployments marked as pushes, and reconnect GitHub if services lost their link.
 - **Client secret:** rotate it. Alone it gives no access; it needs a user's one-time code.

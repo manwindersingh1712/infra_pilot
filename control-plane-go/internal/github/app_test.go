@@ -126,7 +126,7 @@ func TestInstallationTokenBodyNarrowed(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tok.Value != fakeToken || !tok.ExpiresAt.Equal(testNow.Add(time.Hour)) {
+			if tok.Value() != fakeToken || !tok.ExpiresAt.Equal(testNow.Add(time.Hour)) {
 				t.Error("wrong token or expiry")
 			}
 		})
@@ -140,7 +140,14 @@ func TestInstallationTokenRefusesBadIDs(t *testing.T) {
 	for name, call := range map[string]func() (Token, error){
 		"installation 0": func() (Token, error) { return a.InstallationToken(context.Background(), 0, []int64{1}, true) },
 		"repo 0":         func() (Token, error) { return a.InstallationToken(context.Background(), 77, []int64{0}, true) },
-		"empty list":     func() (Token, error) { return a.InstallationToken(context.Background(), 77, []int64{}, true) },
+		"501 repos": func() (Token, error) {
+			ids := make([]int64, 501)
+			for i := range ids {
+				ids[i] = int64(i + 1)
+			}
+			return a.InstallationToken(context.Background(), 77, ids, true)
+		},
+		"empty list": func() (Token, error) { return a.InstallationToken(context.Background(), 77, []int64{}, true) },
 	} {
 		if _, err := call(); err == nil {
 			t.Errorf("%s: no error", name)
@@ -157,7 +164,7 @@ func TestInstallationTokenRefusesBadAnswer(t *testing.T) {
 	} {
 		a := fakeApp(t, func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 201, body) })
 		tok, err := a.InstallationToken(context.Background(), 77, []int64{42}, true)
-		if err == nil || tok.Value != "" {
+		if err == nil || tok.Value() != "" {
 			t.Errorf("%s: accepted", name)
 		} else if strings.Contains(err.Error(), "ghs_") {
 			t.Errorf("%s: error holds the token: %v", name, err)
@@ -174,7 +181,7 @@ func TestRevokeToken(t *testing.T) {
 		}
 		w.WriteHeader(204)
 	})
-	if err := a.RevokeToken(context.Background(), Token{Value: fakeToken}); err != nil {
+	if err := a.RevokeToken(context.Background(), NewToken(fakeToken, time.Time{})); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.RevokeToken(context.Background(), Token{}); err == nil {
@@ -197,6 +204,13 @@ func TestInstallation(t *testing.T) {
 	if want := (InstallationInfo{ID: 77, AccountLogin: "octo-org", AccountType: "Organization"}); err != nil || got != want {
 		t.Fatalf("got %+v, %v", got, err)
 	}
+	if _, err := a.Installation(context.Background(), 0); err == nil {
+		t.Error("installation 0 accepted")
+	}
+	other := fakeApp(t, func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, `{"id":78}`) })
+	if _, err := other.Installation(context.Background(), 77); err == nil {
+		t.Error("another installation's answer accepted")
+	}
 	suspended = `"2027-01-01T00:00:00Z"`
 	if got, err = a.Installation(context.Background(), 77); err != nil || !got.Suspended {
 		t.Fatalf("suspended: got %+v, %v", got, err)
@@ -204,17 +218,31 @@ func TestInstallation(t *testing.T) {
 }
 
 func TestTokenNeverFormats(t *testing.T) {
-	tok := Token{Value: fakeToken, ExpiresAt: testNow}
+	tok := NewToken(fakeToken, testNow)
 	type holder struct {
 		T Token
 		P *Token
 	}
+	// fmt cannot call methods on unexported fields, so Format does not help there.
+	type hidden struct {
+		t  Token
+		p  *Token
+		s  []Token
+		m  map[string]Token
+		in struct{ t Token }
+		a  any
+	}
 	h := holder{tok, &tok}
+	hid := hidden{t: tok, p: &tok, s: []Token{tok}, m: map[string]Token{"k": tok}, a: tok}
+	hid.in.t = tok
 	var buf bytes.Buffer
-	for _, v := range []any{tok, &tok, h, &h, []Token{tok}, map[string]Token{"k": tok}} {
-		fmt.Fprintf(&buf, "%v %+v %#v %s %q %x %d\n", v, v, v, v, v, v, v)
+	for _, v := range []any{tok, &tok, h, &h, hid, &hid, []hidden{hid}, []Token{tok}, []*Token{&tok}, map[string]Token{"k": tok}, [1]any{hid}} {
+		for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "% x", "%X", "%d", "%t", "%p", "%T", "%c", "%U", "%e", "%z"} {
+			fmt.Fprintf(&buf, verb+"\n", v)
+		}
 		for _, l := range []*slog.Logger{slog.New(slog.NewJSONHandler(&buf, nil)), slog.New(slog.NewTextHandler(&buf, nil))} {
 			l.Info("token", "v", v)
+			l.With("v", v).WithGroup("g").Info("token", slog.Group("h", "v", v), "err", fmt.Errorf("x: %v", v))
 		}
 		b, err := json.Marshal(v)
 		if err != nil {
@@ -234,7 +262,8 @@ func TestTokenNeverFormats(t *testing.T) {
 func assertNone(t *testing.T, out string, secrets ...string) {
 	t.Helper()
 	for i, s := range secrets {
-		if strings.Contains(out, s) || strings.Contains(out, hex.EncodeToString([]byte(s))) {
+		x := hex.EncodeToString([]byte(s))
+		if strings.Contains(out, s) || strings.Contains(strings.ToLower(strings.ReplaceAll(out, " ", "")), x) {
 			t.Errorf("output holds secret %d", i)
 		}
 	}
@@ -243,7 +272,7 @@ func assertNone(t *testing.T, out string, secrets ...string) {
 func TestAppNeverFormatsKey(t *testing.T) {
 	a := App{ID: 1001, Key: testKey()}
 	c := NewTokenCache(&a)
-	c.entry(77).tok = Token{Value: fakeToken}
+	c.entry(77).tok = NewToken(fakeToken, time.Time{})
 	var buf bytes.Buffer
 	for _, v := range []any{a, &a, struct{ A App }{a}, c} {
 		fmt.Fprintf(&buf, "%v %+v %#v %s %d\n", v, v, v, v, v)
@@ -328,18 +357,18 @@ func TestTokenCache(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
-			if tok, err := c.Get(context.Background(), 77); err != nil || tok.Value != fakeToken+"-1" {
+			if tok, err := c.Get(context.Background(), 77); err != nil || tok.Value() != fakeToken+"-1" {
 				t.Errorf("concurrent Get: %v", err)
 			}
 		})
 	}
 	wg.Wait()
 	now = testNow.Add(49 * time.Minute)
-	if tok, err := c.Get(context.Background(), 77); err != nil || tok.Value != fakeToken+"-1" {
+	if tok, err := c.Get(context.Background(), 77); err != nil || tok.Value() != fakeToken+"-1" {
 		t.Errorf("before the refresh point: %v", err)
 	}
 	now = testNow.Add(50 * time.Minute)
-	if tok, err := c.Get(context.Background(), 77); err != nil || tok.Value != fakeToken+"-2" {
+	if tok, err := c.Get(context.Background(), 77); err != nil || tok.Value() != fakeToken+"-2" {
 		t.Errorf("10 minutes before expiry the token was not refreshed: %v", err)
 	}
 	if _, err := c.Get(context.Background(), 78); err != nil || mints.Load() != 3 {
@@ -360,7 +389,165 @@ func TestTokenCacheDoesNotCacheErrors(t *testing.T) {
 	if _, err := c.Get(context.Background(), 77); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("err = %v", err)
 	}
-	if tok, err := c.Get(context.Background(), 77); err != nil || tok.Value != fakeToken {
+	if tok, err := c.Get(context.Background(), 77); err != nil || tok.Value() != fakeToken {
 		t.Fatalf("after a failure: %v", err)
 	}
+}
+
+// perInstallation is a fake GitHub whose tokens name the installation in the
+// request path and the mint's number.
+func perInstallation(t *testing.T, mints *atomic.Int32, before func(n int32)) *App {
+	return fakeApp(t, func(w http.ResponseWriter, r *http.Request) {
+		n := mints.Add(1)
+		if before != nil {
+			before(n)
+		}
+		id := strings.Split(r.URL.Path, "/")[3]
+		writeJSON(w, 201, tokenJSON(fmt.Sprintf("ghs_i%s-m%d", id, n), testNow.Add(time.Hour)))
+	})
+}
+
+func mustGet(t *testing.T, c *TokenCache, id int64, want string) Token {
+	t.Helper()
+	tok, err := c.Get(context.Background(), id)
+	if err != nil || tok.Value() != want {
+		t.Errorf("Get(%d) = %q, %v; want %q", id, tok.Value(), err, want)
+	}
+	return tok
+}
+
+// Review T2-1: installations never share a token.
+func TestTokenCacheKeepsInstallationsApart(t *testing.T) {
+	var mints atomic.Int32
+	c := NewTokenCache(perInstallation(t, &mints, nil))
+	mustGet(t, c, 77, "ghs_i77-m1")
+	mustGet(t, c, 78, "ghs_i78-m2")
+	mustGet(t, c, 77, "ghs_i77-m1")
+	mustGet(t, c, 78, "ghs_i78-m2")
+	if mints.Load() != 2 {
+		t.Errorf("mints = %d, want 2", mints.Load())
+	}
+}
+
+// Review T2-2: a rejected token is dropped once; a late caller holding the
+// old one does not drop its replacement.
+func TestTokenCacheInvalidateToken(t *testing.T) {
+	var mints atomic.Int32
+	c := NewTokenCache(perInstallation(t, &mints, nil))
+	dead := mustGet(t, c, 77, "ghs_i77-m1")
+	mustGet(t, c, 78, "ghs_i78-m2")
+	c.InvalidateToken(78, dead) // another installation's token: no effect
+	mustGet(t, c, 78, "ghs_i78-m2")
+	c.InvalidateToken(77, dead)
+	mustGet(t, c, 77, "ghs_i77-m3")
+	c.InvalidateToken(77, dead)
+	mustGet(t, c, 77, "ghs_i77-m3")
+	mustGet(t, c, 78, "ghs_i78-m2")
+	c.InvalidateToken(99, dead) // unknown installation
+}
+
+func TestTokenCacheInvalidate(t *testing.T) {
+	var mints atomic.Int32
+	c := NewTokenCache(perInstallation(t, &mints, nil))
+	mustGet(t, c, 77, "ghs_i77-m1")
+	mustGet(t, c, 78, "ghs_i78-m2")
+	c.Invalidate(77)
+	c.Invalidate(99)
+	mustGet(t, c, 77, "ghs_i77-m3")
+	mustGet(t, c, 78, "ghs_i78-m2")
+}
+
+// A mint in flight when Invalidate runs may predate the change on GitHub: it
+// is not cached, callers waiting for it mint again, and Invalidate (called by
+// a webhook) does not wait for it.
+func TestTokenCacheInvalidateDuringMint(t *testing.T) {
+	var mints atomic.Int32
+	started, release := make(chan struct{}), make(chan struct{})
+	c := NewTokenCache(perInstallation(t, &mints, func(n int32) {
+		if n == 1 {
+			close(started)
+			<-release
+		}
+	}))
+	first := make(chan string, 1)
+	go func() {
+		tok, err := c.Get(context.Background(), 77)
+		if err != nil {
+			t.Error(err)
+		}
+		first <- tok.Value()
+	}()
+	<-started
+	old := c.entry(77)
+	waiter := make(chan string, 1)
+	waiting := make(chan struct{})
+	go func() {
+		close(waiting)
+		tok, err := c.Get(context.Background(), 77)
+		if err != nil {
+			t.Error(err)
+		}
+		waiter <- tok.Value()
+	}()
+	<-waiting
+	time.Sleep(20 * time.Millisecond) // let the waiter block on the first mint
+	done := make(chan struct{})
+	go func() { c.Invalidate(77); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Error("Invalidate waits for the mint")
+	}
+	if c.entry(77) == old {
+		t.Error("the entry of the running mint is still current")
+	}
+	close(release)
+	if got := <-first; got != "ghs_i77-m1" {
+		t.Errorf("the minting caller got %q", got)
+	}
+	if got := <-waiter; got != "ghs_i77-m2" {
+		t.Errorf("the waiting caller got %q, want a new mint", got)
+	}
+	mustGet(t, c, 77, "ghs_i77-m2")
+}
+
+// InvalidateToken of the previous token does not discard a running mint.
+func TestTokenCacheInvalidateTokenDuringMint(t *testing.T) {
+	var mints atomic.Int32
+	started, release := make(chan struct{}), make(chan struct{})
+	c := NewTokenCache(perInstallation(t, &mints, func(n int32) {
+		if n == 2 {
+			close(started)
+			<-release
+		}
+	}))
+	dead := mustGet(t, c, 77, "ghs_i77-m1")
+	c.InvalidateToken(77, dead)
+	done := make(chan struct{})
+	go func() { mustGet(t, c, 77, "ghs_i77-m2"); close(done) }()
+	<-started
+	c.InvalidateToken(77, dead)
+	close(release)
+	<-done
+	mustGet(t, c, 77, "ghs_i77-m2")
+}
+
+func TestTokenCacheConcurrentInvalidate(t *testing.T) {
+	var mints atomic.Int32
+	c := NewTokenCache(perInstallation(t, &mints, nil))
+	var wg sync.WaitGroup
+	for i := range 16 {
+		wg.Go(func() {
+			tok, err := c.Get(context.Background(), 77)
+			if err != nil || !strings.HasPrefix(tok.Value(), "ghs_i77-") {
+				t.Errorf("Get: %v", err)
+			}
+			if i%2 == 0 {
+				c.InvalidateToken(77, tok)
+			} else {
+				c.Invalidate(77)
+			}
+		})
+	}
+	wg.Wait()
 }

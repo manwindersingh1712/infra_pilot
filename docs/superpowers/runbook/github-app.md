@@ -22,7 +22,7 @@ GitHub: your avatar > **Settings** > **Developer settings** > **GitHub Apps** > 
 | Homepage URL | `http://localhost:5173` |
 | **Identifying and authorizing users** | |
 | Callback URL | `http://localhost:5173/github/callback` (exactly this: `localhost`, not `127.0.0.1`; only one callback URL) |
-| Expire user authorization tokens | **on** |
+| Expire user authorization tokens | **on**, and leave it on: Infra Pilot never stores or revokes the user token and relies on GitHub expiring it after 8 hours. With it off, connecting GitHub fails and the error names this setting. On an existing App it is under **Optional features** > "User-to-server token expiration" |
 | Request user authorization (OAuth) during installation | **on** |
 | Enable Device Flow | off |
 | **Post installation** | |

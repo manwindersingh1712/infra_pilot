@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -346,6 +347,28 @@ func TestRunEncryptEnvFailsFastOnBadKeyWithoutConnecting(t *testing.T) {
 				t.Fatal("the key was echoed")
 			}
 		})
+	}
+}
+
+// CTO T2-5 (Plan 5): encrypt-env and convert-services use neither GitHub nor
+// its key, so a partial or malformed GITHUB_* setup must not stop them. Both
+// reach the database connection.
+func TestMigrateIgnoresGitHubSetup(t *testing.T) {
+	reached := errors.New("reached the connection")
+	for name, extra := range map[string]map[string]string{
+		"partial":   {"GITHUB_APP_ID": "1001"},
+		"malformed": {"GITHUB_APP_ID": "abc", "GITHUB_APP_SLUG": "A/B", "GITHUB_APP_PRIVATE_KEY": "x", "GITHUB_APP_PRIVATE_KEY_FILE": "/does/not/exist"},
+	} {
+		for cmd, run := range map[string]func(context.Context, []string, func(string) string, func(context.Context, string) (*pgxpool.Pool, func(), error), io.Writer) error{
+			"encrypt-env": runEncryptEnv, "convert-services": runConvertServices,
+		} {
+			called := false
+			connect := func(context.Context, string) (*pgxpool.Pool, func(), error) { called = true; return nil, nil, reached }
+			var out bytes.Buffer
+			if err := run(context.Background(), []string{"--dry-run"}, goodKeyEnv(extra), connect, &out); !called {
+				t.Errorf("%s, %s: stopped before connecting: %v", cmd, name, err)
+			}
+		}
 	}
 }
 

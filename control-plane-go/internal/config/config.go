@@ -74,6 +74,9 @@ type Config struct {
 	// GitHub is the GitHub App (GITHUB_*, Plan 5); nil when GITHUB_APP_ID is
 	// unset, which turns the integration off.
 	GitHub *GitHubConfig
+	// githubInvalid lists malformed GITHUB_* values. RequireAPI and
+	// RequireWorker report them, not Load: migrate does not use GitHub.
+	githubInvalid []string
 
 	ContainerMemory      string
 	ContainerCPUs        string
@@ -359,9 +362,7 @@ func Load(getenv func(string) string) (Config, error) {
 			invalid = append(invalid, err.Error())
 		}
 	}
-	gh, ghInvalid := loadGitHub(getenv, c.IsDevelopment())
-	c.GitHub = gh
-	invalid = append(invalid, ghInvalid...)
+	c.GitHub, c.githubInvalid = loadGitHub(getenv, c.IsDevelopment())
 	if c.DatabaseURL == "" {
 		invalid = append(invalid, "missing required env: DATABASE_URL")
 	}
@@ -382,13 +383,15 @@ func (c Config) RailpackFrontend() string {
 
 // RequireWorker checks the settings the worker needs.
 func (c Config) RequireWorker() error {
-	if err := c.requireEncryptionKey(); err != nil {
+	if err := c.RequireEncryptionKey(); err != nil {
 		return err
 	}
 	return c.requireGitHub(false)
 }
 
-func (c Config) requireEncryptionKey() error {
+// RequireEncryptionKey is the whole check of the migrate commands that need
+// the key (encrypt-env, convert-services): nothing there uses GitHub.
+func (c Config) RequireEncryptionKey() error {
 	if len(c.EnvEncryptionKey) != 32 {
 		return fmt.Errorf("config: ENV_ENCRYPTION_KEY is required (generate with: openssl rand -base64 32)")
 	}
@@ -434,7 +437,7 @@ func registryCredentialsRule(user, password string) error {
 
 // RequireAPI checks the settings the API needs.
 func (c Config) RequireAPI() error {
-	if err := c.requireEncryptionKey(); err != nil {
+	if err := c.RequireEncryptionKey(); err != nil {
 		return err
 	}
 	if c.JWTSecret == "" {

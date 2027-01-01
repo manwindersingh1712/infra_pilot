@@ -31,7 +31,7 @@ func TestExchangeCode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tok.Value != fakeUser || !tok.ExpiresAt.Equal(testNow.Add(8*time.Hour)) {
+	if tok.Value() != fakeUser || !tok.ExpiresAt.Equal(testNow.Add(8*time.Hour)) {
 		t.Error("wrong token or expiry")
 	}
 }
@@ -68,6 +68,25 @@ func TestExchangeCodeRefused(t *testing.T) {
 	}
 }
 
+// Review T2-7: a token without an expiry would stay valid at GitHub forever
+// (CTO-2 never revokes it), so the App's setting is required.
+func TestExchangeCodeRefusesTokenWithoutExpiry(t *testing.T) {
+	for _, extra := range []string{``, `,"expires_in":0`, `,"expires_in":-1`, `,"expires_in":null`} {
+		a := fakeApp(t, func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, 200, `{"access_token":"`+fakeUser+`","token_type":"bearer"`+extra+`}`)
+		})
+		tok, err := a.ExchangeCode(context.Background(), "Iv1.fake", fakeSecret, fakeCode)
+		if !errors.Is(err, ErrUserTokenNoExpiry) || tok.Value() != "" {
+			t.Errorf("%q: %v", extra, err)
+			continue
+		}
+		if !strings.Contains(err.Error(), "Expire user authorization tokens") {
+			t.Errorf("the error does not name the setting: %v", err)
+		}
+		assertNone(t, err.Error(), fakeUser, fakeSecret, fakeCode)
+	}
+}
+
 func TestUser(t *testing.T) {
 	a := fakeApp(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/user" || r.Header.Get("Authorization") != "Bearer "+fakeUser {
@@ -75,7 +94,7 @@ func TestUser(t *testing.T) {
 		}
 		writeJSON(w, 200, `{"id":2001,"login":"octo-dev"}`)
 	})
-	if id, login, err := a.User(context.Background(), Token{Value: fakeUser}); err != nil || id != 2001 || login != "octo-dev" {
+	if id, login, err := a.User(context.Background(), NewToken(fakeUser, time.Time{})); err != nil || id != 2001 || login != "octo-dev" {
 		t.Fatalf("%d %q %v", id, login, err)
 	}
 }
@@ -93,7 +112,7 @@ func TestUserInstallations(t *testing.T) {
 		}
 		writeJSON(w, 200, `{"total_count":3,"installations":[{"id":78,"app_id":1001}]}`)
 	})
-	ids, err := a.UserInstallations(context.Background(), Token{Value: fakeUser})
+	ids, err := a.UserInstallations(context.Background(), NewToken(fakeUser, time.Time{}))
 	if err != nil || fmt.Sprint(ids) != "[77 78]" {
 		t.Fatalf("%v %v", ids, err)
 	}

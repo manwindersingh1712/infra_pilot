@@ -69,11 +69,26 @@ func (a *App) JWT() (string, error) {
 	return s, nil
 }
 
-// Token is an installation or user access token. Only Value holds the
-// secret: every fmt verb, slog and encoding/json print [REDACTED].
+// Token is an installation or user access token. The value sits behind an
+// unexported pointer: fmt and slog cannot call a type's methods on an
+// unexported struct field, but they print a nested pointer as an address, so
+// no nesting, verb, handler or JSON shows it. Only Value returns it.
 type Token struct {
-	Value     string
-	ExpiresAt time.Time // zero when GitHub gave no expiry
+	value     *string
+	ExpiresAt time.Time
+}
+
+// NewToken wraps a token GitHub issued (or a test's fake one).
+func NewToken(value string, expiresAt time.Time) Token {
+	return Token{value: &value, ExpiresAt: expiresAt}
+}
+
+// Value is the secret itself, "" for the zero Token.
+func (t Token) Value() string {
+	if t.value == nil {
+		return ""
+	}
+	return *t.value
 }
 
 func (t Token) String() string               { return redacted }
@@ -120,7 +135,7 @@ func (a *App) InstallationToken(ctx context.Context, installationID int64, repoI
 		Token     string    `json:"token"`
 		ExpiresAt time.Time `json:"expires_at"`
 	}
-	if _, err := a.do(ctx, call{op: op, method: http.MethodPost, want: http.StatusCreated, token: auth, body: body, out: &out,
+	if _, err := a.do(ctx, call{op: op, method: http.MethodPost, want: http.StatusCreated, token: auth, appJWT: true, body: body, out: &out,
 		path:             "/app/installations/" + strconv.FormatInt(installationID, 10) + "/access_tokens",
 		revokedOnInvalid: true}); err != nil {
 		return Token{}, err
@@ -128,16 +143,16 @@ func (a *App) InstallationToken(ctx context.Context, installationID int64, repoI
 	if !tokenRe.MatchString(out.Token) || out.ExpiresAt.IsZero() {
 		return Token{}, errUnexpected(op)
 	}
-	return Token{Value: out.Token, ExpiresAt: out.ExpiresAt}, nil
+	return NewToken(out.Token, out.ExpiresAt), nil
 }
 
 // RevokeToken ends an installation token before its expiry.
 func (a *App) RevokeToken(ctx context.Context, t Token) error {
 	const op = "revoke installation token"
-	if t.Value == "" {
+	if t.Value() == "" {
 		return errors.New(op + ": no token")
 	}
-	_, err := a.do(ctx, call{op: op, method: http.MethodDelete, path: "/installation/token", want: http.StatusNoContent, token: t.Value})
+	_, err := a.do(ctx, call{op: op, method: http.MethodDelete, path: "/installation/token", want: http.StatusNoContent, token: t.Value()})
 	return err
 }
 
@@ -164,7 +179,7 @@ func (a *App) Installation(ctx context.Context, id int64) (InstallationInfo, err
 		SuspendedAt *time.Time `json:"suspended_at"`
 	}
 	if _, err := a.do(ctx, call{op: op, method: http.MethodGet, path: "/app/installations/" + strconv.FormatInt(id, 10),
-		want: http.StatusOK, token: auth, out: &out}); err != nil {
+		want: http.StatusOK, token: auth, appJWT: true, out: &out}); err != nil {
 		return InstallationInfo{}, err
 	}
 	if out.ID != id {
@@ -228,12 +243,12 @@ const refreshBefore = 10 * time.Minute
 // narrowed token per build and never uses it.
 type TokenCache struct {
 	app *App
-	mu  sync.Mutex
+	mu  sync.Mutex // guards m and every entry's tok
 	m   map[int64]*cacheEntry
 }
 
 type cacheEntry struct {
-	sem chan struct{} // held while reading or minting, so one caller mints
+	sem chan struct{} // held while minting, so one caller mints
 	tok Token
 }
 
@@ -241,7 +256,6 @@ func NewTokenCache(app *App) *TokenCache {
 	return &TokenCache{app: app, m: map[int64]*cacheEntry{}}
 }
 
-// Format: fmt would follow the entries' pointers for some verbs.
 func (c *TokenCache) Format(s fmt.State, _ rune) { _, _ = io.WriteString(s, "github.TokenCache") }
 
 func (c *TokenCache) entry(id int64) *cacheEntry {
@@ -255,24 +269,66 @@ func (c *TokenCache) entry(id int64) *cacheEntry {
 	return e
 }
 
+// current returns e's token and whether e is still the installation's entry
+// (Invalidate replaces it).
+func (c *TokenCache) current(id int64, e *cacheEntry) (Token, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return e.tok, c.m[id] == e
+}
+
 // Get returns the installation's token, minting one when there is none or it
 // expires within 10 minutes. A failed mint is not cached. The caller has
 // checked that the installation is the user's.
 func (c *TokenCache) Get(ctx context.Context, installationID int64) (Token, error) {
-	e := c.entry(installationID)
+	for {
+		tok, ok, err := c.get(ctx, installationID, c.entry(installationID))
+		if ok || err != nil {
+			return tok, err
+		}
+	}
+}
+
+// get is one attempt on entry e; ok is false when e was invalidated while the
+// caller waited for it.
+func (c *TokenCache) get(ctx context.Context, id int64, e *cacheEntry) (tok Token, ok bool, err error) {
 	select {
 	case e.sem <- struct{}{}:
 	case <-ctx.Done():
-		return Token{}, fmt.Errorf("create installation token: %w", ctx.Err())
+		return Token{}, false, fmt.Errorf("create installation token: %w", ctx.Err())
 	}
 	defer func() { <-e.sem }()
-	if e.tok.ExpiresAt.Sub(c.app.now()) > refreshBefore {
-		return e.tok, nil
+	tok, ok = c.current(id, e)
+	if !ok || tok.ExpiresAt.Sub(c.app.now()) > refreshBefore {
+		return tok, ok, nil
 	}
-	tok, err := c.app.InstallationToken(ctx, installationID, nil, true)
-	if err != nil {
-		return Token{}, err
+	if tok, err = c.app.InstallationToken(ctx, id, nil, true); err != nil {
+		return Token{}, false, err
 	}
+	// If Invalidate ran meanwhile, e is no longer in the map and the token
+	// serves this caller only.
+	c.mu.Lock()
 	e.tok = tok
-	return tok, nil
+	c.mu.Unlock()
+	return tok, true, nil
+}
+
+// InvalidateToken drops the installation's cached token if it is still tok:
+// for a caller whose request GitHub refused with 401. A caller arriving late
+// with an already replaced token changes nothing.
+func (c *TokenCache) InvalidateToken(installationID int64, tok Token) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e := c.m[installationID]; e != nil && e.tok.Value() == tok.Value() {
+		e.tok = Token{}
+	}
+}
+
+// Invalidate drops whatever is cached for the installation: for a webhook
+// saying that its access changed. It never waits for a running mint, whose
+// result is then not cached.
+func (c *TokenCache) Invalidate(installationID int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.m, installationID)
 }

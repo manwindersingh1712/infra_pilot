@@ -33,14 +33,23 @@ const (
 )
 
 var (
-	// ErrAccessRevoked: GitHub refuses this App, installation, token or
-	// repository (401, 403, 404, a suspended installation, or a 422 on a token
+	// ErrAppAuth: GitHub refuses the App itself, a 401 on a call signed with
+	// the App JWT: wrong App id, a deleted or wrong key, or a wrong clock. The
+	// server is misconfigured; no user's access changed.
+	ErrAppAuth = errors.New("github app authentication failed")
+	// ErrAccessRevoked: GitHub refuses this installation, token or repository (401, 403, 404, a suspended installation, or a 422 on a token
 	// request naming a repository outside the installation). Not retryable.
 	ErrAccessRevoked = errors.New("github access revoked")
 	// ErrUnavailable: a timeout, a network failure, a 5xx or a rate limit.
 	// errors.As with *UnavailableError gives RetryAfter.
 	ErrUnavailable = errors.New("github unavailable")
 )
+
+// AppAuthError is ErrAppAuth with the call; the status is always 401.
+type AppAuthError struct{ Op string }
+
+func (e *AppAuthError) Error() string        { return e.Op + ": 401 (the App's own credentials were refused)" }
+func (e *AppAuthError) Is(target error) bool { return target == ErrAppAuth }
 
 // AccessError is ErrAccessRevoked with the call and the status.
 type AccessError struct {
@@ -113,6 +122,7 @@ type call struct {
 	path   string // under BaseURL; with form set, unused: the OAuth endpoint is called
 	query  url.Values
 	token  string // bearer
+	appJWT bool   // token is the App JWT: a 401 is ErrAppAuth
 	body   any
 	form   url.Values
 	want   int
@@ -188,6 +198,8 @@ func (a *App) statusError(c call, resp *http.Response, body []byte) error {
 	switch {
 	case limited || s >= 500:
 		return &UnavailableError{Op: c.op, Status: s, RetryAfter: a.retryAfter(resp.Header, limited)}
+	case s == http.StatusUnauthorized && c.appJWT:
+		return &AppAuthError{Op: c.op}
 	case s == http.StatusUnauthorized, s == http.StatusForbidden, s == http.StatusNotFound,
 		s == http.StatusUnprocessableEntity && c.revokedOnInvalid:
 		return &AccessError{Op: c.op, Status: s}
@@ -243,7 +255,7 @@ func (a *App) list(ctx context.Context, op, path string, tok Token, page int, ou
 	if page > maxPages {
 		return false, nil
 	}
-	h, err := a.do(ctx, call{op: op, method: http.MethodGet, path: path, query: pageQuery(page), want: http.StatusOK, token: tok.Value, out: out})
+	h, err := a.do(ctx, call{op: op, method: http.MethodGet, path: path, query: pageQuery(page), want: http.StatusOK, token: tok.Value(), out: out})
 	if err != nil {
 		return false, err
 	}
@@ -319,7 +331,7 @@ func (a *App) Repo(ctx context.Context, tok Token, repoID int64) (Repo, error) {
 	}
 	var out repoJSONBody
 	if _, err := a.do(ctx, call{op: op, method: http.MethodGet, path: "/repositories/" + strconv.FormatInt(repoID, 10),
-		want: http.StatusOK, token: tok.Value, out: &out}); err != nil {
+		want: http.StatusOK, token: tok.Value(), out: &out}); err != nil {
 		return Repo{}, err
 	}
 	if out.ID != repoID {

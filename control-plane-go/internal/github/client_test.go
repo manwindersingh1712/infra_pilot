@@ -15,7 +15,7 @@ import (
 
 // calls lists every GitHub call, to check the error rules on all of them.
 func calls(a *App) map[string]func(context.Context) error {
-	tok, user := Token{Value: fakeToken}, Token{Value: fakeUser}
+	tok, user := NewToken(fakeToken, time.Time{}), NewToken(fakeUser, time.Time{})
 	return map[string]func(context.Context) error{
 		"create installation token": func(ctx context.Context) error {
 			_, err := a.InstallationToken(ctx, 77, []int64{42}, true)
@@ -73,7 +73,12 @@ func TestErrorsMapping(t *testing.T) {
 			})
 			for op, call := range calls(a) {
 				err := call(context.Background())
-				if op == "exchange code" && errors.Is(tc.want, ErrAccessRevoked) {
+				if tc.status == 401 && (op == "create installation token" || op == "get installation") {
+					// Signed with the App JWT: the server's setup is wrong.
+					if !errors.Is(err, ErrAppAuth) {
+						t.Errorf("%s: %v, want ErrAppAuth", op, err)
+					}
+				} else if op == "exchange code" && errors.Is(tc.want, ErrAccessRevoked) {
 					var oe *OAuthError
 					if !errors.As(err, &oe) {
 						t.Errorf("%s: %v", op, err)
@@ -84,8 +89,14 @@ func TestErrorsMapping(t *testing.T) {
 				if err == nil {
 					continue
 				}
-				if errors.Is(err, ErrAccessRevoked) && errors.Is(err, ErrUnavailable) {
-					t.Errorf("%s: matches both sentinels", op)
+				matches := 0
+				for _, s := range []error{ErrAccessRevoked, ErrUnavailable, ErrAppAuth} {
+					if errors.Is(err, s) {
+						matches++
+					}
+				}
+				if matches > 1 {
+					t.Errorf("%s: matches %d sentinels", op, matches)
 				}
 				if ue := (*UnavailableError)(nil); errors.As(err, &ue) && ue.RetryAfter != tc.retryAfter {
 					t.Errorf("%s: RetryAfter = %s, want %s", op, ue.RetryAfter, tc.retryAfter)
@@ -110,7 +121,7 @@ func TestToken422IsAccessRevoked(t *testing.T) {
 	if _, err := a.InstallationToken(context.Background(), 77, []int64{42}, true); !errors.Is(err, ErrAccessRevoked) {
 		t.Errorf("token: %v", err)
 	}
-	_, _, err := a.ListRepos(context.Background(), Token{Value: fakeToken}, 1)
+	_, _, err := a.ListRepos(context.Background(), NewToken(fakeToken, time.Time{}), 1)
 	if err == nil || errors.Is(err, ErrAccessRevoked) || errors.Is(err, ErrUnavailable) {
 		t.Errorf("list: %v", err)
 	}
@@ -136,12 +147,12 @@ func TestTimeoutAndNetworkAreUnavailable(t *testing.T) {
 				t.Errorf("%s: %v", op, err)
 				continue
 			}
-			assertNone(t, err.Error(), fakeToken, fakeUser, fakeSecret, fakeCode, "Bearer")
+			assertNone(t, err.Error(), fakeToken, fakeUser, fakeSecret, fakeCode, "Bearer", "http://", "/installation", "/repos", "/user")
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := a.Repo(ctx, Token{Value: fakeToken}, 42); !errors.Is(err, context.Canceled) || errors.Is(err, ErrUnavailable) {
+	if _, err := a.Repo(ctx, NewToken(fakeToken, time.Time{}), 42); !errors.Is(err, context.Canceled) || errors.Is(err, ErrUnavailable) {
 		t.Errorf("caller cancel: %v", err)
 	}
 }
@@ -179,13 +190,53 @@ func TestRedirects(t *testing.T) {
 			http.Redirect(w, r, evil.URL+"/x", http.StatusTemporaryRedirect)
 		}
 	})
-	got, _, err := a.ListBranches(context.Background(), Token{Value: fakeToken}, "o/old", 1)
+	got, _, err := a.ListBranches(context.Background(), NewToken(fakeToken, time.Time{}), "o/old", 1)
 	if err != nil || len(got) != 1 || got[0] != "main" {
 		t.Errorf("renamed repo: %v, %v", got, err)
 	}
 	for op, call := range calls(a) {
 		if err := call(context.Background()); err == nil {
 			t.Errorf("%s: followed or ignored a redirect to another host", op)
+		}
+	}
+}
+
+// Review T2-5: each rule of the redirect policy on its own. The first row is
+// the important one: the same host over http would get the token in clear.
+func TestRedirectPolicy(t *testing.T) {
+	req := func(method, u string) *http.Request {
+		r, err := http.NewRequest(method, u, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	const from = "https://api.github.com/repos/o/r/branches"
+	cases := []struct {
+		name, method, to string
+		hops             int
+		follow           bool
+	}{
+		{"https to http, same host", "GET", "http://api.github.com/repositories/42/branches", 1, false},
+		{"same host", "GET", "https://api.github.com/repositories/42/branches", 1, true},
+		{"third hop", "GET", "https://api.github.com/x", 3, true},
+		{"fourth hop", "GET", "https://api.github.com/x", 4, false},
+		{"other port", "GET", "https://api.github.com:8443/x", 1, false},
+		{"other host", "GET", "https://github.com/x", 1, false},
+		{"subdomain", "GET", "https://x.api.github.com/x", 1, false},
+		{"POST, same host", "POST", "https://api.github.com/x", 1, false},
+		{"DELETE, same host", "DELETE", "https://api.github.com/x", 1, false},
+	}
+	check := (&App{}).client().CheckRedirect
+	for _, tc := range cases {
+		via := make([]*http.Request, tc.hops)
+		for i := range via {
+			via[i] = req(tc.method, from)
+		}
+		// Go turns a POST into a GET on 301: the first request counts.
+		err := check(req("GET", tc.to), via)
+		if tc.follow && err != nil || !tc.follow && !errors.Is(err, http.ErrUseLastResponse) {
+			t.Errorf("%s: %v, follow = %v", tc.name, err, tc.follow)
 		}
 	}
 }
@@ -212,7 +263,7 @@ func TestListReposPagesAndCaps(t *testing.T) {
 	for more {
 		var repos []Repo
 		var err error
-		repos, more, err = a.ListRepos(context.Background(), Token{Value: fakeToken}, page)
+		repos, more, err = a.ListRepos(context.Background(), NewToken(fakeToken, time.Time{}), page)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -224,10 +275,10 @@ func TestListReposPagesAndCaps(t *testing.T) {
 	if len(ids) != 10 || requests != 10 {
 		t.Errorf("read %d pages in %d requests, want 10", len(ids), requests)
 	}
-	if repos, more, err := a.ListRepos(context.Background(), Token{Value: fakeToken}, 11); err != nil || more || len(repos) != 0 || requests != 10 {
+	if repos, more, err := a.ListRepos(context.Background(), NewToken(fakeToken, time.Time{}), 11); err != nil || more || len(repos) != 0 || requests != 10 {
 		t.Errorf("page 11: %v %v %v", repos, more, err)
 	}
-	if _, _, err := a.ListRepos(context.Background(), Token{Value: fakeToken}, 0); err == nil {
+	if _, _, err := a.ListRepos(context.Background(), NewToken(fakeToken, time.Time{}), 0); err == nil {
 		t.Error("page 0 accepted")
 	}
 }
@@ -236,7 +287,7 @@ func TestListReposDecodes(t *testing.T) {
 	a := fakeApp(t, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, 200, `{"repositories":[`+repoJSON(42)+`,{"id":43,"full_name":"octo-dev/empty","pushed_at":null}]}`)
 	})
-	repos, more, err := a.ListRepos(context.Background(), Token{Value: fakeToken}, 1)
+	repos, more, err := a.ListRepos(context.Background(), NewToken(fakeToken, time.Time{}), 1)
 	if err != nil || more || len(repos) != 2 {
 		t.Fatalf("%v %v %v", repos, more, err)
 	}
@@ -257,11 +308,11 @@ func TestBodyOverOneMiB(t *testing.T) {
 		_, _ = io.WriteString(w, head+strings.Repeat("a", size-len(head)-len(tail))+tail)
 	})
 	size = 1 << 20
-	if _, _, err := a.ListRepos(context.Background(), Token{Value: fakeToken}, 1); err != nil {
+	if _, _, err := a.ListRepos(context.Background(), NewToken(fakeToken, time.Time{}), 1); err != nil {
 		t.Errorf("exactly 1 MiB: %v", err)
 	}
 	size++
-	if _, _, err := a.ListRepos(context.Background(), Token{Value: fakeToken}, 1); err == nil || !strings.Contains(err.Error(), "too large") {
+	if _, _, err := a.ListRepos(context.Background(), NewToken(fakeToken, time.Time{}), 1); err == nil || !strings.Contains(err.Error(), "too large") {
 		t.Errorf("over 1 MiB: %v", err)
 	}
 }
@@ -273,11 +324,15 @@ func TestRepo(t *testing.T) {
 		}
 		writeJSON(w, 200, repoJSON(42))
 	})
-	r, err := a.Repo(context.Background(), Token{Value: fakeToken}, 42)
+	r, err := a.Repo(context.Background(), NewToken(fakeToken, time.Time{}), 42)
 	if err != nil || r.ID != 42 || r.FullName != "octo-dev/r42" {
 		t.Fatalf("%+v, %v", r, err)
 	}
-	if _, err := a.Repo(context.Background(), Token{Value: fakeToken}, 0); err == nil {
+	other := fakeApp(t, func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, repoJSON(43)) })
+	if _, err := other.Repo(context.Background(), NewToken(fakeToken, time.Time{}), 42); err == nil {
+		t.Error("another repository's answer accepted")
+	}
+	if _, err := a.Repo(context.Background(), NewToken(fakeToken, time.Time{}), 0); err == nil {
 		t.Error("repo 0 accepted")
 	}
 }
@@ -290,13 +345,13 @@ func TestListBranches(t *testing.T) {
 		w.Header().Set("Link", `<https://api.github.com/x?page=3>; rel="next"`)
 		writeJSON(w, 200, `[{"name":"main"},{"name":"feat/x"}]`)
 	})
-	got, more, err := a.ListBranches(context.Background(), Token{Value: fakeToken}, "octo-dev/hello.world", 2)
+	got, more, err := a.ListBranches(context.Background(), NewToken(fakeToken, time.Time{}), "octo-dev/hello.world", 2)
 	if err != nil || !more || strings.Join(got, ",") != "main,feat/x" {
 		t.Fatalf("%v %v %v", got, more, err)
 	}
 	b := fakeApp(t, func(http.ResponseWriter, *http.Request) { t.Error("GitHub was called") })
 	for _, name := range []string{"", "o", "o/", "/r", "o/r/x", "o/..", "../r", "o/.", "o/r?x=1", "o/r#", "o/%2e%2e", "o/r\n"} {
-		if _, _, err := b.ListBranches(context.Background(), Token{Value: fakeToken}, name, 1); err == nil {
+		if _, _, err := b.ListBranches(context.Background(), NewToken(fakeToken, time.Time{}), name, 1); err == nil {
 			t.Errorf("full name %q accepted", name)
 		}
 	}

@@ -141,7 +141,9 @@ func TestGitHubBadValues(t *testing.T) {
 		{"PEM as the file name", map[string]string{"GITHUB_APP_PRIVATE_KEY_FILE": pemText}, "GITHUB_APP_PRIVATE_KEY_FILE cannot be read"},
 		{"missing file", map[string]string{"GITHUB_APP_PRIVATE_KEY_FILE": "/does/not/exist"}, "GITHUB_APP_PRIVATE_KEY_FILE cannot be read"},
 		{"directory", map[string]string{"GITHUB_APP_PRIVATE_KEY_FILE": t.TempDir()}, "must be a regular file"},
-		{"not a key", map[string]string{"GITHUB_APP_PRIVATE_KEY_FILE": keyFile(t, []byte("hello"), 0o600)}, "GITHUB_APP_PRIVATE_KEY_FILE"},
+		{"not a key", map[string]string{"GITHUB_APP_PRIVATE_KEY_FILE": keyFile(t, []byte("pasted-file-content"), 0o600)}, "GITHUB_APP_PRIVATE_KEY_FILE: not a PEM"},
+		{"not a key, in PEM", map[string]string{"GITHUB_APP_PRIVATE_KEY_FILE": keyFile(t, pem.EncodeToMemory(&pem.Block{Type: "pasted-file-content", Bytes: []byte("pasted-file-content")}), 0o600)}, "GITHUB_APP_PRIVATE_KEY_FILE: not an"},
+		{"bad DER", map[string]string{"GITHUB_APP_PRIVATE_KEY_FILE": keyFile(t, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: []byte("pasted-file-content")}), 0o600)}, "GITHUB_APP_PRIVATE_KEY_FILE: not a valid"},
 		{"huge file", map[string]string{"GITHUB_APP_PRIVATE_KEY_FILE": keyFile(t, append(githubKeyPEM(), make([]byte, 1<<17)...), 0o600)}, "too large"},
 		{"PKCS#8, mode 0400", map[string]string{"GITHUB_APP_PRIVATE_KEY_FILE": keyFile(t, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8}), 0o400)}, ""},
 		{"mode 0644", map[string]string{"GITHUB_APP_PRIVATE_KEY_FILE": keyFile(t, githubKeyPEM(), 0o644)}, "chmod 600"},
@@ -166,7 +168,7 @@ func TestGitHubBadValues(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("error lacks %q", tc.want)
 			}
-			for _, s := range []string{"PRIVATE KEY-", strings.Split(pemText, "\n")[1], ghClientSecret, ghWebhookSecret, "short-secret-xyz"} {
+			for _, s := range []string{"PRIVATE KEY-", strings.Split(pemText, "\n")[1], ghClientSecret, ghWebhookSecret, "short-secret-xyz", "pasted-file-content", "cGFzdGVk"} {
 				if strings.Contains(err.Error(), s) {
 					t.Error("the error holds a secret")
 				}
@@ -241,5 +243,34 @@ func TestGitHubSecretsNeverPrinted(t *testing.T) {
 	unset := mustLoad(t, githubEnv(t, map[string]string{"GITHUB_APP_CLIENT_SECRET": "", "GITHUB_WEBHOOK_SECRET": ""})).String()
 	if !strings.Contains(unset, "clientSecret=unset") || !strings.Contains(unset, "webhookSecret=unset") {
 		t.Errorf("unset secrets: %s", unset)
+	}
+}
+
+// CTO T2-5: a broken GITHUB_* setup fails the API and the worker, not Load or
+// RequireEncryptionKey, which is all the migrate commands use.
+func TestBrokenGitHubDoesNotStopMigrate(t *testing.T) {
+	for name, m := range brokenGitHub(t) {
+		m["DATABASE_URL"], m["ENV_ENCRYPTION_KEY"], m["JWT_SECRET"], m["CORS_ORIGINS"] = "x", validKey, strings.Repeat("k", 32), "https://ui.test"
+		c := mustLoad(t, m)
+		if err := c.RequireEncryptionKey(); err != nil {
+			t.Errorf("%s: RequireEncryptionKey: %v", name, err)
+		}
+		if c.RequireWorker() == nil || c.RequireAPI() == nil {
+			t.Errorf("%s: accepted by the worker or the API", name)
+		}
+	}
+	if err := mustLoad(t, map[string]string{"DATABASE_URL": "x"}).RequireEncryptionKey(); err == nil {
+		t.Error("a missing encryption key is accepted")
+	}
+}
+
+func brokenGitHub(t *testing.T) map[string]map[string]string {
+	return map[string]map[string]string{
+		"id only":            {"GITHUB_APP_ID": "1001"},
+		"bad id":             {"GITHUB_APP_ID": "abc"},
+		"bad slug":           {"GITHUB_APP_ID": "1001", "GITHUB_APP_SLUG": "A/B"},
+		"key in environment": {"GITHUB_APP_PRIVATE_KEY": "x"},
+		"open key file": {"GITHUB_APP_ID": "1001", "GITHUB_APP_SLUG": "a", "GITHUB_APP_CLIENT_ID": "c",
+			"GITHUB_APP_PRIVATE_KEY_FILE": keyFile(t, githubKeyPEM(), 0o644)},
 	}
 }

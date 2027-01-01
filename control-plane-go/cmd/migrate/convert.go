@@ -89,7 +89,7 @@ func runConvertServices(ctx context.Context, args []string, getenv func(string) 
 	if err != nil {
 		return err
 	}
-	if err := cfg.RequireWorker(); err != nil {
+	if err := cfg.RequireEncryptionKey(); err != nil {
 		return err
 	}
 	// The key decrypts an existing PORT variable, which is validated before

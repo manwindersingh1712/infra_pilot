@@ -23,6 +23,10 @@ func (e *OAuthError) Error() string { return "exchange code: " + e.Code }
 // Only these are repeated in an error; any other text stays out of it.
 var oauthErrorCodes = []string{"bad_verification_code", "incorrect_client_credentials", "redirect_uri_mismatch", "unverified_user_email"}
 
+// ErrUserTokenNoExpiry: the App opted out of expiring user tokens. Infra Pilot
+// relies on the expiry, because it never revokes a user token (CTO-2).
+var ErrUserTokenNoExpiry = errors.New(`exchange code: GitHub sent a user token that never expires; this server's GitHub App is misconfigured: turn on "Expire user authorization tokens" in the App's settings`)
+
 // ExchangeCode trades the one-time code of the OAuth callback for a user
 // token. The refresh token in the answer is never read (CTO-2).
 func (a *App) ExchangeCode(ctx context.Context, clientID, clientSecret, code string) (Token, error) {
@@ -55,11 +59,10 @@ func (a *App) ExchangeCode(ctx context.Context, clientID, clientSecret, code str
 	if !tokenRe.MatchString(out.AccessToken) || !strings.EqualFold(out.TokenType, "bearer") {
 		return Token{}, errUnexpected(op)
 	}
-	tok := Token{Value: out.AccessToken}
-	if out.ExpiresIn > 0 {
-		tok.ExpiresAt = a.now().Add(time.Duration(out.ExpiresIn) * time.Second)
+	if out.ExpiresIn <= 0 {
+		return Token{}, ErrUserTokenNoExpiry
 	}
-	return tok, nil
+	return NewToken(out.AccessToken, a.now().Add(time.Duration(out.ExpiresIn)*time.Second)), nil
 }
 
 // User reads who the user token belongs to.
@@ -69,7 +72,7 @@ func (a *App) User(ctx context.Context, userTok Token) (id int64, login string, 
 		ID    int64  `json:"id"`
 		Login string `json:"login"`
 	}
-	if _, err := a.do(ctx, call{op: op, method: http.MethodGet, path: "/user", want: http.StatusOK, token: userTok.Value, out: &out}); err != nil {
+	if _, err := a.do(ctx, call{op: op, method: http.MethodGet, path: "/user", want: http.StatusOK, token: userTok.Value(), out: &out}); err != nil {
 		return 0, "", err
 	}
 	if out.ID <= 0 || out.Login == "" {

@@ -442,7 +442,7 @@ func runEncryptEnv(ctx context.Context, args []string, getenv func(string) strin
 	if err != nil {
 		return err
 	}
-	if err := cfg.RequireWorker(); err != nil {
+	if err := cfg.RequireEncryptionKey(); err != nil {
 		return err
 	}
 	box, err := secrets.New(cfg.EnvEncryptionKey)

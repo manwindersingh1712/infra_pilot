@@ -59,9 +59,9 @@ const (
 	minWebhookSecretBytes = 32
 )
 
-// loadGitHub reads GITHUB_*. Problems with values are returned for Load's
-// error; missing values and an unusable key file are left to RequireAPI and
-// RequireWorker. No message repeats a value: a PEM or a secret may have been
+// loadGitHub reads GITHUB_*. It reports nothing itself: malformed values (the
+// second result), missing ones and an unusable key file are all refused by
+// RequireAPI and RequireWorker. No message repeats a value: a PEM or a secret may have been
 // pasted into the wrong variable.
 func loadGitHub(getenv func(string) string, development bool) (*GitHubConfig, []string) {
 	get := func(key string) string { return strings.TrimSpace(getenv(key)) }
@@ -134,6 +134,9 @@ func readGitHubKey(path string, development bool) (key *rsa.PrivateKey, exposed 
 // requireGitHub checks that a switched-on integration is complete. The client
 // and webhook secrets are the API's only.
 func (c Config) requireGitHub(api bool) error {
+	if len(c.githubInvalid) > 0 {
+		return fmt.Errorf("config: %s", strings.Join(c.githubInvalid, "; "))
+	}
 	g := c.GitHub
 	if g == nil {
 		return nil

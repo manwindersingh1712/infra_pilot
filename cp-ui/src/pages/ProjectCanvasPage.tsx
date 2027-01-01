@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ReactFlow,
   Background,
@@ -15,10 +15,11 @@ import {
 import "@xyflow/react/dist/style.css";
 import { ServiceNode } from "../components/ServiceNode";
 import { freeSlotNear, newServiceOverlaps, NODE_HEIGHT, NODE_WIDTH } from "../lib/canvasLayout";
-import { AccountMenu } from "../components/AccountMenu";
+import { AppShell } from "../components/AppShell";
+import { BracesIcon, CanvasIcon } from "../components/brand/icons";
 import { NewServiceMenu } from "../components/NewServiceMenu";
 import { ServiceDetailsPanel, type PanelTab } from "../components/ServiceDetailsPanel";
-import { ApiError, apiFetch, humanizeApiError, logout } from "../lib/api";
+import { ApiError, apiFetch, humanizeApiError } from "../lib/api";
 import { buttonStyle, color, font, fontSize, noticeStyle, radius } from "../lib/theme";
 import { Toast } from "../components/Toast";
 import { DELETING_NOTICE, connectedServiceNames, deleteFailedNotice, nodeStatus, type DeploymentLike } from "../lib/serviceActions";
@@ -241,12 +242,6 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
     setIsPanelOpen(true);
   }
 
-  function handleLogout() {
-    void logout().finally(() => {
-      window.location.href = "/";
-    });
-  }
-
   // Convert services to React Flow nodes
   const initialNodes: Node[] = useMemo(() => {
     return services.map(service => ({
@@ -398,15 +393,26 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
     [setEdges]
   );
 
+  const shell = (content: ReactNode) => (
+    <AppShell
+      crumbs={[{ label: projectName || (error ? "Project" : "Loading…"), heading: !error, projectId }]}
+      railItems={[
+        { id: "canvas", label: "Canvas", icon: <CanvasIcon />, href: `/projects/${projectId}`, current: true },
+        { id: "shared", label: "Shared variables", icon: <BracesIcon />, onSelect: () => setSharedOpen(true) },
+      ]}
+    >
+      {content}
+    </AppShell>
+  );
+
   if (loading) {
-    return (
+    return shell(
       <div role="status" style={{
         display: "flex",
         justifyContent: "center",
         alignItems: "center",
         gap: 10,
-        height: "100vh",
-        background: color.bg,
+        height: "100%",
         color: color.textMuted,
         fontSize: fontSize.base,
         fontFamily: font.sans,
@@ -418,13 +424,12 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   }
 
   if (error) {
-    return (
+    return shell(
       <div style={{
         display: "flex",
         justifyContent: "center",
         alignItems: "center",
-        background: color.bg,
-        minHeight: "100vh",
+        minHeight: "100%",
         padding: 40,
         fontFamily: font.sans,
       }}>
@@ -444,12 +449,11 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
     );
   }
 
-  return (
+  return shell(
     <div style={{
-      height: "100vh",
+      height: "100%",
       display: "flex",
       flexDirection: "column",
-      background: color.bg,
       position: "relative",
     }}>
       {/* Dotted Grid Pattern */}
@@ -464,71 +468,8 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
         }}
       />
 
-      {/* Header */}
-      <header
-        style={{
-          background: color.bg,
-          borderBottom: `1px solid ${color.border}`,
-          padding: "10px 24px",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          position: "relative",
-          zIndex: 10,
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: "16px" }}>
-          <button
-            onClick={onBack}
-            aria-label="Back to projects"
-            title="Back to projects"
-            style={{
-              padding: "6px 12px",
-              borderRadius: "8px",
-              border: "1px solid rgba(255,255,255,0.1)",
-              background: "rgba(255,255,255,0.05)",
-              color: "#e5e7eb",
-              cursor: "pointer",
-              fontSize: "14px",
-              display: "flex",
-              alignItems: "center",
-              gap: "6px",
-              transition: "background 0.2s",
-            }}
-            onMouseEnter={(e) =>
-              (e.currentTarget.style.background = "rgba(255,255,255,0.1)")
-            }
-            onMouseLeave={(e) =>
-              (e.currentTarget.style.background = "rgba(255,255,255,0.05)")
-            }
-          >
-            ←
-          </button>
-          <nav aria-label="Breadcrumb" style={{ display: "flex", alignItems: "center", gap: 8, fontSize: fontSize.base }}>
-            <a
-              href="/projects"
-              onClick={(e) => {
-                e.preventDefault();
-                onBack();
-              }}
-              style={{ color: color.textMuted, textDecoration: "none" }}
-            >
-              Projects
-            </a>
-            <span aria-hidden="true" style={{ color: color.textSubtle }}>/</span>
-            <h1 aria-current="page" style={{ margin: 0, fontSize: fontSize.base, fontWeight: 600, color: color.text }}>
-              {projectName}
-            </h1>
-          </nav>
-        </div>
-
-        <div style={{ display: "flex", gap: "12px", alignItems: "center" }}>
-          <AccountMenu onSignOut={handleLogout} />
-        </div>
-      </header>
-
       {/* Canvas */}
-      <div ref={canvasBoxRef} style={{ flex: 1, position: "relative", zIndex: 1, borderRadius: "16px", overflow: "hidden", margin: "16px" }}>
+      <div ref={canvasBoxRef} style={{ flex: 1, position: "relative", zIndex: 1, overflow: "hidden" }}>
         <ReactFlow
           onInit={(instance) => {
             flowRef.current = instance;

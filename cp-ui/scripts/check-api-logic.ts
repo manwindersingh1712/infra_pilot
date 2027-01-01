@@ -1,5 +1,12 @@
 // Run: npm run check:logic  (node scripts/check-api-logic.ts)   (Node 22.18+; no test framework needed)
 import assert from "node:assert/strict";
+import { check, passedCount } from "./checks/harness.ts";
+import "./checks/foundation.ts";
+// Redesign Wave 1: each worker adds checks to its own file only.
+import "./checks/pages.ts";
+import "./checks/canvas.ts";
+import "./checks/config.ts";
+import "./checks/deployments.ts";
 import { readFileSync } from "node:fs";
 import { refreshSession, withStorageLock, type RefreshCallResult, type RefreshDeps } from "../src/lib/refresh.ts";
 import { isValidProjectName, projectInitial, projectNameTooLong } from "../src/lib/projectName.ts";
@@ -45,19 +52,6 @@ import {
   sharedDeletedNotice, suggestionExistsQuestion, suggestionKeptText, suggestionQuestion, suggestionSameText, suggestionStep, tabAccepts, type RefData,
 } from "../src/lib/references.ts";
 import { canDeploy, deployRequestBody, deploymentTitle, shortImage, EMPTY_SERVICE_DEPLOY_HINT, MANAGED_DB_IMAGES } from "../src/lib/serviceActions.ts";
-
-let passed = 0;
-function check(name: string, fn: () => void | Promise<void>): Promise<void> {
-  return Promise.resolve(fn()).then(
-    () => {
-      passed++;
-    },
-    (e) => {
-      console.error(`FAIL ${name}`);
-      throw e;
-    }
-  );
-}
 
 // ---- errors.ts
 await check("parseErrorCode reads {error}", () => {
@@ -1614,12 +1608,12 @@ await check("tabKeyTarget follows the WAI-ARIA tabs pattern", () => {
 });
 
 await check("buttonStyle and noticeStyle cover every variant", () => {
-  assert.equal(buttonStyle("primary").background, "#8b5cf6");
+  assert.equal(buttonStyle("primary").background, "#5fd0e8");
   assert.equal(buttonStyle("secondary", true).cursor, "not-allowed");
-  assert.equal(buttonStyle("danger").color, "#fca5a5");
-  assert.equal(noticeStyle("error").color, "#fca5a5");
-  assert.equal(noticeStyle("warning").color, "#fcd34d");
-  assert.equal(noticeStyle("info").color, "#93c5fd");
+  assert.equal(buttonStyle("danger").color, "#ffa3a8");
+  assert.equal(noticeStyle("error").color, "#ffa3a8");
+  assert.equal(noticeStyle("warning").color, "#f7cf7d");
+  assert.equal(noticeStyle("info").color, "#a3c8ff");
 });
 
 await check("UI polish PROD-3: Escape typed in a form field never closes the panel", () => {
@@ -1911,4 +1905,4 @@ await check("FR-4: keys of an IME composition are recognised", () => {
   assert.equal(isImeKey({ isComposing: false, keyCode: 27 }), false);
 });
 
-console.log(`ok: ${passed} checks passed`);
+console.log(`ok: ${passedCount()} checks passed`);

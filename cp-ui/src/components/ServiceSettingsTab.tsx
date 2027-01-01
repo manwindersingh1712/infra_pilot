@@ -11,6 +11,7 @@ import {
   type FieldName, type ServiceJSON, type SettingsForm,
 } from "../lib/settings";
 import { imageProblem } from "../lib/imageRef";
+import { isImeKey } from "../lib/ime";
 import { SECRET_INPUT_PROPS, color, font, fontSize, inputStyle as tokenInput, noticeStyle, radius, space, buttonStyle } from "../lib/theme";
 import { AmberList, DetectCard } from "./DetectCard";
 import { HelpText } from "./HelpText";
@@ -37,6 +38,11 @@ interface ServiceSettingsTabProps {
   // The panel keeps them: it sees the deployments (BB-2).
   runningSlug?: string;
   onSlugRenamed?: (oldSlug: string) => void;
+  // Redesign seams, not used yet: onDelete opens the delete dialog (the danger
+  // zone, worker C); onDirtyChange reports unsaved changes, so the panel can
+  // ask before it closes (workers C and D).
+  onDelete?: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 // Design tokens (lib/theme.ts, UI polish next step 1).
@@ -116,7 +122,7 @@ function NameSection({ serviceId, name, slug, runningSlug, onRenamed, onSlugChan
           }}
           onBlur={() => setTouched(true)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") void rename();
+            if (e.key === "Enter" && !isImeKey(e.nativeEvent)) void rename();
           }}
           style={{ ...inputStyle, flex: 1, borderColor: shownProblem || msg?.tone === "error" ? color.danger : color.border }}
         />

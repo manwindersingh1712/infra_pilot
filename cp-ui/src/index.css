@@ -1,3 +1,7 @@
+/* Global rules only. Components are styled inline from lib/theme.ts; what
+   inline styles cannot do (hover, active, media queries, keyframes) is here
+   under cp- classes. Colours come from the theme as --cp-* variables
+   (theme.ts cssVars, set by main.tsx before the first render). */
 * {
   box-sizing: border-box;
 }
@@ -14,20 +18,26 @@ body {
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   line-height: 1.5;
   font-weight: 400;
-  /* Dark base (lib/theme.ts color.bg/text): no white flash before a page paints. */
-  color: #f4f4f5;
-  background-color: #0a0a0a;
+  /* The fallbacks (theme color.text/bg) paint before the script runs: no
+     white flash. */
+  color: var(--cp-text, #eef3f9);
+  background-color: var(--cp-bg, #0a101b);
   color-scheme: dark;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
-button {
+button, input, select, textarea {
   font-family: inherit;
 }
 
-input, select, textarea {
-  font-family: inherit;
+::placeholder {
+  color: var(--cp-text-subtle);
+  opacity: 1;
+}
+
+::selection {
+  background: var(--cp-accent-border);
 }
 
 @keyframes spin {
@@ -45,10 +55,18 @@ input, select, textarea {
   100% { opacity: 0.45; }
 }
 
+@keyframes cp-rise {
+  from { opacity: 0; transform: translateY(6px); }
+}
+
+@keyframes cp-fade {
+  from { opacity: 0; }
+}
+
 /* One visible focus ring for every control (keyboard users only). Inline
    styles set outline: none on some inputs, hence !important. */
 :where(a, button, input, select, textarea, [tabindex], [role="tab"]):focus-visible {
-  outline: 2px solid #a78bfa !important;
+  outline: 2px solid var(--cp-focus) !important;
   outline-offset: 2px;
 }
 
@@ -56,7 +74,7 @@ input, select, textarea {
 input:not([aria-invalid="true"]):focus,
 select:not([aria-invalid="true"]):focus,
 textarea:not([aria-invalid="true"]):focus {
-  border-color: rgba(167, 139, 250, 0.6) !important;
+  border-color: var(--cp-accent) !important;
 }
 
 .sr-only {
@@ -69,6 +87,69 @@ textarea:not([aria-invalid="true"]):focus {
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   border: 0;
+}
+
+/* ---- components/ui/Button, IconButton */
+.cp-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  cursor: pointer;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: background var(--cp-fast), border-color var(--cp-fast), color var(--cp-fast);
+}
+.cp-btn[aria-disabled="true"],
+.cp-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+.cp-btn--primary { background: var(--cp-accent); color: var(--cp-accent-ink); font-weight: 600; }
+.cp-btn--primary:hover:not(:disabled) { background: var(--cp-accent-hover); }
+.cp-btn--secondary { background: var(--cp-surface); color: var(--cp-text); border-color: var(--cp-border-strong); }
+.cp-btn--secondary:hover:not(:disabled) { background: var(--cp-surface-overlay); border-color: var(--cp-border-input); }
+.cp-btn--ghost { background: transparent; color: var(--cp-text-muted); }
+.cp-btn--ghost:hover:not(:disabled),
+.cp-btn--ghost[aria-expanded="true"] { background: var(--cp-neutral-soft); color: var(--cp-text); }
+.cp-btn--danger { background: var(--cp-danger-soft); color: var(--cp-danger-text); border-color: var(--cp-danger-border); }
+.cp-btn--danger:hover:not(:disabled) { background: var(--cp-danger-solid); color: #fff; border-color: transparent; }
+.cp-btn:active:not(:disabled) { transform: translateY(1px); }
+
+/* ---- Input, Textarea, Select */
+.cp-input:hover:not(:disabled):not(:focus):not([aria-invalid="true"]) { border-color: var(--cp-text-subtle) !important; }
+.cp-input:disabled { opacity: 0.6; cursor: not-allowed; }
+
+/* ---- Tabs, Segmented, Menu, shell links */
+.cp-tab { color: var(--cp-text-muted); transition: color var(--cp-fast); }
+.cp-tab:hover, .cp-tab[aria-selected="true"] { color: var(--cp-text); }
+.cp-seg { background: transparent; color: var(--cp-text-muted); transition: background var(--cp-fast), color var(--cp-fast); }
+.cp-seg:hover { color: var(--cp-text); }
+.cp-seg[aria-pressed="true"] { background: var(--cp-surface-raised); color: var(--cp-text); }
+.cp-menu-item { background: transparent; color: var(--cp-text); }
+.cp-menu-item--danger { color: var(--cp-danger-text); }
+.cp-menu-item:hover, .cp-menu-item:focus { background: var(--cp-neutral-soft); }
+.cp-menu-item--danger:hover, .cp-menu-item--danger:focus { background: var(--cp-danger-soft); }
+.cp-menu-item[aria-disabled="true"] { color: var(--cp-text-subtle); background: transparent; cursor: default; }
+.cp-rail-item { background: transparent; color: var(--cp-text-subtle); transition: background var(--cp-fast), color var(--cp-fast); }
+.cp-rail-item:hover { background: var(--cp-surface); color: var(--cp-text); }
+.cp-rail-item[aria-current="page"] { background: var(--cp-surface-raised); color: var(--cp-accent-text); }
+.cp-link { color: var(--cp-text-muted); text-decoration: none; transition: color var(--cp-fast); }
+.cp-link:hover { color: var(--cp-text); }
+
+/* ---- Entrances (opacity and transform only) */
+.cp-rise { animation: cp-rise var(--cp-base) var(--cp-ease); }
+.cp-fade { animation: cp-fade var(--cp-base) var(--cp-ease); }
+
+/* ---- React Flow's attribution (required by its licence), on dark */
+:root { --xy-attribution-background-color: transparent; }
+.react-flow__attribution a { color: var(--cp-text-subtle); }
+
+/* ---- AppShell: Search is an icon below 1000 px */
+.cp-search-icon { display: none; }
+@media (max-width: 999px) {
+  .cp-search-full { display: none !important; }
+  .cp-search-icon { display: inline-flex; }
 }
 
 @media (prefers-reduced-motion: reduce) {

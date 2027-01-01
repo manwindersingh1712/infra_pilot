@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
-import logoSvg from "../assets/logo.svg";
-import { apiFetch, humanizeApiError, logout } from "../lib/api";
+import { apiFetch, humanizeApiError } from "../lib/api";
 import { isValidProjectName, projectInitial, projectNameTooLong } from "../lib/projectName";
-import { color, font, fontSize, noticeStyle, radius } from "../lib/theme";
-import { AccountMenu } from "../components/AccountMenu";
+import { color, fontSize, noticeStyle, radius } from "../lib/theme";
+import { AppShell } from "../components/AppShell";
+import { PlusIcon, ProjectsIcon } from "../components/brand/icons";
+import { Button } from "../components/ui/Button";
+import { Input } from "../components/ui/Input";
 import { useDialogFocus } from "../hooks/useDialogFocus";
 
 interface Project {
@@ -71,17 +73,19 @@ export function ProjectsPage() {
   const createRef = useRef<HTMLDivElement>(null);
   const onCreateKeyDown = useDialogFocus(createRef, showCreateModal, () => setShowCreateModal(false));
 
-  function handleLogout() {
-    void logout().finally(() => navigate("/"));
-  }
+  const shell = (content: ReactNode) => (
+    <AppShell crumbs={[{ label: "Projects" }]} railItems={[{ id: "projects", label: "Projects", icon: <ProjectsIcon />, href: "/projects", current: true }]}>
+      {content}
+    </AppShell>
+  );
 
   if (loading) {
-    return (
-      <div role="status" aria-label="Loading projects" style={{ minHeight: "100vh", background: color.bg, fontFamily: font.sans, padding: "96px 32px 32px" }}>
+    return shell(
+      <div role="status" aria-label="Loading projects" style={{ padding: 32 }}>
         <div aria-hidden="true" style={{ maxWidth: 1200, margin: "0 auto" }}>
           <div style={{ width: 140, height: 24, borderRadius: radius.md, background: color.surfaceRaised, marginBottom: 12, animation: "cp-skeleton 1.4s ease-in-out infinite" }} />
           <div style={{ width: 260, height: 14, borderRadius: radius.md, background: color.surfaceRaised, marginBottom: 32, animation: "cp-skeleton 1.4s ease-in-out infinite" }} />
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 16 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: 16 }}>
             {[0, 1, 2].map((k) => (
               <div key={k} style={{ height: 96, borderRadius: radius.lg, border: `1px solid ${color.border}`, background: color.surface, animation: "cp-skeleton 1.4s ease-in-out infinite" }} />
             ))}
@@ -92,105 +96,21 @@ export function ProjectsPage() {
     );
   }
 
-  return (
-    <div
-      style={{
-        minHeight: "100vh",
-        width: "100%",
-        background: "#0a0a0a",
-        fontFamily:
-          'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-        color: "#fff",
-      }}
-    >
-      {/* Header */}
-      <header
-        style={{
-          background: "rgba(255,255,255,0.02)",
-          borderBottom: "1px solid rgba(255,255,255,0.1)",
-          padding: "16px 48px",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: "32px" }}>
-          {/* Logo */}
-          <div
-            style={{ display: "flex", alignItems: "center", gap: "10px", cursor: "pointer" }}
-            onClick={() => navigate("/")}
-          >
-            <img
-              src={logoSvg}
-              alt="Infra Pilot"
-              style={{
-                width: "28px",
-                height: "28px",
-              }}
-            />
-            <span style={{ fontSize: "18px", fontWeight: 600 }}>Infra Pilot</span>
-          </div>
-
-          {/* Nav */}
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "8px",
-              padding: "8px 16px",
-              background: "rgba(255,255,255,0.1)",
-              borderRadius: "8px",
-              fontSize: "14px",
-              color: "#fff",
-            }}
-          >
-            <span>⊞</span>
-            <span>Projects</span>
-          </div>
-        </div>
-
-        <div style={{ display: "flex", gap: "12px", alignItems: "center" }}>
-          <button
-            onClick={openCreateModal}
-            style={{
-              padding: "8px 16px",
-              background: color.accent,
-              color: "white",
-              border: "none",
-              borderRadius: "8px",
-              cursor: "pointer",
-              fontWeight: 500,
-              fontSize: "14px",
-              display: "flex",
-              alignItems: "center",
-              gap: "6px",
-              transition: "box-shadow 0.2s",
-            }}
-            onMouseEnter={(e) =>
-              (e.currentTarget.style.boxShadow =
-                "none")
-            }
-            onMouseLeave={(e) =>
-              (e.currentTarget.style.boxShadow = "none")
-            }
-          >
-            <span>+</span> New Project
-          </button>
-
-          <AccountMenu onSignOut={handleLogout} />
-        </div>
-      </header>
-
+  return shell(
+    <>
       {/* Main Content */}
-      <main style={{ padding: "32px", maxWidth: 1264, margin: "0 auto" }}>
+      <div style={{ padding: "32px", maxWidth: 1264, margin: "0 auto" }}>
         {/* Title */}
-        <div style={{ marginBottom: "28px", paddingBottom: "20px", borderBottom: `1px solid ${color.border}` }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 16, marginBottom: "28px" }}>
+          <div style={{ flex: 1 }}>
           <h1 style={{ margin: "0 0 4px 0", fontSize: fontSize.xxl, fontWeight: 600, letterSpacing: "-0.01em" }}>
             Projects
           </h1>
           <p style={{ margin: 0, fontSize: fontSize.base, color: color.textMuted }}>
             Manage and deploy your applications
           </p>
+          </div>
+          <Button variant="primary" icon={<PlusIcon size={15} />} onClick={openCreateModal}>New project</Button>
         </div>
 
         {error && (
@@ -250,7 +170,7 @@ export function ProjectsPage() {
                       width: "36px",
                       height: "36px",
                       background: color.accentSoft,
-                      border: "1px solid rgba(139,92,246,0.3)",
+                      border: `1px solid ${color.accentBorder}`,
                       borderRadius: radius.md,
                       display: "flex",
                       alignItems: "center",
@@ -342,35 +262,10 @@ export function ProjectsPage() {
               GitHub.
             </p>
 
-            <button
-              onClick={openCreateModal}
-              style={{
-                padding: "12px 24px",
-                background: color.accent,
-                color: "white",
-                border: "none",
-                borderRadius: "8px",
-                cursor: "pointer",
-                fontWeight: 500,
-                fontSize: "14px",
-                display: "flex",
-                alignItems: "center",
-                gap: "8px",
-                transition: "box-shadow 0.2s",
-              }}
-              onMouseEnter={(e) =>
-                (e.currentTarget.style.boxShadow =
-                  "0 4px 24px rgba(139, 92, 246, 0.5)")
-              }
-              onMouseLeave={(e) =>
-                (e.currentTarget.style.boxShadow = "none")
-              }
-            >
-              <span>🚀</span> Create Your First Project
-            </button>
+            <Button variant="primary" onClick={openCreateModal}>Create your first project</Button>
           </div>
         )}
-      </main>
+      </div>
 
       {/* Create Project Modal */}
       {showCreateModal && (
@@ -423,7 +318,7 @@ export function ProjectsPage() {
               Enter a name for your new project
             </p>
 
-            <input
+            <Input
               type="text"
               placeholder="Project name..."
               value={newProjectName}
@@ -431,20 +326,9 @@ export function ProjectsPage() {
                 setNewProjectName(e.target.value);
                 setCreateError(null);
               }}
-              onKeyDown={(e) => e.key === "Enter" && createProject()}
+              onEnter={() => void createProject()}
               data-autofocus
-              style={{
-                width: "100%",
-                padding: "12px 16px",
-                background: "rgba(255,255,255,0.05)",
-                border: "1px solid rgba(255,255,255,0.1)",
-                borderRadius: "8px",
-                fontSize: "14px",
-                color: "#fff",
-                outline: "none",
-                marginBottom: "8px",
-                boxSizing: "border-box",
-              }}
+              style={{ marginBottom: 8 }}
             />
             <div
               style={{
@@ -495,7 +379,7 @@ export function ProjectsPage() {
                   flex: 1,
                   padding: "12px",
                   background: color.accent,
-                  color: "white",
+                  color: color.accentInk,
                   border: "none",
                   borderRadius: "8px",
                   cursor:
@@ -513,6 +397,6 @@ export function ProjectsPage() {
           </div>
         </div>
       )}
-    </div>
+    </>
   );
 }

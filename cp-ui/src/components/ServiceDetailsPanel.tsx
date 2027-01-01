@@ -752,6 +752,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService,
               publicUrl={liveDeployment?.runtimeUrl ?? null}
               initialPreview={presetDetect ?? null}
               onRenamed={onRenamed}
+              onDelete={() => setDeleteOpen(true)}
               runningSlug={pendingRunningSlug(renames[service.id], deploymentsOf(service.id, deployments))}
               onSlugRenamed={(oldSlug) => setRenames((prev) => ({ ...prev, [service.id]: noteRename(prev[service.id], oldSlug, loadedFor === service.id ? deploymentsOf(service.id, deployments) : null, Date.now()) }))}
             />

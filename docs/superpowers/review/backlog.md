@@ -614,4 +614,5 @@ PROD-1 and the Fit View half of PROD-2 are fixed before the push (gate condition
 - **Edge access log (rule, Task 8 follow-up):** the callback URL with the one-time OAuth code reaches the server that hosts the UI. Caddy has no access log; if one is added, it must drop the query of `/github/callback`.
 
 ## UI review fixes (2027-01-01; `review/ui/redesign-review.md`)
-- **Drafts inside the Variables tab (low):** "Table view" and Cancel in the Raw editor, and opening the Raw editor over an add or edit draft, still drop typed text without a question (leaving the tab or the panel asks).
+- **C-4 (low):** when the canvas code arrives late, an open menu closes and the focus is lost (`LazyProjectCanvasPage.tsx`). One `AppShell` outside the `Suspense` would fix it.
+- **C-6 (low, no fix needed now):** two Backs in the same instant with unsaved edits can leave the address different from the page (`useUnsavedGuard.ts`); not seen from 15 ms apart.

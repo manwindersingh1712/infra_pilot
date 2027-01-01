@@ -81,7 +81,7 @@ flowchart LR
 
 ## 2. Deploy flow (sequence)
 
-`POST /services/:id/deploy` → `DeployWorkflow` (ID `deploy-<deploymentId>`, task queue `deployments`). Managed databases (`redis`, `mongodb`) skip the build.
+`POST /services/:id/deploy` → `DeployWorkflow` (ID `deploy-<deploymentId>`, task queue `deployments`). Managed databases (`postgres`, `mysql`, `redis`, `mongodb`) skip the build, and an `image` service pulls its image instead of building.
 
 ```mermaid
 sequenceDiagram

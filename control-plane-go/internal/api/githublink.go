@@ -18,8 +18,10 @@ const (
 	msgGithubBranchSet    = "github.branch applies only to a service without a repository; change branch instead"
 	msgBranchBesideGithub = "branch goes inside github when it is given for a service without a repository"
 	msgBranchNotInRepo    = "branch does not exist in this repository"
+	msgDefaultNotInRepo   = "this repository has no commits yet, or its default branch does not exist"
 	msgBranchNoDefault    = "branch is needed: this repository's default branch has a name Infra Pilot cannot build"
 	msgAutoDeployInvalid  = "autoDeploy must be true or false"
+	msgAutoDeployNotApp   = "Switch this service to auto-detect first."
 	msgAutoDeployUnlinked = "Auto-deploy needs a repository connected through GitHub."
 )
 
@@ -47,6 +49,9 @@ func takeGithub(patch settingsPatch, serviceType string) (githubPatch, error) {
 		if key == "autoDeploy" {
 			if isNull || json.Unmarshal(raw, &out.autoDeploy) != nil {
 				return out, &settingsInvalid{Field: key, Message: msgAutoDeployInvalid}
+			}
+			if *out.autoDeploy && serviceType != store.TypeApp {
+				return out, &settingsInvalid{Field: key, Message: msgAutoDeployNotApp} // a push deploys app services only
 			}
 			continue
 		}
@@ -108,6 +113,7 @@ func applySource(ctx context.Context, tx *store.Store, uid string, cur store.Ser
 		repoID, instID, auto = nil, nil, false
 	}
 	if gh.link != nil {
+		sameID := cur.GithubRepoID != nil && *cur.GithubRepoID == repo.ID
 		if inv := gh.branchProblem(repoURL, src); inv != nil {
 			return inv
 		}
@@ -119,11 +125,14 @@ func applySource(ctx context.Context, tx *store.Store, uid string, cur store.Ser
 				}
 			}
 		} else if !sameGithubRepo(*repoURL, repo.HTMLURL) {
-			return &settingsInvalid{Field: "github", Message: msgGithubOtherRepo}
+			if !sameID || src.repoURL != nil {
+				return &settingsInvalid{Field: "github", Message: msgGithubOtherRepo}
+			}
+			repoURL = &repo.HTMLURL // renamed on GitHub (T4-2)
 		}
-		if repoID == nil || *repoID != repo.ID {
-			auto = false // linking never starts deploys by itself (CTO-8)
-		}
+		// Linking never starts deploys by itself (CTO-8); linking the same
+		// repository again, under a new name too, changes nothing about them.
+		auto = sameID && cur.AutoDeploy
 		repoID, instID = &repo.ID, &gh.link.InstallationID
 	}
 	if src.set() || gh.link != nil {

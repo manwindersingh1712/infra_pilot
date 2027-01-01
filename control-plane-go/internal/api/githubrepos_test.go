@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +26,8 @@ type fakeRepo struct {
 	id                    int64
 	name, defaultBranch   string
 	private               bool
+	archived, disabled    bool
+	empty                 bool
 	pushed                string // RFC 3339, "" for null
 	branches              []string
 	installation, perPage int64 // perPage of the branch list, 0 is 100
@@ -101,7 +104,7 @@ func (f *fakeRepoAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		a, b := cut(len(list), f.perPage)
-		_, _ = fmt.Fprintf(w, `{"repositories":[%s]}`, strings.Join(list[a:b], ","))
+		_, _ = fmt.Fprintf(w, `{"total_count":%d,"repositories":[%s]}`, len(list), strings.Join(list[a:b], ","))
 		return
 	}
 	for _, x := range f.repos {
@@ -122,6 +125,10 @@ func (f *fakeRepoAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = fmt.Fprintf(w, `[%s]`, strings.Join(list, ","))
 			return
 		}
+		if b, ok := strings.CutPrefix(p, "/repos/"+x.name+"/branches/"); ok && slices.Contains(x.branches, b) {
+			_, _ = fmt.Fprintf(w, `{"name":%q,"protected":false}`, b)
+			return
+		}
 	}
 	w.WriteHeader(404)
 }
@@ -131,8 +138,12 @@ func (x fakeRepo) json() string {
 	if x.pushed != "" {
 		pushed = strconv.Quote(x.pushed)
 	}
-	return fmt.Sprintf(`{"id":%d,"full_name":%q,"html_url":"https://github.com/%s","clone_url":"https://github.com/%s.git","default_branch":%q,"private":%t,"pushed_at":%s}`,
-		x.id, x.name, x.name, x.name, x.defaultBranch, x.private, pushed)
+	size := 12
+	if x.empty {
+		size = 0
+	}
+	return fmt.Sprintf(`{"size":%d,"archived":%t,"disabled":%t,"id":%d,"full_name":%q,"html_url":"https://github.com/%s","clone_url":"https://github.com/%s.git","default_branch":%q,"private":%t,"pushed_at":%s}`,
+		size, x.archived, x.disabled, x.id, x.name, x.name, x.name, x.defaultBranch, x.private, pushed)
 }
 
 type repoHarness struct {
@@ -188,6 +199,20 @@ func (g *repoHarness) patch(tok, id string, body any) *httptest.ResponseRecorder
 	return g.do("PATCH", "/services/"+id+"/settings", tok, body)
 }
 
+// refetch makes the next list read GitHub again.
+func (g *repoHarness) refetch() { g.srv.githubTokens.dropLists(77) }
+
+// through puts fn in front of the fake GitHub.
+func (g *repoHarness) through(fn func(*http.Request)) {
+	g.t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fn(r)
+		g.gh.ServeHTTP(w, r)
+	}))
+	g.t.Cleanup(srv.Close)
+	g.srv.GitHub.App.BaseURL = srv.URL
+}
+
 func (g *repoHarness) callCount() int {
 	g.gh.mu.Lock()
 	defer g.gh.mu.Unlock()
@@ -235,9 +260,10 @@ type repoList struct {
 		ID                      int64
 		FullName, DefaultBranch string
 		Private                 bool
+		Archived, Empty         bool
 		PushedAt                *string
 	}
-	HasNext bool
+	HasNext, Truncated bool
 }
 
 func (l repoList) ids() []int64 {
@@ -309,12 +335,13 @@ func TestListReposFilterSortPaging(t *testing.T) {
 		t.Errorf("filtered %v", l.ids())
 	}
 	rec := g.do("GET", "/github/repos?installationId=77&q=nothing", tok, nil)
-	expectBody(t, rec, `{"repos":[],"hasNext":false}`)
+	expectBody(t, rec, `{"repos":[],"hasNext":false,"truncated":false}`)
 	for _, q := range []string{"&page=0", "&page=-1", "&page=x", "&page=11", "&q=" + strings.Repeat("a", 201)} {
 		expectError(t, g.do("GET", "/github/repos?installationId=77"+q, tok, nil), 400, "invalid_request")
 	}
 
 	// Our own pages hold 100.
+	g.refetch()
 	g.gh.perPage = 100
 	for i := range int64(120) {
 		g.gh.repos = append(g.gh.repos, fakeRepo{id: 1000 + i, name: fmt.Sprintf("acme/many-%d", i), installation: 77})
@@ -362,7 +389,9 @@ func TestListReposRetriesAfterInvalidToken(t *testing.T) {
 	g := newRepoHarness(t)
 	_, tok := g.seed(store.TypeApp)
 	for _, path := range []string{"/github/repos?installationId=77", "/github/repos/1/branches?installationId=77"} {
+		g.refetch()
 		expectStatus(t, g.do("GET", path, tok, nil), 200) // the token is cached
+		g.refetch()
 		last := g.gh.minted
 		g.gh.refuse = func(n int) bool { return n <= last }
 		expectStatus(t, g.do("GET", path, tok, nil), 200)
@@ -370,6 +399,7 @@ func TestListReposRetriesAfterInvalidToken(t *testing.T) {
 			t.Errorf("%s: %d mints, want 1", path, g.gh.minted-last)
 		}
 		// A second 401 is an outage, after one more mint.
+		g.refetch()
 		last = g.gh.minted
 		g.gh.refuse = func(int) bool { return true }
 		expectError(t, g.do("GET", path, tok, nil), 503, "github_unavailable")
@@ -380,6 +410,7 @@ func TestListReposRetriesAfterInvalidToken(t *testing.T) {
 	}
 	// Refused between two pages: the list starts over, without duplicates.
 	g.gh.perPage = 1
+	g.refetch()
 	asked := 0
 	g.gh.refuse = func(int) bool { asked++; return asked == 2 }
 	rec := g.do("GET", "/github/repos?installationId=77", tok, nil)
@@ -394,12 +425,13 @@ func TestBranchesHideInvalid(t *testing.T) {
 	_, tok := g.seed(store.TypeApp)
 	g.gh.repos[0].branches = []string{"-rf", "a..b", "feature/x", "main"}
 	expectBody(t, g.do("GET", "/github/repos/1/branches?installationId=77", tok, nil),
-		`{"branches":["feature/x","main"],"defaultBranch":"main","hasNext":false,"hiddenBranches":2}`)
+		`{"branches":["feature/x","main"],"defaultBranch":"main","hasNext":false,"hiddenBranches":2,"empty":false,"truncated":false}`)
 	g.gh.repos[0].defaultBranch, g.gh.repos[0].perPage = "a..b", 2
+	g.refetch()
 	expectBody(t, g.do("GET", "/github/repos/1/branches?installationId=77", tok, nil),
-		`{"branches":[],"defaultBranch":null,"hasNext":true,"hiddenBranches":2}`)
+		`{"branches":[],"defaultBranch":null,"hasNext":true,"hiddenBranches":2,"empty":false,"truncated":false}`)
 	expectBody(t, g.do("GET", "/github/repos/1/branches?installationId=77&page=2", tok, nil),
-		`{"branches":["feature/x","main"],"defaultBranch":null,"hasNext":false,"hiddenBranches":0}`)
+		`{"branches":["feature/x","main"],"defaultBranch":null,"hasNext":false,"hiddenBranches":0,"empty":false,"truncated":false}`)
 	for _, id := range []string{"0", "x", "-1", "01"} {
 		expectError(t, g.do("GET", "/github/repos/"+id+"/branches?installationId=77", tok, nil), 404, "github_repo_not_found")
 	}
@@ -497,14 +529,13 @@ func TestCreateFromGithubUnknownBranch(t *testing.T) {
 		expectStatus(t, rec, 400)
 		expectBody(t, rec, `{"error":"invalid_request","field":"branch"}`)
 	}
-	g.gh.repos[0].perPage = 1 // main is on the second page
-	expectStatus(t, create("main"), 200)
-
-	// Only 10 pages are read; the default branch is accepted without being
-	// seen, another one is not.
-	g.gh.repos[0].branches = append(slices.Repeat([]string{"b"}, 10), "late", "main")
-	expectStatus(t, create("main"), 200)
-	expectStatus(t, create("late"), 400)
+	// However many branches there are, one is read (T4-4).
+	g.gh.repos[0].branches = append(slices.Repeat([]string{"b"}, 1200), "feature/late")
+	before := g.callCount()
+	expectStatus(t, create("feature/late"), 200)
+	if n := g.callCount() - before; n != 4 { // mint, repository, branch, revoke
+		t.Errorf("%d GitHub calls: %v", n, g.gh.calls[before:])
+	}
 }
 
 func TestCreateFromGithubMixedBodies(t *testing.T) {
@@ -775,7 +806,8 @@ func TestServiceGithubConnected(t *testing.T) {
 
 func TestDeploymentCommitURL(t *testing.T) {
 	sha, built := strings.Repeat("a", 40), strings.Repeat("b", 40)
-	gh := "https://github.com/acme/web"
+	web := "acme/web"
+	const gh = "https://github.com/acme/web"
 	str := func(s string) *string { return &s }
 	for name, c := range map[string]struct {
 		repo   *string
@@ -783,22 +815,18 @@ func TestDeploymentCommitURL(t *testing.T) {
 		built  *string
 		want   string
 	}{
-		"github":           {&gh, sha, nil, gh + "/commit/" + sha},
-		"built preferred":  {str(gh + ".git"), sha, &built, gh + "/commit/" + built},
-		"branch and built": {&gh, "main", &built, gh + "/commit/" + built},
-		"branch only":      {&gh, "main", nil, ""},
-		"short sha":        {&gh, sha[:7], nil, ""},
-		"sha256":           {&gh, strings.Repeat("a", 64), nil, ""},
-		"upper case":       {&gh, strings.ToUpper(sha), nil, gh + "/commit/" + sha},
-		"credentials":      {str("https://user:pw@github.com/acme/web"), sha, nil, ""}, // gitleaks:allow
-		"query":            {str(gh + "?t=x"), sha, nil, ""},
-		"gitlab":           {str("https://gitlab.com/acme/web"), sha, nil, ""},
-		"look-alike":       {str("https://github.com.evil.io/acme/web"), sha, nil, ""},
-		"extra path":       {str(gh + "/tree"), sha, nil, ""},
+		"requested sha":    {&web, sha, nil, gh + "/commit/" + sha},
+		"built preferred":  {&web, sha, &built, gh + "/commit/" + built},
+		"branch and built": {&web, "main", &built, gh + "/commit/" + built},
+		"branch only":      {&web, "main", nil, ""},
+		"short sha":        {&web, sha[:7], nil, ""},
+		"sha256":           {&web, strings.Repeat("a", 64), nil, ""},
+		"upper case":       {&web, strings.ToUpper(sha), nil, gh + "/commit/" + sha},
 		"no repo":          {nil, sha, nil, ""},
+		"not a name":       {str("acme/web/tree"), sha, nil, ""},
 	} {
 		got := ""
-		if u := commitURL(c.repo, store.Deployment{CommitSha: c.commit, BuiltCommitSha: c.built}); u != nil {
+		if u := commitURL(store.Deployment{SourceRepo: c.repo, CommitSha: c.commit, BuiltCommitSha: c.built}); u != nil {
 			got = *u
 		}
 		if got != c.want {
@@ -806,15 +834,344 @@ func TestDeploymentCommitURL(t *testing.T) {
 		}
 	}
 
+	// A deployment keeps the repository it was queued for (T4-5).
 	hs := newHarness(t)
 	f := testutil.Seed(t, hs.st, store.TypeApp)
-	if _, err := hs.st.CreateDeployment(context.Background(), f.ServiceID, sha); err != nil {
-		t.Fatal(err)
+	tok := hs.token(f.UserID)
+	for _, u := range []string{"https://github.com/example/app.git", "https://github.com/other/thing"} {
+		expectStatus(t, hs.do("PATCH", "/services/"+f.ServiceID+"/settings", tok, map[string]any{"repoUrl": u}), 200)
+		expectStatus(t, hs.do("POST", "/services/"+f.ServiceID+"/deploy", tok, map[string]any{"commitSha": sha}), 200)
 	}
 	for _, q := range []string{"", "?serviceId=" + f.ServiceID} {
-		l := decode[[]map[string]any](t, hs.do("GET", "/deployments"+q, hs.token(f.UserID), nil))
-		if len(l) != 1 || l[0]["commitUrl"] != "https://github.com/example/app/commit/"+sha || l[0]["trigger"] != "manual" {
+		l := decode[[]map[string]any](t, hs.do("GET", "/deployments"+q, tok, nil))
+		if len(l) != 2 || l[0]["commitUrl"] != "https://github.com/other/thing/commit/"+sha ||
+			l[1]["commitUrl"] != "https://github.com/example/app/commit/"+sha || l[0]["trigger"] != "manual" {
 			t.Errorf("%q: %v", q, l)
 		}
+		if _, has := l[0]["sourceRepo"]; has {
+			t.Error("sourceRepo is in the answer")
+		}
+	}
+}
+
+// Ten slow pages are read side by side, at most 4 at a time (T4-1).
+func TestListReposReadsPagesConcurrently(t *testing.T) {
+	g := newRepoHarness(t)
+	_, tok := g.seed(store.TypeApp)
+	for i := range int64(1200) {
+		g.gh.repos = append(g.gh.repos, fakeRepo{id: 1000 + i, name: fmt.Sprintf("acme/many-%04d", i), installation: 77})
+	}
+	var now, peak atomic.Int32
+	g.through(func(r *http.Request) {
+		if r.URL.Path != "/installation/repositories" {
+			return
+		}
+		n := now.Add(1)
+		for p := peak.Load(); n > p && !peak.CompareAndSwap(p, n); p = peak.Load() {
+		}
+		time.Sleep(50 * time.Millisecond)
+		now.Add(-1)
+	})
+	rec := g.do("GET", "/github/repos?installationId=77&q=many-0900", tok, nil)
+	expectStatus(t, rec, 200)
+	if l := decode[repoList](t, rec); !slices.Equal(l.ids(), []int64{1900}) || !l.Truncated {
+		t.Errorf("a repository on page 10: %v, truncated %t", l.ids(), l.Truncated)
+	}
+	if p := peak.Load(); p != 4 {
+		t.Errorf("%d pages at a time, want 4", p)
+	}
+	if n := g.callCount(); n != 11 {
+		t.Errorf("%d calls, want a mint and 10 pages", n)
+	}
+	// Page 10 of ours is the last one.
+	l := decode[repoList](t, g.do("GET", "/github/repos?installationId=77&page=10", tok, nil))
+	if len(l.Repos) != 100 || l.HasNext || !l.Truncated {
+		t.Errorf("page 10: %d repos, next %t, truncated %t", len(l.Repos), l.HasNext, l.Truncated)
+	}
+}
+
+func TestGithubListsAreCached(t *testing.T) {
+	g := newRepoHarness(t)
+	f, tok := g.seed(store.TypeApp)
+	other := testutil.Seed(t, g.st, store.TypeApp)
+	paths := []string{"/github/repos?installationId=77", "/github/repos/1/branches?installationId=77"}
+	read := func(want bool, what string) {
+		t.Helper()
+		for _, p := range paths {
+			before := g.callCount()
+			expectStatus(t, g.do("GET", p, tok, nil), 200)
+			if got := g.callCount() > before; got != want {
+				t.Errorf("%s: %s asked GitHub: %t, want %t", what, p, got, want)
+			}
+		}
+	}
+	read(true, "first")
+	read(false, "second")
+	first := g.do("GET", paths[0]+"&q=web", tok, nil).Body.String()
+	// A search does not change what is cached.
+	if again := decode[repoList](t, g.do("GET", paths[0], tok, nil)); !slices.Equal(again.ids(), []int64{2, 1}) || !strings.Contains(first, "acme/web") {
+		t.Errorf("after a search: %v", again.ids())
+	}
+	if before := g.callCount(); true {
+		expectStatus(t, g.do("GET", "/github/repos/2/branches?installationId=77", tok, nil), 200)
+		expectStatus(t, g.do("GET", paths[1]+"&page=2", tok, nil), 200)
+		if n := g.callCount() - before; n != 4 {
+			t.Errorf("another repository and page: %d calls, want 4", n)
+		}
+	}
+	// Nobody else is served from it.
+	for _, p := range paths {
+		expectError(t, g.do("GET", p, g.token(other.UserID), nil), 404, "github_installation_not_found")
+	}
+	// What a webhook calls drops the token and the lists, of 77 only.
+	g.srv.githubTokens.Invalidate(99)
+	read(false, "another installation invalidated")
+	minted := g.gh.minted
+	g.srv.githubTokens.Invalidate(77)
+	read(true, "invalidated")
+	if g.gh.minted != minted+1 {
+		t.Errorf("%d mints after Invalidate, want 1", g.gh.minted-minted)
+	}
+	// A minute later.
+	g.srv.githubTokens.now = func() time.Time { return time.Now().Add(githubListTTL + time.Second) }
+	read(true, "expired")
+	g.srv.githubTokens.now = time.Now
+	g.srv.githubTokens.Invalidate(77)
+	read(true, "invalidated again")
+	// Disconnecting drops both; a new link of the same user starts afresh.
+	expectStatus(t, g.do("DELETE", "/github/installations/77", tok, nil), 204)
+	expectError(t, g.do("GET", paths[0], tok, nil), 404, "github_installation_not_found")
+	g.link(f.UserID, 77)
+	minted = g.gh.minted
+	read(true, "after a disconnect")
+	if g.gh.minted != minted+1 {
+		t.Error("the token outlived the disconnect")
+	}
+	// A failure is not kept.
+	g.refetch()
+	g.failWith("/installation/repositories", 502, nil)
+	expectStatus(t, g.do("GET", paths[0], tok, nil), 503)
+	delete(g.gh.fail, "/installation/repositories")
+	expectStatus(t, g.do("GET", paths[0], tok, nil), 200)
+}
+
+// Searches that arrive together make one read, which outlives the client
+// that started it.
+func TestGithubListSingleFlight(t *testing.T) {
+	g := newRepoHarness(t)
+	_, tok := g.seed(store.TypeApp)
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	g.through(func(r *http.Request) {
+		if r.URL.Path == "/installation/repositories" {
+			once.Do(func() { close(started) })
+			<-release
+		}
+	})
+	get := func(ctx context.Context) int {
+		req := httptest.NewRequestWithContext(ctx, "GET", "/github/repos?installationId=77", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		g.h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Go(func() { get(ctx) })
+	<-started
+	for range 5 {
+		wg.Go(func() {
+			if c := get(context.Background()); c != 200 {
+				t.Errorf("status %d", c)
+			}
+		})
+	}
+	cancel()
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	wg.Wait()
+	if n := g.callCount(); n != 2 { // mint, one page
+		t.Errorf("%d calls: %v", n, g.gh.calls)
+	}
+}
+
+func TestGithubListCacheIsBounded(t *testing.T) {
+	c := newGithubCache(&github.App{ID: 1, Key: ghKey()})
+	read := 0
+	get := func(repo int64) {
+		v, err := cachedList(context.Background(), c, listKey{installationID: 77, repoID: repo, page: 1}, func(context.Context) (int64, error) {
+			read++
+			return repo, nil
+		})
+		if err != nil || v != repo {
+			t.Fatal(v, err)
+		}
+	}
+	for i := range int64(maxGithubLists + 50) {
+		get(i + 1)
+	}
+	if len(c.lists) > maxGithubLists {
+		t.Errorf("%d lists kept", len(c.lists))
+	}
+	before := read
+	get(maxGithubLists + 50) // the newest is there, the oldest is not
+	if get(1); read != before+1 {
+		t.Errorf("%d reads, want 1", read-before)
+	}
+	// A list whose read was overtaken by Invalidate is not kept.
+	key := listKey{installationID: 5}
+	if _, err := cachedList(context.Background(), c, key, func(context.Context) (int, error) { c.Invalidate(5); return 1, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, has := c.lists[key]; has {
+		t.Error("a stale list was kept")
+	}
+	// A panic releases the callers waiting for it.
+	func() {
+		defer func() { _ = recover() }()
+		_, _ = cachedList(context.Background(), c, key, func(context.Context) (int, error) { panic("x") })
+	}()
+	if v, err := cachedList(context.Background(), c, key, func(context.Context) (int, error) { return 7, nil }); v != 7 || err != nil {
+		t.Errorf("after a panic: %d %v", v, err)
+	}
+}
+
+func TestGithubRepoFlags(t *testing.T) {
+	g := newRepoHarness(t)
+	f, tok := g.seed(store.TypeApp)
+	g.gh.repos[0].archived = true
+	g.gh.repos = append(g.gh.repos,
+		fakeRepo{id: 3, name: "acme/off", disabled: true, installation: 77},
+		fakeRepo{id: 4, name: "acme/new", defaultBranch: "main", empty: true, installation: 77})
+	l := decode[repoList](t, g.do("GET", "/github/repos?installationId=77", tok, nil))
+	if !slices.Equal(l.ids(), []int64{2, 1, 4}) || l.Truncated {
+		t.Fatalf("%+v", l)
+	}
+	if l.Repos[0].Archived || l.Repos[0].Empty || !l.Repos[1].Archived || l.Repos[1].Empty || !l.Repos[2].Empty {
+		t.Errorf("flags %+v", l.Repos)
+	}
+	// Without a commit there is no branch, whatever GitHub calls the default.
+	expectBody(t, g.do("GET", "/github/repos/4/branches?installationId=77", tok, nil),
+		`{"branches":[],"defaultBranch":null,"hasNext":false,"hiddenBranches":0,"empty":true,"truncated":false}`)
+	src := map[string]any{"installationId": 77, "repoId": 4}
+	expectField(t, g.patch(tok, g.empty(tok, f.ProjectID), map[string]any{"github": src}), "branch",
+		msgDefaultNotInRepo)
+	src["branch"] = "main"
+	expectBody(t, g.do("POST", "/services", tok, map[string]any{"projectId": f.ProjectID, "github": src}), `{"error":"invalid_request","field":"branch"}`)
+	// More branches than are listed.
+	g.gh.repos[1].branches = slices.Repeat([]string{"b"}, 1001)
+	b := decode[map[string]any](t, g.do("GET", "/github/repos/2/branches?installationId=77&page=10", tok, nil))
+	if b["hasNext"] != false || b["truncated"] != true {
+		t.Errorf("page 10 of 11: next %v, truncated %v", b["hasNext"], b["truncated"])
+	}
+}
+
+func TestLinkRenamedRepository(t *testing.T) {
+	g := newRepoHarness(t)
+	f, tok := g.seed(store.TypeApp)
+	id := f.ServiceID
+	link := map[string]any{"installationId": 77, "repoId": 1}
+	patchOK(g, tok, id, map[string]any{"repoUrl": "https://github.com/acme/web.git", "github": link, "autoDeploy": true})
+	if got := patchOK(g, tok, id, map[string]any{"github": link}); *got.RepoURL != "https://github.com/acme/web.git" {
+		t.Errorf("relinking rewrote the URL to %s", *got.RepoURL)
+	}
+	// Disconnected, renamed, connected again: the stored id names it.
+	if err := g.st.UnlinkInstallation(context.Background(), f.UserID, 77); err != nil {
+		t.Fatal(err)
+	}
+	g.link(f.UserID, 77)
+	g.gh.repos[0].name = "acme/site"
+	got := patchOK(g, tok, id, map[string]any{"github": link})
+	if !got.linked(1, 77) || !got.AutoDeploy || *got.RepoURL != "https://github.com/acme/site" || got.Branch != "main" {
+		t.Errorf("relinked: %+v %s", got, *got.RepoURL)
+	}
+	// Another repository with its own id is still refused, and so is the old
+	// name given next to the link.
+	expectField(t, g.patch(tok, id, map[string]any{"github": map[string]any{"installationId": 77, "repoId": 2}}), "github", msgGithubOtherRepo)
+	expectField(t, g.patch(tok, id, map[string]any{"repoUrl": "https://github.com/acme/web", "github": link}), "github", msgGithubOtherRepo)
+	// The new name together with the same id keeps auto-deploy.
+	g.gh.repos[0].name = "acme/site2"
+	got = patchOK(g, tok, id, map[string]any{"repoUrl": "https://github.com/acme/site2", "github": link})
+	if !got.linked(1, 77) || !got.AutoDeploy || *got.RepoURL != "https://github.com/acme/site2" {
+		t.Errorf("new name and link: %+v", got)
+	}
+	// Alone, another name is another repository.
+	if got = patchOK(g, tok, id, map[string]any{"repoUrl": "https://github.com/acme/site3"}); got.Github != nil || got.AutoDeploy {
+		t.Errorf("new name alone: %+v", got)
+	}
+	// After an unlink no id is stored, so only the name counts.
+	expectField(t, g.patch(tok, id, map[string]any{"github": link}), "github", msgGithubOtherRepo)
+}
+
+func TestAutoDeployNeedsAnApp(t *testing.T) {
+	for _, typ := range []string{store.TypeDocker, store.TypeNodejs, store.TypeNextjs, store.TypeReact} {
+		g := newRepoHarness(t)
+		f, tok := g.seed(typ)
+		body := map[string]any{"repoUrl": "https://github.com/acme/web", "github": map[string]any{"installationId": 77, "repoId": 1}}
+		if got := patchOK(g, tok, f.ServiceID, body); !got.linked(1, 77) || got.AutoDeploy {
+			t.Errorf("%s: %+v", typ, got)
+		}
+		expectField(t, g.patch(tok, f.ServiceID, map[string]any{"autoDeploy": true}), "autoDeploy", "Switch this service to auto-detect first.")
+		patchOK(g, tok, f.ServiceID, map[string]any{"autoDeploy": false})
+	}
+}
+
+// The installation is disconnected, or handed to another user, between the
+// check and the write.
+func TestLinkRacesDisconnect(t *testing.T) {
+	for _, handover := range []bool{false, true} {
+		g := newRepoHarness(t)
+		ctx := context.Background()
+		f, tok := g.seed(store.TypeApp)
+		b := testutil.Seed(t, g.st, store.TypeApp)
+		patchOK(g, tok, f.ServiceID, map[string]any{"repoUrl": "https://github.com/acme/web"})
+		g.through(func(r *http.Request) {
+			if r.URL.Path != "/repositories/1" {
+				return
+			}
+			_ = g.st.UnlinkInstallation(ctx, f.UserID, 77)
+			if handover {
+				_ = g.st.LinkInstallation(ctx, b.UserID, store.GithubInstallation{InstallationID: 77, AccountLogin: "b", AccountType: "User", LinkedByLogin: "b"})
+			}
+		})
+		src := map[string]any{"installationId": 77, "repoId": 1}
+		expectError(t, g.patch(tok, f.ServiceID, map[string]any{"github": src, "startCommand": "zz"}), 404, "github_installation_not_found")
+		if row, err := g.st.GetService(ctx, f.ServiceID); err != nil || row.GithubRepoID != nil || row.Settings.StartCommand != nil {
+			t.Errorf("handover %t: partial write %+v %v", handover, row, err)
+		}
+		_ = g.st.UnlinkInstallation(ctx, b.UserID, 77)
+		g.link(f.UserID, 77)
+		src["branch"] = "main"
+		rec := g.do("POST", "/services", tok, map[string]any{"projectId": f.ProjectID, "github": src})
+		expectStatus(t, rec, 200)
+		if s := decode[ghService](t, rec); s.Github == nil || s.Github.Connected || s.Github.InstallationID != nil {
+			t.Errorf("handover %t: created %+v", handover, s.Github)
+		}
+	}
+}
+
+// The narrowed token is given back when the client has gone, and a failed
+// revocation leaks nothing.
+func TestGithubTokenRevokedAfterCancel(t *testing.T) {
+	g := newRepoHarness(t)
+	f, tok := g.seed(store.TypeApp)
+	ctx, cancel := context.WithCancel(context.Background())
+	g.through(func(r *http.Request) {
+		if r.URL.Path == "/repositories/1" {
+			cancel()
+		}
+	})
+	body := fmt.Sprintf(`{"projectId":%q,"github":{"installationId":77,"repoId":1,"branch":"main"}}`, f.ProjectID)
+	req := httptest.NewRequestWithContext(ctx, "POST", "/services", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	g.h.ServeHTTP(httptest.NewRecorder(), req)
+	if g.gh.minted != 1 || g.gh.revoked != 1 {
+		t.Errorf("minted %d, revoked %d", g.gh.minted, g.gh.revoked)
+	}
+	g.failWith("/installation/token", 500, nil)
+	rec := g.doRaw("POST", "/services", tok, strings.NewReader(body), nil)
+	expectStatus(t, rec, 200)
+	if l := g.logs.String(); !strings.Contains(l, "github token not revoked") || strings.Contains(l+rec.Body.String(), "ghs_") {
+		t.Errorf("log %s", l)
 	}
 }

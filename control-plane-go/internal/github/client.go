@@ -2,6 +2,7 @@ package github
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,7 @@ const (
 	userAgent       = "infrapilot"
 	requestTimeout  = 10 * time.Second
 	maxBodyBytes    = 1 << 20
+	maxListBytes    = 4 << 20 // a page of repositories or branches (T4-1)
 	perPage         = 100
 	maxPages        = 10
 	maxRedirects    = 3
@@ -130,6 +132,7 @@ type call struct {
 	// revokedOnInvalid maps 422 to ErrAccessRevoked: the token endpoint answers
 	// it for a repository that is not part of the installation.
 	revokedOnInvalid bool
+	maxBytes         int // of the answer; 0 is maxBodyBytes
 }
 
 // do sends c and decodes the answer into c.out. No error holds a header, a
@@ -171,7 +174,8 @@ func (a *App) do(ctx context.Context, c call) (http.Header, error) {
 		return nil, transportError(ctx, c.op, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
+	limit := cmp.Or(c.maxBytes, maxBodyBytes)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 	if resp.StatusCode != c.want {
 		// Whatever arrived of an error body is enough to recognise a rate limit.
 		return nil, a.statusError(c, resp, data)
@@ -179,7 +183,7 @@ func (a *App) do(ctx context.Context, c call) (http.Header, error) {
 	if err != nil {
 		return nil, transportError(ctx, c.op, err)
 	}
-	if len(data) > maxBodyBytes {
+	if len(data) > limit {
 		return nil, errors.New(c.op + ": response too large")
 	}
 	if c.out != nil {
@@ -249,17 +253,24 @@ func pageQuery(page int) url.Values {
 // list reads one page of a list. Pages past the cap are empty without a
 // request, and the last allowed page reports no next one.
 func (a *App) list(ctx context.Context, op, path string, tok Token, page int, out any) (hasNext bool, err error) {
+	next, err := a.listPage(ctx, op, path, tok, page, 0, out)
+	return next && page < maxPages, err
+}
+
+// listPage is list with its own answer limit; next is what GitHub says, on
+// the last allowed page too.
+func (a *App) listPage(ctx context.Context, op, path string, tok Token, page, maxBytes int, out any) (next bool, err error) {
 	if page < 1 {
 		return false, errors.New(op + ": page must be 1 or more")
 	}
 	if page > maxPages {
 		return false, nil
 	}
-	h, err := a.do(ctx, call{op: op, method: http.MethodGet, path: path, query: pageQuery(page), want: http.StatusOK, token: tok.Value(), out: out})
+	h, err := a.do(ctx, call{op: op, method: http.MethodGet, path: path, query: pageQuery(page), want: http.StatusOK, token: tok.Value(), out: out, maxBytes: maxBytes})
 	if err != nil {
 		return false, err
 	}
-	return page < maxPages && hasNextLink(h.Get("Link")), nil
+	return hasNextLink(h.Get("Link")), nil
 }
 
 // hasNextLink reports a rel="next" entry. The URL itself is never followed.
@@ -284,6 +295,11 @@ type Repo struct {
 	DefaultBranch string
 	Private       bool
 	PushedAt      time.Time // zero for a repository without pushes
+	Archived      bool      // read-only: it never gets a push
+	Disabled      bool      // by GitHub: it cannot be read
+	// Empty: GitHub counts no content. It updates the size with a delay, so
+	// only a branch list without branches is proof.
+	Empty bool
 }
 
 type repoJSONBody struct {
@@ -294,31 +310,18 @@ type repoJSONBody struct {
 	DefaultBranch string     `json:"default_branch"`
 	Private       bool       `json:"private"`
 	PushedAt      *time.Time `json:"pushed_at"`
+	Archived      bool       `json:"archived"`
+	Disabled      bool       `json:"disabled"`
+	Size          *int       `json:"size"`
 }
 
 func (r repoJSONBody) repo() Repo {
-	out := Repo{ID: r.ID, FullName: r.FullName, HTMLURL: r.HTMLURL, CloneURL: r.CloneURL, DefaultBranch: r.DefaultBranch, Private: r.Private}
+	out := Repo{ID: r.ID, FullName: r.FullName, HTMLURL: r.HTMLURL, CloneURL: r.CloneURL, DefaultBranch: r.DefaultBranch, Private: r.Private,
+		Archived: r.Archived, Disabled: r.Disabled, Empty: r.Size != nil && *r.Size == 0}
 	if r.PushedAt != nil {
 		out.PushedAt = *r.PushedAt
 	}
 	return out
-}
-
-// ListRepos lists the repositories an installation token can read, 100 per
-// page and at most 10 pages.
-func (a *App) ListRepos(ctx context.Context, tok Token, page int) (repos []Repo, hasNext bool, err error) {
-	var out struct {
-		Repositories []repoJSONBody `json:"repositories"`
-	}
-	hasNext, err = a.list(ctx, "list repositories", "/installation/repositories", tok, page, &out)
-	if err != nil {
-		return nil, false, err
-	}
-	repos = make([]Repo, 0, len(out.Repositories))
-	for _, r := range out.Repositories {
-		repos = append(repos, r.repo())
-	}
-	return repos, hasNext, nil
 }
 
 // Repo reads a repository by its id, so a renamed one is still found. GitHub
@@ -342,23 +345,28 @@ func (a *App) Repo(ctx context.Context, tok Token, repoID int64) (Repo, error) {
 
 var fullNameRe = regexp.MustCompile(`\A[A-Za-z0-9_-]+/[A-Za-z0-9._-]+\z`)
 
+func validFullName(s string) bool {
+	return fullNameRe.MatchString(s) && !strings.HasSuffix(s, "/.") && !strings.HasSuffix(s, "/..")
+}
+
 // ListBranches lists branch names of owner/name, 100 per page and at most 10
-// pages. Names are GitHub's: one may fail gitsrc.ValidBranch.
-func (a *App) ListBranches(ctx context.Context, tok Token, fullName string, page int) (branches []string, hasNext bool, err error) {
+// pages; truncated is true on the tenth when there are more. Names are
+// GitHub's: one may fail gitsrc.ValidBranch.
+func (a *App) ListBranches(ctx context.Context, tok Token, fullName string, page int) (branches []string, hasNext, truncated bool, err error) {
 	const op = "list branches"
-	if !fullNameRe.MatchString(fullName) || strings.HasSuffix(fullName, "/.") || strings.HasSuffix(fullName, "/..") {
-		return nil, false, errors.New(op + ": invalid repository name")
+	if !validFullName(fullName) {
+		return nil, false, false, errors.New(op + ": invalid repository name")
 	}
 	var out []struct {
 		Name string `json:"name"`
 	}
-	hasNext, err = a.list(ctx, op, "/repos/"+fullName+"/branches", tok, page, &out)
+	next, err := a.listPage(ctx, op, "/repos/"+fullName+"/branches", tok, page, maxListBytes, &out)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	branches = make([]string, 0, len(out))
 	for _, b := range out {
 		branches = append(branches, b.Name)
 	}
-	return branches, hasNext, nil
+	return branches, next && page < maxPages, next && page >= maxPages, nil
 }

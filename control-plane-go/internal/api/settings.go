@@ -305,8 +305,12 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 			writeSettingsInvalid(w, inv)
 			return
 		}
+		missing := msgBranchNotInRepo
+		if gh.link.checkDefault = repoURL == nil && gh.link.Branch == ""; gh.link.checkDefault {
+			missing = msgDefaultNotInRepo
+		}
 		repo, ok = s.readGithubSource(w, r, *gh.link, func() {
-			writeSettingsInvalid(w, &settingsInvalid{Field: "branch", Message: msgBranchNotInRepo})
+			writeSettingsInvalid(w, &settingsInvalid{Field: "branch", Message: missing})
 		})
 		if !ok {
 			return

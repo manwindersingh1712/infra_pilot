@@ -875,3 +875,19 @@ func TestStateAndStreamTicketsDisjoint(t *testing.T) {
 		t.Errorf("the connect attempt spent the stream ticket: %q %v", v, err)
 	}
 }
+
+// The user may come back from adding a repository to the installation.
+func TestConnectDropsCachedLists(t *testing.T) {
+	g := newGithubHarness(t)
+	_, tok := g.user("a@x.co")
+	g.gh.visible = []int64{77}
+	read := func(context.Context) (int, error) { return 1, nil }
+	key := listKey{installationID: 77}
+	if _, err := cachedList(context.Background(), g.srv.githubTokens, key, read); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, g.connect(tok, g.state(tok), 77), 200)
+	if _, has := g.srv.githubTokens.lists[key]; has {
+		t.Error("the list of before the connect is still cached")
+	}
+}

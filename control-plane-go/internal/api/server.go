@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"infrapilot/internal/auth"
-	"infrapilot/internal/github"
 	"infrapilot/internal/logs"
 	"infrapilot/internal/metrics"
 	"infrapilot/internal/secrets"
@@ -82,8 +81,8 @@ type Server struct {
 	// creates and links that read from GitHub.
 	githubListLimit *ipLimiter
 	githubLinkLimit *ipLimiter
-	githubTokens    *github.TokenCache // nil while GitHub is off
-	webhookLimit    *ipLimiter         // POST /webhooks/github (Plan 5 Task 6)
+	githubTokens    *githubCache // tokens and lists; nil while GitHub is off
+	webhookLimit    *ipLimiter   // POST /webhooks/github (Plan 5 Task 6)
 	streams         *streamSlots
 }
 
@@ -105,9 +104,9 @@ func newServer(d Deps) *Server {
 		l.trusted = d.TrustedProxies
 		return l
 	}
-	var tokens *github.TokenCache
+	var tokens *githubCache
 	if d.GitHub != nil {
-		tokens = github.NewTokenCache(d.GitHub.App)
+		tokens = newGithubCache(d.GitHub.App)
 	}
 	return &Server{Deps: d,
 		authLimit:          lim(strict, strictEvery),

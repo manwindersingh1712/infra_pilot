@@ -33,7 +33,8 @@ CREATE INDEX "Service_github_push_idx" ON "Service"("githubRepoId", "branch")
 ALTER TABLE "Deployment"
   ADD COLUMN "trigger" TEXT NOT NULL DEFAULT 'manual' CHECK ("trigger" IN ('manual','push')),
   ADD COLUMN "commitMessage" TEXT,
-  ADD COLUMN "commitAuthor" TEXT;
+  ADD COLUMN "commitAuthor" TEXT,
+  ADD COLUMN "sourceRepo" TEXT; -- owner/name on github.com when queued; never a URL (T4-5)
 
 CREATE TABLE "GithubDelivery" (
     "deliveryId" TEXT PRIMARY KEY,
@@ -48,7 +49,7 @@ CREATE INDEX "GithubDelivery_receivedAt_idx" ON "GithubDelivery"("receivedAt");
 -- Drops the links, the provenance and the delivery log without a copy;
 -- services keep their repo URL and branch.
 DROP TABLE "GithubDelivery";
-ALTER TABLE "Deployment" DROP COLUMN "commitAuthor", DROP COLUMN "commitMessage", DROP COLUMN "trigger";
+ALTER TABLE "Deployment" DROP COLUMN "sourceRepo", DROP COLUMN "commitAuthor", DROP COLUMN "commitMessage", DROP COLUMN "trigger";
 DROP INDEX "Service_github_push_idx";
 ALTER TABLE "Service" DROP COLUMN "lastPush", DROP COLUMN "autoDeploy",
   DROP COLUMN "githubInstallationId", DROP COLUMN "githubRepoId";

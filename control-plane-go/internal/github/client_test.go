@@ -23,9 +23,9 @@ func calls(a *App) map[string]func(context.Context) error {
 		},
 		"revoke installation token": func(ctx context.Context) error { return a.RevokeToken(ctx, tok) },
 		"get installation":          func(ctx context.Context) error { _, err := a.Installation(ctx, 77); return err },
-		"list repositories":         func(ctx context.Context) error { _, _, err := a.ListRepos(ctx, tok, 1); return err },
+		"list repositories":         func(ctx context.Context) error { _, _, err := a.AllRepos(ctx, tok); return err },
 		"get repository":            func(ctx context.Context) error { _, err := a.Repo(ctx, tok, 42); return err },
-		"list branches":             func(ctx context.Context) error { _, _, err := a.ListBranches(ctx, tok, "o/r", 1); return err },
+		"list branches":             func(ctx context.Context) error { _, _, _, err := a.ListBranches(ctx, tok, "o/r", 1); return err },
 		"get user":                  func(ctx context.Context) error { _, _, err := a.User(ctx, user); return err },
 		"list user installations":   func(ctx context.Context) error { _, err := a.UserInstallations(ctx, user); return err },
 		"exchange code": func(ctx context.Context) error {
@@ -121,7 +121,7 @@ func TestToken422IsAccessRevoked(t *testing.T) {
 	if _, err := a.InstallationToken(context.Background(), 77, []int64{42}, true); !errors.Is(err, ErrAccessRevoked) {
 		t.Errorf("token: %v", err)
 	}
-	_, _, err := a.ListRepos(context.Background(), NewToken(fakeToken, time.Time{}), 1)
+	_, _, err := a.AllRepos(context.Background(), NewToken(fakeToken, time.Time{}))
 	if err == nil || errors.Is(err, ErrAccessRevoked) || errors.Is(err, ErrUnavailable) {
 		t.Errorf("list: %v", err)
 	}
@@ -190,7 +190,7 @@ func TestRedirects(t *testing.T) {
 			http.Redirect(w, r, evil.URL+"/x", http.StatusTemporaryRedirect)
 		}
 	})
-	got, _, err := a.ListBranches(context.Background(), NewToken(fakeToken, time.Time{}), "o/old", 1)
+	got, _, _, err := a.ListBranches(context.Background(), NewToken(fakeToken, time.Time{}), "o/old", 1)
 	if err != nil || len(got) != 1 || got[0] != "main" {
 		t.Errorf("renamed repo: %v, %v", got, err)
 	}
@@ -245,49 +245,11 @@ func repoJSON(id int) string {
 	return fmt.Sprintf(`{"id":%d,"full_name":"octo-dev/r%d","html_url":"https://github.com/octo-dev/r%d","clone_url":"https://github.com/octo-dev/r%d.git","default_branch":"main","private":true,"pushed_at":"2026-12-31T10:00:00Z"}`, id, id, id, id)
 }
 
-func TestListReposPagesAndCaps(t *testing.T) {
-	requests := 0
-	a := fakeApp(t, func(w http.ResponseWriter, r *http.Request) {
-		requests++
-		page := r.URL.Query().Get("page")
-		if r.URL.Path != "/installation/repositories" || r.URL.Query().Get("per_page") != "100" {
-			t.Errorf("request %s", r.URL)
-		}
-		// GitHub always has one more page.
-		w.Header().Set("Link", `<https://api.github.com/installation/repositories?page=1>; rel="prev", <https://api.github.com/installation/repositories?page=99>; rel="next"`)
-		n, _ := strconv.Atoi(page)
-		writeJSON(w, 200, `{"total_count":5000,"repositories":[`+repoJSON(n)+`]}`)
-	})
-	var ids []int64
-	page, more := 1, true
-	for more {
-		var repos []Repo
-		var err error
-		repos, more, err = a.ListRepos(context.Background(), NewToken(fakeToken, time.Time{}), page)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, r := range repos {
-			ids = append(ids, r.ID)
-		}
-		page++
-	}
-	if len(ids) != 10 || requests != 10 {
-		t.Errorf("read %d pages in %d requests, want 10", len(ids), requests)
-	}
-	if repos, more, err := a.ListRepos(context.Background(), NewToken(fakeToken, time.Time{}), 11); err != nil || more || len(repos) != 0 || requests != 10 {
-		t.Errorf("page 11: %v %v %v", repos, more, err)
-	}
-	if _, _, err := a.ListRepos(context.Background(), NewToken(fakeToken, time.Time{}), 0); err == nil {
-		t.Error("page 0 accepted")
-	}
-}
-
 func TestListReposDecodes(t *testing.T) {
 	a := fakeApp(t, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, 200, `{"repositories":[`+repoJSON(42)+`,{"id":43,"full_name":"octo-dev/empty","pushed_at":null}]}`)
 	})
-	repos, more, err := a.ListRepos(context.Background(), NewToken(fakeToken, time.Time{}), 1)
+	repos, more, err := a.AllRepos(context.Background(), NewToken(fakeToken, time.Time{}))
 	if err != nil || more || len(repos) != 2 {
 		t.Fatalf("%v %v %v", repos, more, err)
 	}
@@ -304,15 +266,15 @@ func TestListReposDecodes(t *testing.T) {
 func TestBodyOverOneMiB(t *testing.T) {
 	size := 0
 	a := fakeApp(t, func(w http.ResponseWriter, _ *http.Request) {
-		const head, tail = `{"repositories":[],"pad":"`, `"}`
+		const head, tail = `{"id":42,"pad":"`, `"}`
 		_, _ = io.WriteString(w, head+strings.Repeat("a", size-len(head)-len(tail))+tail)
 	})
 	size = 1 << 20
-	if _, _, err := a.ListRepos(context.Background(), NewToken(fakeToken, time.Time{}), 1); err != nil {
+	if _, err := a.Repo(context.Background(), NewToken(fakeToken, time.Time{}), 42); err != nil {
 		t.Errorf("exactly 1 MiB: %v", err)
 	}
 	size++
-	if _, _, err := a.ListRepos(context.Background(), NewToken(fakeToken, time.Time{}), 1); err == nil || !strings.Contains(err.Error(), "too large") {
+	if _, err := a.Repo(context.Background(), NewToken(fakeToken, time.Time{}), 42); err == nil || !strings.Contains(err.Error(), "too large") {
 		t.Errorf("over 1 MiB: %v", err)
 	}
 }
@@ -345,13 +307,13 @@ func TestListBranches(t *testing.T) {
 		w.Header().Set("Link", `<https://api.github.com/x?page=3>; rel="next"`)
 		writeJSON(w, 200, `[{"name":"main"},{"name":"feat/x"}]`)
 	})
-	got, more, err := a.ListBranches(context.Background(), NewToken(fakeToken, time.Time{}), "octo-dev/hello.world", 2)
+	got, more, _, err := a.ListBranches(context.Background(), NewToken(fakeToken, time.Time{}), "octo-dev/hello.world", 2)
 	if err != nil || !more || strings.Join(got, ",") != "main,feat/x" {
 		t.Fatalf("%v %v %v", got, more, err)
 	}
 	b := fakeApp(t, func(http.ResponseWriter, *http.Request) { t.Error("GitHub was called") })
 	for _, name := range []string{"", "o", "o/", "/r", "o/r/x", "o/..", "../r", "o/.", "o/r?x=1", "o/r#", "o/%2e%2e", "o/r\n"} {
-		if _, _, err := b.ListBranches(context.Background(), NewToken(fakeToken, time.Time{}), name, 1); err == nil {
+		if _, _, _, err := b.ListBranches(context.Background(), NewToken(fakeToken, time.Time{}), name, 1); err == nil {
 			t.Errorf("full name %q accepted", name)
 		}
 	}

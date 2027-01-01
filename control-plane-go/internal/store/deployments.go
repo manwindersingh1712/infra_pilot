@@ -15,7 +15,7 @@ import (
 	"github.com/lucsky/cuid"
 )
 
-const deploymentCols = `"id", "serviceId", "commitSha", "image", "status"::text, "containerId", "hostPort", "containerPort", "runtimeUrl", "volumePath", "createdAt", "updatedAt", "stoppedAt", "builder", "buildInfo", "warnings", "builtCommitSha", "trigger", "commitMessage", "commitAuthor"`
+const deploymentCols = `"id", "serviceId", "commitSha", "image", "status"::text, "containerId", "hostPort", "containerPort", "runtimeUrl", "volumePath", "createdAt", "updatedAt", "stoppedAt", "builder", "buildInfo", "warnings", "builtCommitSha", "trigger", "commitMessage", "commitAuthor", "sourceRepo"`
 
 func scanDeployment(row pgx.Row) (Deployment, error) {
 	var d Deployment
@@ -24,7 +24,7 @@ func scanDeployment(row pgx.Row) (Deployment, error) {
 	err := row.Scan(&d.ID, &d.ServiceID, &d.CommitSha, &d.Image, &d.Status, &d.ContainerID,
 		&d.HostPort, &d.ContainerPort, &d.RuntimeURL, &d.VolumePath, &d.CreatedAt.Time, &d.UpdatedAt.Time, &stopped,
 		&d.Builder, &info, &d.Warnings, &d.BuiltCommitSha,
-		&d.Trigger, &d.CommitMessage, &d.CommitAuthor)
+		&d.Trigger, &d.CommitMessage, &d.CommitAuthor, &d.SourceRepo)
 	if stopped != nil {
 		d.StoppedAt = &Timestamp{*stopped}
 	}
@@ -48,39 +48,55 @@ func (s *Store) CreateDeployment(ctx context.Context, serviceID, commitSha strin
 const maxCommitText = 200
 
 // commitText makes text from a commit, written by whoever can push, safe to
-// store and show: its first line that is not blank, without control and
-// bidirectional-override characters or invalid UTF-8, cut to maxCommitText
-// characters. nil when nothing is left.
+// store and show: its first line with something visible, without control,
+// bidirectional-override, zero-width and tag characters or invalid UTF-8, cut
+// to maxCommitText characters. nil when nothing is left.
 func commitText(s *string) *string {
 	if s == nil {
 		return nil
 	}
-	line := strings.TrimSpace(strings.ToValidUTF8(*s, ""))
-	if i := strings.IndexAny(line, "\r\n"); i >= 0 {
-		line = line[:i]
-	}
-	line = strings.TrimSpace(strings.Map(func(r rune) rune {
-		switch {
-		case r == '\t':
-			return ' '
-		case unicode.IsControl(r), unicode.Is(unicode.Bidi_Control, r), r == '\u2028', r == '\u2029':
-			return -1
+	for line := range strings.FieldsFuncSeq(*s, func(r rune) bool { return r == '\r' || r == '\n' }) {
+		line = strings.TrimSpace(strings.Map(commitRune, strings.ToValidUTF8(line, "")))
+		if !strings.ContainsFunc(line, visibleRune) {
+			continue
 		}
-		return r
-	}, line))
-	if rs := []rune(line); len(rs) > maxCommitText {
-		line = strings.TrimSpace(string(rs[:maxCommitText]))
+		if rs := []rune(line); len(rs) > maxCommitText {
+			line = strings.TrimSpace(string(rs[:maxCommitText]))
+		}
+		return &line
 	}
-	if line == "" {
-		return nil
-	}
-	return &line
+	return nil
 }
+
+// commitRune is a strings.Map function. The zero-width joiner stays: emoji
+// are made with it.
+func commitRune(r rune) rune {
+	switch {
+	case r == '\t':
+		return ' '
+	case unicode.IsControl(r), unicode.Is(unicode.Bidi_Control, r), r == '\u2028', r == '\u2029',
+		r == '\u200b', r == '\u2060', r == '\ufeff', r >= 0xE0000 && r <= 0xE007F:
+		return -1
+	}
+	return r
+}
+
+// visibleRune is false for spaces and for what only changes its neighbours
+// (joiners, variation selectors, accents).
+func visibleRune(r rune) bool {
+	return unicode.IsGraphic(r) && !unicode.IsSpace(r) && !unicode.Is(unicode.M, r)
+}
+
+// sourceRepoOf is the owner/name of service s's plain github.com URL, without
+// .git and trailing slashes, else NULL. Never the URL: it can hold
+// credentials (T4-5).
+const sourceRepoOf = `(regexp_match(regexp_replace(s."repoUrl", '(\.git)?/*$', '', 'i'),
+		        '^https://github\.com/([A-Za-z0-9_-]+/[A-Za-z0-9._-]+)$', 'i'))[1]`
 
 func (s *Store) insertDeployment(ctx context.Context, in QueueInput) (Deployment, error) {
 	return scanDeployment(s.db.QueryRow(ctx,
-		`INSERT INTO "Deployment" ("id", "serviceId", "commitSha", "status", "trigger", "commitMessage", "commitAuthor", "updatedAt")
-		 SELECT $1, s."id", $3, 'queued', $4, $5, $6, now() FROM "Service" s
+		`INSERT INTO "Deployment" ("id", "serviceId", "commitSha", "status", "trigger", "commitMessage", "commitAuthor", "sourceRepo", "updatedAt")
+		 SELECT $1, s."id", $3, 'queued', $4, $5, $6, `+sourceRepoOf+`, now() FROM "Service" s
 		 WHERE s."id" = $2 AND s."deletedAt" IS NULL RETURNING `+deploymentCols,
 		cuid.New(), in.ServiceID, in.Ref, in.Trigger, commitText(in.CommitMessage), commitText(in.CommitAuthor)))
 }

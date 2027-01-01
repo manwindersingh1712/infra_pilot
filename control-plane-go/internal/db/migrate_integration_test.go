@@ -1008,15 +1008,15 @@ func TestMigration00008Github(t *testing.T) {
 		t.Helper()
 		var trigger string
 		var auto bool
-		var message, author, lastPush *string
+		var message, author, source, lastPush *string
 		var repoID, instID *int64
-		if err := pool.QueryRow(ctx, `SELECT d."trigger", d."commitMessage", d."commitAuthor",
+		if err := pool.QueryRow(ctx, `SELECT d."trigger", d."commitMessage", d."commitAuthor", d."sourceRepo",
 				s."githubRepoId", s."githubInstallationId", s."autoDeploy", s."lastPush"::text
 			FROM "Service" s JOIN "Deployment" d ON d."serviceId" = s."id" WHERE s."id" = 's1'`).
-			Scan(&trigger, &message, &author, &repoID, &instID, &auto, &lastPush); err != nil {
+			Scan(&trigger, &message, &author, &source, &repoID, &instID, &auto, &lastPush); err != nil {
 			t.Fatal(err)
 		}
-		if trigger != "manual" || message != nil || author != nil || repoID != nil || instID != nil || auto || lastPush != nil {
+		if trigger != "manual" || message != nil || author != nil || source != nil || repoID != nil || instID != nil || auto || lastPush != nil {
 			t.Fatalf("existing rows: trigger=%s message=%v author=%v repo=%v installation=%v auto=%v lastPush=%v",
 				trigger, message, author, repoID, instID, auto, lastPush)
 		}

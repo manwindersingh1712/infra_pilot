@@ -203,6 +203,10 @@ type Deployment struct {
 	Trigger       string  `json:"trigger"`
 	CommitMessage *string `json:"commitMessage"`
 	CommitAuthor  *string `json:"commitAuthor"`
+	// SourceRepo is the owner/name on github.com the service was built from
+	// when the deployment was queued, for the API's commitUrl (T4-5). nil for
+	// any other source, and for a URL with credentials or a query.
+	SourceRepo *string `json:"-"`
 }
 
 type ServiceConnection struct {

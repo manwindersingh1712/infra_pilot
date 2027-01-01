@@ -1158,6 +1158,12 @@ func TestCommitMessageSanitised(t *testing.T) {
 		"bad \xff byte":                  "bad  byte",
 		strings.Repeat("é", 300):         strings.Repeat("é", 200),
 		" \n\x00 ":                       "",
+		"\x00\nReal title":               "Real title", // the first line that shows something (T4-6)
+		"\u200b\u2060\ufeff\nx":          "x",
+		"\u200b\u200b":                   "",
+		"\u200d\ufe0f":                   "",
+		"a\U000E0041\U000E0042b":         "ab",
+		"👩\u200d💻 pair":                  "👩\u200d💻 pair",
 	} {
 		d, err := st.QueueDeployment(ctx, store.QueueInput{ServiceID: f.ServiceID, Ref: pushSHA, Event: store.EventBuildRequested,
 			Trigger: store.TriggerPush, CommitMessage: &in, CommitAuthor: &in})
@@ -1205,5 +1211,49 @@ func TestCreateServiceWithGithub(t *testing.T) {
 	}
 	if svc := create("three", 100); svc.GithubInstallationID != nil {
 		t.Errorf("removed installation %d was stored", *svc.GithubInstallationID)
+	}
+}
+
+// A deployment remembers the repository it was queued for, as owner/name and
+// only for a plain github.com URL (T4-5).
+func TestDeploymentSourceRepo(t *testing.T) {
+	st := store.New(testutil.NeedDB(t, pool))
+	ctx := context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	for u, want := range map[string]string{
+		"https://github.com/acme/web":            "acme/web",
+		"https://GitHub.com/Acme/my.site.git":    "Acme/my.site",
+		"https://github.com/acme/web.GIT//":      "acme/web",
+		"https://github.com/acme/web/":           "acme/web",
+		"https://user:pw@github.com/acme/web":    "", // gitleaks:allow
+		"https://github.com/acme/web?token=x":    "",
+		"https://github.com/acme/web#x":          "",
+		"https://github.com/acme/web/tree/main":  "",
+		"https://github.com/acme":                "",
+		"https://github.com:8443/acme/web":       "",
+		"https://gitlab.com/acme/web":            "",
+		"https://github.com.evil.io/acme/web":    "",
+		"https://evil.io/https://github.com/a/b": "",
+		"https://githubxcom/acme/web":            "",
+		"":                                       "",
+	} {
+		var repo *string
+		if u != "" {
+			repo = &u
+		}
+		if err := st.UpdateServiceSource(ctx, f.ServiceID, repo, "main"); err != nil {
+			t.Fatal(err)
+		}
+		queued, err := st.QueueDeployment(ctx, store.QueueInput{ServiceID: f.ServiceID, Ref: "main", Event: store.EventBuildRequested, Trigger: store.TriggerPush})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := st.GetDeployment(ctx, queued.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want == "" && got.SourceRepo != nil || want != "" && (got.SourceRepo == nil || *got.SourceRepo != want) {
+			t.Errorf("%q stored as %v, want %q", u, got.SourceRepo, want)
+		}
 	}
 }

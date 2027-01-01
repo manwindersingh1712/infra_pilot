@@ -263,6 +263,7 @@ func (s *Server) connectGitHub(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		out.Linked = append(out.Linked, i.ID)
+		s.githubTokens.Invalidate(i.ID) // the user may come from changing its repositories
 		s.Log.Info("github installation linked", "userId", uid, "installationId", i.ID, "requestId", requestID(r))
 	}
 	if out.githubStatusBody, err = s.newGitHubStatus(ctx, uid); err != nil {
@@ -328,6 +329,7 @@ func (s *Server) disconnectGitHub(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
+	s.githubTokens.Invalidate(id)
 	s.Log.Info("github installation unlinked", "userId", userID(r), "installationId", id, "requestId", requestID(r))
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -104,6 +104,7 @@ func (s *Server) withInstallationToken(ctx context.Context, installationID int64
 		return err
 	}
 	s.githubTokens.InvalidateToken(installationID, tok)
+	s.githubTokens.dropLists(installationID)
 	if tok, err = s.githubTokens.Get(ctx, installationID); err != nil {
 		return err
 	}
@@ -116,12 +117,49 @@ type githubRepo struct {
 	Private       bool             `json:"private"`
 	DefaultBranch string           `json:"defaultBranch"`
 	PushedAt      *store.Timestamp `json:"pushedAt"`
+	Archived      bool             `json:"archived"`
+	// Empty is a hint for the list; the branches answer is exact.
+	Empty bool `json:"empty"`
+}
+
+// repoListing is an installation's repositories as they are cached, last
+// pushed first.
+type repoListing struct {
+	repos     []githubRepo
+	truncated bool // there are more than the 1,000 that were read
+}
+
+func (s *Server) readGithubRepos(ctx context.Context, installationID int64) (repoListing, error) {
+	var all []github.Repo
+	var out repoListing
+	err := s.withInstallationToken(ctx, installationID, func(tok github.Token) (err error) {
+		all, out.truncated, err = s.GitHub.App.AllRepos(ctx, tok)
+		return err
+	})
+	if err != nil {
+		return out, err
+	}
+	slices.SortFunc(all, func(a, b github.Repo) int {
+		return cmp.Or(b.PushedAt.Compare(a.PushedAt), cmp.Compare(a.FullName, b.FullName))
+	})
+	out.repos = make([]githubRepo, 0, len(all))
+	for _, x := range all {
+		if x.Disabled {
+			continue
+		}
+		g := githubRepo{ID: x.ID, FullName: x.FullName, Private: x.Private, DefaultBranch: x.DefaultBranch, Archived: x.Archived, Empty: x.Empty}
+		if !x.PushedAt.IsZero() {
+			g.PushedAt = &store.Timestamp{Time: x.PushedAt}
+		}
+		out.repos = append(out.repos, g)
+	}
+	return out, nil
 }
 
 // listGithubRepos is GET /github/repos?installationId=&q=&page=: the
 // installation's repositories, last pushed first. GitHub can neither sort nor
-// filter them, so every page of its list (at most 1,000 repositories) is read
-// and this API cuts its own pages.
+// filter them, so every page of its list (at most 1,000 repositories) is read,
+// kept for a minute (githubCache), and this API cuts its own pages.
 func (s *Server) listGithubRepos(w http.ResponseWriter, r *http.Request) {
 	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 	if len(q) > maxRepoQuery {
@@ -136,41 +174,58 @@ func (s *Server) listGithubRepos(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), githubCallsTimeout)
-	defer cancel()
-	var all []github.Repo
-	err := s.withInstallationToken(ctx, id, func(tok github.Token) error {
-		all = nil // a retry starts over
-		for p, more := 1, true; more; p++ {
-			repos, next, err := s.GitHub.App.ListRepos(ctx, tok, p)
-			if err != nil {
-				return err
-			}
-			all, more = append(all, repos...), next
-		}
-		return nil
+	list, err := cachedList(r.Context(), s.githubTokens, listKey{installationID: id}, func(ctx context.Context) (repoListing, error) {
+		return s.readGithubRepos(ctx, id)
 	})
 	if err != nil {
 		s.githubError(w, r, err)
 		return
 	}
-	all = slices.DeleteFunc(all, func(x github.Repo) bool { return !strings.Contains(strings.ToLower(x.FullName), q) })
-	slices.SortFunc(all, func(a, b github.Repo) int {
-		return cmp.Or(b.PushedAt.Compare(a.PushedAt), cmp.Compare(a.FullName, b.FullName))
-	})
-	from, to := min((page-1)*githubRepoPage, len(all)), min(page*githubRepoPage, len(all))
-	out := struct {
-		Repos   []githubRepo `json:"repos"`
-		HasNext bool         `json:"hasNext"`
-	}{Repos: make([]githubRepo, 0, to-from), HasNext: to < len(all)}
-	for _, x := range all[from:to] {
-		g := githubRepo{ID: x.ID, FullName: x.FullName, Private: x.Private, DefaultBranch: x.DefaultBranch}
-		if !x.PushedAt.IsZero() {
-			g.PushedAt = &store.Timestamp{Time: x.PushedAt}
+	found := make([]githubRepo, 0, len(list.repos))
+	for _, x := range list.repos {
+		if strings.Contains(strings.ToLower(x.FullName), q) {
+			found = append(found, x)
 		}
-		out.Repos = append(out.Repos, g)
 	}
-	writeJSON(w, http.StatusOK, out)
+	from, to := min((page-1)*githubRepoPage, len(found)), min(page*githubRepoPage, len(found))
+	writeJSON(w, http.StatusOK, struct {
+		Repos     []githubRepo `json:"repos"`
+		HasNext   bool         `json:"hasNext"`
+		Truncated bool         `json:"truncated"`
+	}{found[from:to], to < len(found), list.truncated})
+}
+
+type githubBranches struct {
+	Branches       []string `json:"branches"`
+	DefaultBranch  *string  `json:"defaultBranch"`
+	HasNext        bool     `json:"hasNext"`
+	HiddenBranches int      `json:"hiddenBranches"`
+	Empty          bool     `json:"empty"`     // no commits, so no branch at all
+	Truncated      bool     `json:"truncated"` // more than the 1,000 that can be listed
+}
+
+func (s *Server) readGithubBranches(ctx context.Context, key listKey) (githubBranches, error) {
+	var out githubBranches
+	err := s.withInstallationToken(ctx, key.installationID, func(tok github.Token) error {
+		out = githubBranches{}
+		repo, err := s.GitHub.App.Repo(ctx, tok, key.repoID)
+		if err != nil {
+			return err
+		}
+		names, next, truncated, err := s.GitHub.App.ListBranches(ctx, tok, repo.FullName, key.page)
+		if err != nil {
+			return err
+		}
+		out.HasNext, out.Truncated, out.Empty = next, truncated, key.page == 1 && len(names) == 0
+		if gitsrc.ValidBranch(repo.DefaultBranch) == nil && !out.Empty {
+			out.DefaultBranch = &repo.DefaultBranch
+		}
+		read := len(names)
+		out.Branches = slices.DeleteFunc(names, func(b string) bool { return gitsrc.ValidBranch(b) != nil })
+		out.HiddenBranches = read - len(out.Branches)
+		return nil
+	})
+	return out, err
 }
 
 // listGithubBranches is GET /github/repos/{repoId}/branches?installationId=&page=.
@@ -193,32 +248,14 @@ func (s *Server) listGithubBranches(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), githubCallsTimeout)
-	defer cancel()
-	out := struct {
-		Branches       []string `json:"branches"`
-		DefaultBranch  *string  `json:"defaultBranch"`
-		HasNext        bool     `json:"hasNext"`
-		HiddenBranches int      `json:"hiddenBranches"`
-	}{}
-	err := s.withInstallationToken(ctx, id, func(tok github.Token) error {
-		repo, err := s.GitHub.App.Repo(ctx, tok, repoID)
-		if err != nil {
-			return err
-		}
-		if gitsrc.ValidBranch(repo.DefaultBranch) == nil {
-			out.DefaultBranch = &repo.DefaultBranch
-		}
-		out.Branches, out.HasNext, err = s.GitHub.App.ListBranches(ctx, tok, repo.FullName, page)
-		return err
+	key := listKey{installationID: id, repoID: repoID, page: page}
+	out, err := cachedList(r.Context(), s.githubTokens, key, func(ctx context.Context) (githubBranches, error) {
+		return s.readGithubBranches(ctx, key)
 	})
 	if err != nil {
 		s.githubError(w, r, err)
 		return
 	}
-	read := len(out.Branches)
-	out.Branches = slices.DeleteFunc(out.Branches, func(b string) bool { return gitsrc.ValidBranch(b) != nil })
-	out.HiddenBranches = read - len(out.Branches)
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -227,12 +264,15 @@ type githubSource struct {
 	InstallationID int64  `json:"installationId"`
 	RepoID         int64  `json:"repoId"`
 	Branch         string `json:"branch"`
+	// checkDefault: Branch is empty and the default branch will be used.
+	checkDefault bool
 }
 
 var errBranchNotFound = errors.New("no such branch")
 
 // readGithubSource reads the repository a service is about to be linked to
-// and checks that src.Branch, when set, exists. Otherwise it answers: 404,
+// and checks that src.Branch, or the default branch when that will be used,
+// exists. Otherwise it answers: 404,
 // 409 or 503 like the lists, and a missing branch through badBranch.
 func (s *Server) readGithubSource(w http.ResponseWriter, r *http.Request, src githubSource, badBranch func()) (github.Repo, bool) {
 	if s.GitHub == nil {
@@ -285,20 +325,18 @@ func (s *Server) fetchGithubSource(ctx context.Context, src githubSource) (githu
 	if name, ok := githubRepoName(repo.HTMLURL); !ok || name != repo.FullName || gitsrc.ValidRepoURL(repo.HTMLURL) != nil {
 		return repo, errors.New("get repository: unexpected html_url")
 	}
-	if src.Branch == "" {
+	branch := src.Branch
+	if src.checkDefault {
+		branch = repo.DefaultBranch
+	}
+	if gitsrc.ValidBranch(branch) != nil { // none to check; applySource refuses such a default
 		return repo, nil
 	}
-	for p, more := 1, true; more; p++ {
-		var names []string
-		if names, more, err = app.ListBranches(ctx, tok, repo.FullName, p); err != nil {
-			return repo, err
-		}
-		// Only the first 1,000 branches are listed; the default one exists.
-		if slices.Contains(names, src.Branch) || p == githubMaxPages && src.Branch == repo.DefaultBranch {
-			return repo, nil
-		}
+	ok, err := app.HasBranch(ctx, tok, repo.FullName, branch)
+	if err == nil && !ok {
+		err = errBranchNotFound
 	}
-	return repo, errBranchNotFound
+	return repo, err
 }
 
 var (
@@ -329,21 +367,17 @@ func sameGithubRepo(a, b string) bool {
 	return ok && ok2 && strings.EqualFold(x, y)
 }
 
-// commitURL is the deployment's commit on GitHub, nil unless the repo URL is
-// a plain github.com one and a full SHA-1 is known.
-func commitURL(repoURL *string, d store.Deployment) *string {
+// commitURL is the deployment's commit on GitHub, in the repository it was
+// queued for (T4-5); nil without one or without a full SHA-1.
+func commitURL(d store.Deployment) *string {
 	sha := d.CommitSha
 	if d.BuiltCommitSha != nil {
 		sha = *d.BuiltCommitSha
 	}
-	if repoURL == nil || !commitShaRe.MatchString(sha) {
+	if d.SourceRepo == nil || !commitShaRe.MatchString(sha) {
 		return nil
 	}
-	u, err := url.Parse(*repoURL)
-	if err != nil || u.User != nil || u.RawQuery != "" {
-		return nil
-	}
-	name, ok := githubRepoName(*repoURL)
+	name, ok := githubRepoName("https://github.com/" + *d.SourceRepo)
 	if !ok {
 		return nil
 	}

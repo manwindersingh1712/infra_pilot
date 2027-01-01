@@ -616,3 +616,4 @@ PROD-1 and the Fit View half of PROD-2 are fixed before the push (gate condition
 ## UI review fixes (2027-01-01; `review/ui/redesign-review.md`)
 - **C-4 (low):** when the canvas code arrives late, an open menu closes and the focus is lost (`LazyProjectCanvasPage.tsx`). One `AppShell` outside the `Suspense` would fix it.
 - **C-6 (low, no fix needed now):** two Backs in the same instant with unsaved edits can leave the address different from the page (`useUnsavedGuard.ts`); not seen from 15 ms apart.
+- **Failure code on deployments (low):** `GET /deployments` rows carry no failure code, so the Settings > Source card reads the build log to find `[github_access_revoked]` (G-6).

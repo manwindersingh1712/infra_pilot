@@ -231,17 +231,26 @@ func TestUpdateServiceSource(t *testing.T) {
 }
 
 // Plan 5: a renamed repository's URL is stored only over the URL the build
-// read.
+// read, and only while the service is linked to the repository it built (Task
+// 5 review, SEC-R2).
 func TestUpdateRepoURLIfUnchanged(t *testing.T) {
 	st, ctx := newStore(t), context.Background()
 	f, other := testutil.Seed(t, st, store.TypeApp), testutil.Seed(t, st, store.TypeApp)
 	const old, renamed = "https://github.com/example/app.git", "https://github.com/example/renamed.git"
+	const repoID = int64(55)
 	update := func(id, from string, want bool) {
 		t.Helper()
-		if ok, err := st.UpdateRepoURLIfUnchanged(ctx, id, from, renamed); err != nil || ok != want {
+		if ok, err := st.UpdateRepoURLIfUnchanged(ctx, id, from, renamed, repoID); err != nil || ok != want {
 			t.Fatalf("update from %s = %v, %v, want %v", from, ok, err, want)
 		}
 	}
+	update(f.ServiceID, old, false) // not linked (any more)
+	mustLink(t, st, f.UserID, 100)
+	mustSetGithub(t, st, f.ServiceID, 77, 100, false)
+	update(f.ServiceID, old, false) // linked to another repository meanwhile
+	mustSetGithub(t, st, f.ServiceID, repoID, 100, false)
+	mustLink(t, st, other.UserID, 101)
+	mustSetGithub(t, st, other.ServiceID, repoID, 101, false)
 	update(f.ServiceID, "https://github.com/x/changed-meanwhile", false)
 	if svc := getService(t, st, f.ServiceID); *svc.RepoURL != old {
 		t.Fatalf("repo url %s", *svc.RepoURL)

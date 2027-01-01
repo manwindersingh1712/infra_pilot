@@ -5,7 +5,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -41,6 +45,13 @@ func (a AppTokens) CloneToken(ctx context.Context, installationID, repoID int64)
 		return github.Token{}, github.Repo{}, err
 	}
 	repo, err := a.App.Repo(ctx, tok, repoID)
+	var ae *github.AccessError
+	if errors.As(err, &ae) && ae.Status == http.StatusUnauthorized {
+		// GitHub minted this token a moment ago and can refuse it for a few
+		// seconds. Access that is really gone answers 403 or 404 here, or
+		// refuses the next attempt's mint.
+		err = &github.UnavailableError{Op: ae.Op, Status: ae.Status}
+	}
 	return tok, repo, err
 }
 
@@ -61,11 +72,15 @@ const revokeTimeout = 5 * time.Second
 // Builder holds it as a pointer, so printing a Builder shows an address.
 type gitAccess struct {
 	auth     *runtime.GitAuth
-	secrets  []string // every form of the token to scrub
+	secrets  func() []string // every form of the token to scrub; a func, so fmt never reaches them through an outer struct
 	cloneURL string
 	newURL   string // BuildResult.RepoURL
 	revoke   func() // once; safe to call again
 }
+
+// Format and LogValue keep the credential out of every fmt verb and slog.
+func (gitAccess) Format(s fmt.State, _ rune) { _, _ = io.WriteString(s, "[REDACTED]") }
+func (gitAccess) LogValue() slog.Value       { return slog.StringValue("[REDACTED]") }
 
 func (a *gitAccess) gitAuth() *runtime.GitAuth {
 	if a == nil {
@@ -75,10 +90,10 @@ func (a *gitAccess) gitAuth() *runtime.GitAuth {
 }
 
 func (a *gitAccess) scrubValues() []string {
-	if a == nil {
+	if a == nil || a.secrets == nil {
 		return nil
 	}
-	return a.secrets
+	return a.secrets()
 }
 
 // repoURL is the URL to clone: GitHub's current one for a linked service.
@@ -145,7 +160,9 @@ func (b Builder) openGitHub(ctx context.Context, installationID, repoID int64, s
 	basic := base64.StdEncoding.EncodeToString([]byte(user + tok.Value()))
 	header := "Authorization: Basic " + basic
 	a.auth, a.cloneURL = gitsrc.NewGitAuth(header), repo.CloneURL
-	a.secrets = []string{tok.Value(), basic, strings.TrimRight(basic, "="), header, user + tok.Value(), user}
+	a.secrets = func() []string {
+		return []string{tok.Value(), basic, strings.TrimRight(basic, "="), header, user + tok.Value(), user}
+	}
 	if repoPath(storedURL) != repoPath(repo.CloneURL) {
 		a.newURL = repo.CloneURL
 		if !strings.HasSuffix(strings.TrimRight(storedURL, "/"), ".git") { // keep the stored form
@@ -176,6 +193,36 @@ func repoPath(raw string) string {
 	return strings.ToLower(u.Host + strings.TrimSuffix(strings.TrimRight(u.Path, "/"), ".git"))
 }
 
+// git's words, split from gitNotFoundRe: an unlinked service has no
+// credential, so there both mean the repository is missing or private.
+var (
+	gitMissingRe   = regexp.MustCompile(`(?i)repository not found|repository '[^']*' not found`)
+	gitRefusedRe   = regexp.MustCompile(`(?i)authentication failed|could not read username`)
+	gitForbiddenRe = regexp.MustCompile(`The requested URL returned error: 403\b`)
+	// GitHub's words in a 403 that is about access.
+	gitNoAccessRe = regexp.MustCompile(`(?i)access to repository not granted|permission to \S+ denied`)
+)
+
+// linkedGitError classifies git's stderr for a clone with a token minted a
+// moment ago; nil when it is not about access. A repository git cannot find,
+// or a 403 that says so, is lost access. A refused credential can be a token
+// GitHub does not accept yet, and any other 403 can be a rate limit (git shows
+// the status only): both are retried, and the next attempt asks GitHub about
+// access again before it clones (Plan 5 Task 5 review, R1 and R4).
+func linkedGitError(op, stderr string) error {
+	switch {
+	case gitUnreachableReason(stderr) == ReasonBranchNotFound:
+		return nil
+	case gitMissingRe.MatchString(stderr), gitForbiddenRe.MatchString(stderr) && gitNoAccessRe.MatchString(stderr):
+		return fmt.Errorf("%s: repository not accessible: %w", op, github.ErrAccessRevoked)
+	case gitRefusedRe.MatchString(stderr):
+		return &github.UnavailableError{Op: op, Status: http.StatusUnauthorized}
+	case gitForbiddenRe.MatchString(stderr):
+		return &github.UnavailableError{Op: op, Status: http.StatusForbidden}
+	}
+	return nil
+}
+
 // gitAuthStep is a git step with the call's credential, streamed to cloneOut
 // when it is set.
 func (b Builder) gitAuthStep(ctx context.Context, dir, op, repoURL string, args ...string) error {
@@ -195,14 +242,14 @@ func (b Builder) gitAuthStep(ctx context.Context, dir, op, repoURL string, args 
 	if err == nil {
 		return nil
 	}
-	err = b.gitFailure(ctx, sctx, op, repoURL, err)
-	var ru *RepoUnreachableError
-	if errors.As(err, &ru) && ru.Reason == ReasonRepoNotFound {
-		// The token was just minted for this repository: it is access that is
-		// gone, not a wrong URL.
-		return fmt.Errorf("%s: repository not found: %w", op, github.ErrAccessRevoked)
+	var ee *runtime.ExitError
+	if sctx.Err() == nil && errors.As(err, &ee) {
+		if lerr := linkedGitError(op, ee.Stderr); lerr != nil {
+			b.Log.Warn("github refused the clone", "error", lerr.Error())
+			return lerr
+		}
 	}
-	return err
+	return b.gitFailure(ctx, sctx, op, repoURL, err)
 }
 
 // minGitStepTimeout is what spendGitBudget leaves at least.

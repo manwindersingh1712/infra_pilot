@@ -220,7 +220,8 @@ func TestRealGitPrivateClone(t *testing.T) {
 		})
 	}
 
-	// A token GitHub no longer accepts: lost access, no prompt, no retry.
+	// A token GitHub does not accept (yet): no prompt, and the next attempt
+	// mints another (Task 5 review, STAFF-R1).
 	t.Run("refused token", func(t *testing.T) {
 		gh := newFakeGitHubGit(t, root, "Basic other")
 		sink := &recordSink{}
@@ -229,7 +230,7 @@ func TestRealGitPrivateClone(t *testing.T) {
 		s := linkedSpec(t)
 		s.Log = sink
 		err := pushErr(b, ctx, s)
-		if !errors.Is(err, github.ErrAccessRevoked) {
+		if !errors.Is(err, github.ErrUnavailable) || errors.Is(err, github.ErrAccessRevoked) {
 			t.Fatalf("err = %v", err)
 		}
 		wantNoLeak(t, "error and log", fmt.Sprintf("%v %q", err, sink.all()))

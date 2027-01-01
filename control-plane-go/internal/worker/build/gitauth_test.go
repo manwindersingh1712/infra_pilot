@@ -470,12 +470,23 @@ func TestNonGithubHostNeverGetsToken(t *testing.T) {
 }
 
 // A linked repository that git cannot find is lost access, not "private
-// repositories are not supported"; a missing branch stays what it is.
-func TestLinkedCloneNotFoundIsAccessRevoked(t *testing.T) {
+// repositories are not supported"; a missing branch stays what it is. A
+// refused credential is retried: GitHub can refuse a token it minted a moment
+// ago (Task 5 review, STAFF-R1). So is a 403 that does not say access is
+// refused, since GitHub also answers 403 to rate limits (STAFF-R4).
+func TestLinkedCloneFailures(t *testing.T) {
 	forBuildAndDetect(t, func(t *testing.T, run func(context.Context, Builder) error) {
 		for stderr, want := range map[string]error{
-			"remote: Repository not found.":                                github.ErrAccessRevoked,
-			"fatal: could not read Username for 'https://github.com'":      github.ErrAccessRevoked,
+			"remote: Repository not found.":                                  github.ErrAccessRevoked,
+			"fatal: repository 'https://github.com/octo/app.git/' not found": github.ErrAccessRevoked,
+			// Both: the not-found answer is the specific one.
+			"remote: Repository not found.\nfatal: Authentication failed for 'https://github.com/octo/app.git/'": github.ErrAccessRevoked,
+			"fatal: could not read Username for 'https://github.com'":                                            github.ErrUnavailable,
+			"fatal: Authentication failed for 'https://github.com/octo/app.git/'":                                github.ErrUnavailable,
+			"remote: Write access to repository not granted.\n" + git403:                                         github.ErrAccessRevoked,
+			"remote: Permission to octo/app.git denied to x[bot].\n" + git403:                                    github.ErrAccessRevoked,
+			git403: github.ErrUnavailable,
+			"remote: You have exceeded a secondary rate limit.\n" + git403: github.ErrUnavailable,
 			"fatal: Remote branch nope not found in upstream origin":       ErrRepoUnreachable,
 			"The requested URL returned error: 301":                        ErrRepoUnreachable,
 			"fatal: unable to access: The requested URL returned error: 5": nil,
@@ -485,12 +496,78 @@ func TestLinkedCloneNotFoundIsAccessRevoked(t *testing.T) {
 			}})
 			b.Tokens = newFakeTokens()
 			err := run(context.Background(), b)
+			wantNoLeak(t, "error", fmt.Sprint(err))
 			if err == nil || want != nil && !errors.Is(err, want) ||
+				want == github.ErrUnavailable && errors.Is(err, github.ErrAccessRevoked) ||
 				want == nil && (errors.Is(err, github.ErrAccessRevoked) || errors.Is(err, ErrRepoUnreachable)) {
 				t.Fatalf("%q: err = %v, want %v", stderr, err, want)
 			}
 		}
 	})
+}
+
+const git403 = "fatal: unable to access 'https://github.com/octo/app.git/': The requested URL returned error: 403"
+
+// The same words from a repository that is not linked keep their meaning.
+func TestUnlinkedCloneFailuresUnchanged(t *testing.T) {
+	for stderr, unreachable := range map[string]bool{
+		"fatal: could not read Username for 'https://github.com'":             true,
+		"fatal: Authentication failed for 'https://github.com/octo/app.git/'": true,
+		"remote: Write access to repository not granted.\n" + git403:          false,
+		git403: false,
+	} {
+		b := newBuilder(&testutil.FakeRunner{Handle: func(testutil.Call) (string, error) {
+			return "", runtime.NewExitError(128, stderr, "git clone: exit status 128: "+stderr)
+		}})
+		b.Tokens = newFakeTokens()
+		s := linkedSpec(t)
+		s.GithubInstallationID, s.GithubRepoID = 0, 0
+		err := pushErr(b, context.Background(), s)
+		if err == nil || errors.Is(err, ErrRepoUnreachable) != unreachable ||
+			errors.Is(err, github.ErrAccessRevoked) || errors.Is(err, github.ErrUnavailable) {
+			t.Fatalf("%q: err = %v", stderr, err)
+		}
+	}
+}
+
+// Task 5 review, SEC-R3: no verb and no slog form prints the credential,
+// wherever the access is held.
+func TestGitAccessNeverPrintsToken(t *testing.T) {
+	b := newBuilder(okRunner())
+	b.Tokens = newFakeTokens()
+	a, err := b.openGitHub(context.Background(), linkedInstID, linkedRepoID, linkedCloneURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a.scrubValues()) == 0 {
+		t.Fatal("no scrub values")
+	}
+	b.access = a
+	type byValue struct{ access gitAccess }
+	type byPointer struct{ access *gitAccess }
+	for _, v := range []any{a, *a, byValue{*a}, &byValue{*a}, byPointer{a}, &byPointer{a}, []*gitAccess{a}, []gitAccess{*a}, b, &b} {
+		for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%d"} {
+			text := fmt.Sprintf(verb, v)
+			wantNoLeak(t, fmt.Sprintf("%s of %T", verb, v), text)
+			if strings.Contains(text, fmt.Sprintf("%x", fakeCloneToken)) {
+				t.Fatalf("%s of %T holds the token in hex: %s", verb, v, text)
+			}
+		}
+		var buf bytes.Buffer
+		slog.New(slog.NewTextHandler(&buf, nil)).Info("x", "access", v)
+		slog.New(slog.NewJSONHandler(&buf, nil)).Info("x", "access", v)
+		wantNoLeak(t, fmt.Sprintf("slog of %T", v), buf.String())
+	}
+	for _, v := range []any{a, *a} {
+		if got := fmt.Sprintf("%+v %s", v, v); got != "[REDACTED] [REDACTED]" {
+			t.Fatalf("%T prints %q", v, got)
+		}
+		var buf bytes.Buffer
+		slog.New(slog.NewJSONHandler(&buf, nil)).Info("x", "access", v)
+		if !strings.Contains(buf.String(), `"access":"[REDACTED]"`) {
+			t.Fatalf("%T logs %s", v, buf.String())
+		}
+	}
 }
 
 // Review Focus 5: the current clone URL is used, and returned for the

@@ -504,7 +504,7 @@ var (
 	// git's words for a repository that is missing or needs credentials
 	// (GitHub, GitLab, Bitbucket and plain git-http-backend answer a private
 	// repo like a missing one).
-	gitNotFoundRe = regexp.MustCompile(`(?i)repository not found|repository '[^']*' not found|authentication failed|could not read username`)
+	gitNotFoundRe = regexp.MustCompile(gitMissingRe.String() + `|` + gitRefusedRe.String())
 	// Redirects are refused since Task 6a (http.followRedirects=false).
 	gitRedirectRe = regexp.MustCompile(`The requested URL returned error: 30[1-8]\b`)
 	// git's words for a branch or ref the remote does not have (clone

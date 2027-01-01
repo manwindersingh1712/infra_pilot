@@ -20,8 +20,13 @@ import (
 	"testing"
 	"time"
 
+	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/converter"
+	"go.temporal.io/sdk/interceptor"
 	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/worker"
+	"go.temporal.io/sdk/workflow"
 
 	"infrapilot/internal/github"
 	"infrapilot/internal/runtime"
@@ -43,8 +48,10 @@ var ghTestKey = sync.OnceValue(func() *rsa.PrivateKey {
 // fakeGitHub is GitHub's API for one repository (id 55, installation 100).
 type fakeGitHub struct {
 	mu         sync.Mutex
-	mintStatus int // 0 = 201
-	repoStatus int // 0 = 200
+	mintStatus int  // 0 = 201
+	repoStatus int  // 0 = 200
+	repoFails  int  // repoStatus applies to this many calls; 0 = all
+	live       bool // the token is minted and not revoked
 	cloneURL   string
 	calls      []string
 	mintBody   string
@@ -62,29 +69,37 @@ func (g *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(g.mintStatus)
 			return
 		}
+		g.live = true
 		w.WriteHeader(http.StatusCreated)
 		_, _ = fmt.Fprintf(w, `{"token":%q,"expires_at":%q}`, ghFakeToken, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
-	case r.Header.Get("Authorization") != "Bearer "+ghFakeToken:
+	case !g.live || r.Header.Get("Authorization") != "Bearer "+ghFakeToken:
 		w.WriteHeader(http.StatusUnauthorized)
 	case r.URL.Path == "/repositories/55":
 		if g.repoStatus != 0 {
 			w.WriteHeader(g.repoStatus)
+			if g.repoFails--; g.repoFails == 0 {
+				g.repoStatus = 0
+			}
 			return
 		}
 		_, _ = fmt.Fprintf(w, `{"id":55,"full_name":"example/app","html_url":"https://github.com/example/app","clone_url":%q,"private":true}`, g.cloneURL)
 	case r.Method == http.MethodDelete && r.URL.Path == "/installation/token":
+		g.live = false
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
 }
 
-func (g *fakeGitHub) revoked() int {
+func (g *fakeGitHub) revoked() int { return g.count("DELETE /installation/token") }
+func (g *fakeGitHub) minted() int  { return g.count("POST /app/installations/100/access_tokens") }
+
+func (g *fakeGitHub) count(call string) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	n := 0
 	for _, c := range g.calls {
-		if c == "DELETE /installation/token" {
+		if c == call {
 			n++
 		}
 	}
@@ -261,6 +276,7 @@ func TestAccessRevokedNonRetryable(t *testing.T) {
 		"uninstalled":             {setup: func(_ *testing.T, _ env, g *fakeGitHub, _ string) { g.mintStatus = 404 }},
 		"repository deselected":   {setup: func(_ *testing.T, _ env, g *fakeGitHub, _ string) { g.mintStatus = 422 }},
 		"repository inaccessible": {setup: func(_ *testing.T, _ env, g *fakeGitHub, _ string) { g.repoStatus = 404 }},
+		"repository forbidden":    {setup: func(_ *testing.T, _ env, g *fakeGitHub, _ string) { g.repoStatus = 403 }},
 		"clone refused":           {setup: func(*testing.T, env, *fakeGitHub, string) {}, gitErr: notFound, ran: true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -361,6 +377,147 @@ func TestUnavailableRetryable(t *testing.T) {
 	}
 	if _, err := e.githubDetect(t, runID); err == nil || isNonRetryable(err) {
 		t.Fatalf("detect err = %v, want retryable", err)
+	}
+}
+
+// retryPolicyInfo puts the build's retry policy in activity.GetInfo, as the
+// server does and the SDK's test environment does not.
+type retryPolicyInfo struct {
+	interceptor.WorkerInterceptorBase
+}
+
+type retryPolicyInbound struct {
+	interceptor.ActivityInboundInterceptorBase
+}
+
+type retryPolicyOutbound struct {
+	interceptor.ActivityOutboundInterceptorBase
+}
+
+func (*retryPolicyInfo) InterceptActivity(_ context.Context, next interceptor.ActivityInboundInterceptor) interceptor.ActivityInboundInterceptor {
+	i := &retryPolicyInbound{}
+	i.Next = next
+	return i
+}
+
+func (i *retryPolicyInbound) Init(out interceptor.ActivityOutboundInterceptor) error {
+	o := &retryPolicyOutbound{}
+	o.Next = out
+	return i.Next.Init(o)
+}
+
+func (o *retryPolicyOutbound) GetInfo(ctx context.Context) activity.Info {
+	info := o.Next.GetInfo(ctx)
+	info.RetryPolicy = buildOptions().RetryPolicy
+	return info
+}
+
+// runBuildWithRetries runs BuildImage under its real activity options.
+func (e env) runBuildWithRetries(t *testing.T, j store.Job) error {
+	t.Helper()
+	var s testsuite.WorkflowTestSuite
+	wf := s.NewTestWorkflowEnvironment()
+	wf.SetWorkerOptions(worker.Options{Interceptors: []interceptor.WorkerInterceptor{&retryPolicyInfo{}}})
+	wf.RegisterActivity(e.acts)
+	wf.ExecuteWorkflow(func(ctx workflow.Context) error {
+		ctx = workflow.WithActivityOptions(ctx, buildOptions())
+		return workflow.ExecuteActivity(ctx, e.acts.BuildImage, BuildInput{DeploymentID: j.DeploymentID}).Get(ctx, nil)
+	})
+	return wf.GetWorkflowError()
+}
+
+// Task 5 review, STAFF-R1 and STAFF-R4: GitHub can refuse a token it minted a
+// moment ago, and git's bare 403 can be a rate limit. Neither is lost access:
+// the build is retried, each attempt with its own token, and only the last
+// one stops promising another.
+func TestFreshTokenRefusedIsRetried(t *testing.T) {
+	git401 := "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+	git403 := "fatal: unable to access 'https://github.com/example/app.git/': The requested URL returned error: 403"
+	for name, tc := range map[string]struct {
+		repoStatus int
+		gitErr     error
+	}{
+		"api 401": {repoStatus: 401},
+		"git 401": {gitErr: runtime.NewExitError(128, git401, "git clone: exit status 128: "+git401)},
+		"git 403": {gitErr: runtime.NewExitError(128, git403, "git clone: exit status 128: "+git403)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, gh, _, w := githubEnv(t, "", tc.gitErr)
+			gh.repoStatus = tc.repoStatus
+			j := e.job(t, store.TypeApp)
+			e.linkRepo(t, j.ServiceID)
+			_, err := e.githubBuild(t, j, w)
+			var appErr *temporal.ApplicationError
+			if !errors.As(err, &appErr) || appErr.NonRetryable() || appErr.Type() != "GithubUnavailable" {
+				t.Fatalf("err = %v", err)
+			}
+			if m := w.messages(); m[len(m)-1] != "[error] GitHub did not answer; retrying. [github_unavailable]" {
+				t.Fatalf("build log %q", m)
+			}
+			runID, _, err := e.st.CreateDetectRun(context.Background(), j.ServiceID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.githubDetect(t, runID); err == nil || isNonRetryable(err) {
+				t.Fatalf("detect err = %v, want retryable", err)
+			}
+
+			before := gh.minted()
+			if err := e.runBuildWithRetries(t, j); err == nil {
+				t.Fatal("no error after the last attempt")
+			}
+			attempts := int(buildOptions().RetryPolicy.MaximumAttempts)
+			if n := gh.minted() - before; n != attempts || gh.revoked() != gh.minted() {
+				t.Fatalf("%d tokens for %d attempts, GitHub calls %q", n, attempts, gh.calls)
+			}
+			if m := w.messages(); m[len(m)-1] != "[error] GitHub did not answer. Try deploying again in a few minutes. [github_unavailable]" {
+				t.Fatalf("build log %q", m)
+			}
+		})
+	}
+
+	t.Run("accepted on the second attempt", func(t *testing.T) {
+		e, gh, _, _ := githubEnv(t, "", nil)
+		gh.repoStatus, gh.repoFails = 401, 1
+		j := e.job(t, store.TypeApp)
+		e.linkRepo(t, j.ServiceID)
+		if err := e.runBuildWithRetries(t, j); err != nil {
+			t.Fatal(err)
+		}
+		if gh.minted() != 2 || gh.revoked() != 2 {
+			t.Fatalf("GitHub calls %q", gh.calls)
+		}
+	})
+}
+
+// Task 5 review, SEC-R2: a build of a repository the service is no longer
+// linked to does not write that repository's URL over the service.
+func TestRenamedURLNotStoredAfterRelink(t *testing.T) {
+	other, inst := int64(77), int64(100)
+	for name, link := range map[string][2]*int64{"relinked": {&other, &inst}, "unlinked": {nil, nil}} {
+		t.Run(name, func(t *testing.T) {
+			e, _, _, _ := githubEnv(t, "", nil)
+			j := e.job(t, store.TypeApp)
+			e.linkRepo(t, j.ServiceID)
+			ctx := context.Background()
+			before, err := e.st.GetService(ctx, j.ServiceID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fb := &fakeBuilder{res: build.BuildResult{RepoURL: "https://github.com/neworg/renamed.git"}}
+			e.acts.Builder = changingBuilder{fb, func() {
+				if err := e.st.SetServiceGithub(ctx, j.ServiceID, link[0], link[1], nil, false); err != nil {
+					t.Fatal(err)
+				}
+			}}
+			if _, err := e.run(t, e.acts.BuildImage, BuildInput{DeploymentID: j.DeploymentID}); err != nil {
+				t.Fatal(err)
+			}
+			after, err := e.st.GetService(ctx, j.ServiceID)
+			if err != nil || *after.RepoURL != *before.RepoURL {
+				t.Fatalf("repo url %s -> %s, %v", *before.RepoURL, *after.RepoURL, err)
+			}
+		})
 	}
 }
 

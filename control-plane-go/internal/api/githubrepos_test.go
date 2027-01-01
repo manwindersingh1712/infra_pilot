@@ -692,7 +692,7 @@ func TestRepoRenamedWhileEditing(t *testing.T) {
 	g := newRepoHarness(t)
 	f, tok := g.seed(store.TypeApp)
 	patchOK(g, tok, f.ServiceID, map[string]any{"repoUrl": "https://github.com/acme/web", "github": map[string]any{"installationId": 77, "repoId": 1}, "autoDeploy": true})
-	if ok, err := g.st.UpdateRepoURLIfUnchanged(context.Background(), f.ServiceID, "https://github.com/acme/web", "https://github.com/acme/site.git"); err != nil || !ok {
+	if ok, err := g.st.UpdateRepoURLIfUnchanged(context.Background(), f.ServiceID, "https://github.com/acme/web", "https://github.com/acme/site.git", 1); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	// The last body types the new name by hand.

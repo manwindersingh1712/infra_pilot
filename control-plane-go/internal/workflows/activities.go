@@ -453,7 +453,7 @@ func (a *Activities) BuildImage(ctx context.Context, in BuildInput) (BuildOutput
 func (a *Activities) storeRenamedRepo(ctx context.Context, job store.Job, repoURL string) {
 	log := a.Log.With("serviceId", job.ServiceID, "deploymentId", job.DeploymentID,
 		"old", gitsrc.RedactURL(*job.RepoURL), "new", gitsrc.RedactURL(repoURL))
-	switch updated, err := a.Store.UpdateRepoURLIfUnchanged(ctx, job.ServiceID, *job.RepoURL, repoURL); {
+	switch updated, err := a.Store.UpdateRepoURLIfUnchanged(ctx, job.ServiceID, *job.RepoURL, repoURL, job.GithubRepoID); {
 	case err != nil:
 		log.Warn("renamed GitHub repository: the new URL was not stored", "error", err)
 	case updated:

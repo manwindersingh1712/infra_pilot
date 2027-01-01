@@ -314,12 +314,13 @@ func (s *Store) UpdateServiceSource(ctx context.Context, id string, repoURL *str
 }
 
 // UpdateRepoURLIfUnchanged replaces a live service's repo URL when it is
-// still old (Plan 5: a linked repository was renamed), and reports whether it
-// did: false when the owner changed the URL meanwhile or the service is gone.
-func (s *Store) UpdateRepoURLIfUnchanged(ctx context.Context, id, old, repoURL string) (bool, error) {
+// still old and the service is still linked to the GitHub repository repoID
+// (Plan 5: a linked repository was renamed), and reports whether it did: false
+// when the owner changed the URL or the link meanwhile, or the service is gone.
+func (s *Store) UpdateRepoURLIfUnchanged(ctx context.Context, id, old, repoURL string, repoID int64) (bool, error) {
 	tag, err := s.db.Exec(ctx,
-		`UPDATE "Service" SET "repoUrl" = $3 WHERE "id" = $1 AND "repoUrl" = $2 AND "deletedAt" IS NULL`,
-		id, old, repoURL)
+		`UPDATE "Service" SET "repoUrl" = $3 WHERE "id" = $1 AND "repoUrl" = $2 AND "githubRepoId" = $4 AND "deletedAt" IS NULL`,
+		id, old, repoURL, repoID)
 	return tag.RowsAffected() > 0, err
 }
 

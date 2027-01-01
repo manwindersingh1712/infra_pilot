@@ -947,6 +947,11 @@ func TestGithubListsAreCached(t *testing.T) {
 	if g.gh.minted != minted+1 {
 		t.Error("the token outlived the disconnect")
 	}
+	// A refused token drops the lists read with it, not only the one asked for.
+	last := g.gh.minted
+	g.gh.refuse = func(n int) bool { return n <= last }
+	expectStatus(t, g.do("GET", "/github/repos/2/branches?installationId=77", tok, nil), 200)
+	read(true, "after a 401")
 	// A failure is not kept.
 	g.refetch()
 	g.failWith("/installation/repositories", 502, nil)

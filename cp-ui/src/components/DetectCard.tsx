@@ -4,6 +4,9 @@ import {
   builderBadge, commandRows, detectedLine, elapsedLabel, ignoredLine, pollDetectRun, startErrorMessage,
   type DetectOutcome, type DetectResult,
 } from "../lib/detect";
+import { color, font, fontSize, noticeStyle } from "../lib/theme";
+import { Badge } from "./ui/Badge";
+import { Button, Spinner } from "./ui/Button";
 
 // The detect preview (Plan 4 Task 12): POST /services/:id/detect once per
 // click, then poll the run every 2 s (lib/detect.ts pollDetectRun) until it is
@@ -33,37 +36,14 @@ interface DetectCardProps {
   onStateChange?: (kind: "idle" | "running" | "done" | "failed" | "error") => void;
 }
 
-const AMBER = { text: "#fbbf24", bg: "rgba(245,158,11,0.08)", border: "rgba(245,158,11,0.25)" };
-
 const box: React.CSSProperties = {
-  border: "1px solid rgba(255,255,255,0.1)",
-  borderRadius: 10,
-  background: "rgba(255,255,255,0.03)",
-  padding: 16,
-  display: "flex",
-  flexDirection: "column",
-  gap: 10,
-  fontSize: 13,
-  color: "#e5e7eb",
+  border: `1px solid ${color.border}`, borderRadius: 10, background: color.surface, padding: 16, display: "flex", flexDirection: "column", gap: 12,
+  fontSize: fontSize.md, lineHeight: 1.5, color: color.text,
 };
-
-const smallButton: React.CSSProperties = {
-  padding: "8px 14px",
-  borderRadius: 8,
-  border: "1px solid rgba(255,255,255,0.12)",
-  background: "rgba(255,255,255,0.05)",
-  color: "#e5e7eb",
-  cursor: "pointer",
-  fontSize: 13,
-};
-
-const primaryButton: React.CSSProperties = {
-  ...smallButton,
-  border: "none",
-  background: "linear-gradient(135deg, #8b5cf6, #7c3aed)",
-  color: "#fff",
-  fontWeight: 500,
-};
+const muted: React.CSSProperties = { color: color.textMuted };
+const bad: React.CSSProperties = { color: color.dangerText };
+const code: React.CSSProperties = { fontFamily: font.mono, fontSize: fontSize.sm, overflowWrap: "anywhere" };
+const actions: React.CSSProperties = { display: "flex", flexWrap: "wrap", gap: 8 };
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
@@ -78,7 +58,7 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 export function AmberList({ items, testId }: { items: string[]; testId?: string }) {
   if (items.length === 0) return null;
   return (
-    <ul data-testid={testId} style={{ margin: 0, padding: "8px 12px 8px 28px", background: AMBER.bg, border: `1px solid ${AMBER.border}`, borderRadius: 8, color: AMBER.text, lineHeight: 1.5 }}>
+    <ul data-testid={testId} style={{ ...noticeStyle("warning"), margin: 0, paddingLeft: 30 }}>
       {items.map((t, i) => (
         <li key={i}>{t}</li>
       ))}
@@ -165,49 +145,47 @@ export function DetectCard({ serviceId, autoStart = false, onDeploy, onOpenSetti
   const running = state.kind === "running";
   const blocked = running || !!disabledReason;
   const detectButton = (
-    <button data-testid="detect-run" style={{ ...smallButton, opacity: blocked ? 0.5 : 1, cursor: blocked ? "not-allowed" : "pointer" }} disabled={blocked} onClick={() => void run()}>
+    <Button data-testid="detect-run" disabled={blocked} onClick={() => void run()}>
       {state.kind === "idle" ? "Preview detection" : "Detect again"}
-    </button>
+    </Button>
   );
   const reason = disabledReason ? (
-    <div data-testid="detect-disabled-reason" style={{ color: "#fbbf24", fontSize: 12 }}>{disabledReason}</div>
+    <div data-testid="detect-disabled-reason" style={{ color: color.warningText, fontSize: fontSize.sm }}>{disabledReason}</div>
   ) : note ? (
-    <div style={{ color: "#9ca3af", fontSize: 12 }}>{note}</div>
+    <div style={{ ...muted, fontSize: fontSize.sm }}>{note}</div>
   ) : null;
 
   return (
     <div style={box} data-testid="detect-card" data-state={state.kind === "result" ? state.outcome.kind : state.kind}>
       {state.kind === "idle" && (
         <>
-          <div style={{ color: "#9ca3af" }}>See how Infra Pilot will build this service before you deploy it.</div>
+          <div style={muted}>See how Infra Pilot will build this service before you deploy it.</div>
           {reason}
           <div>{detectButton}</div>
         </>
       )}
 
       {state.kind === "running" && (
-        <div role="status" style={{ display: "flex", alignItems: "center", gap: 10, color: "#9ca3af" }}>
-          <span style={{ display: "inline-block", width: 14, height: 14, border: "2px solid rgba(139,92,246,0.3)", borderTopColor: "#8b5cf6", borderRadius: "50%", animation: "spin 1s linear infinite" }} />
+        <div role="status" style={{ display: "flex", alignItems: "center", gap: 10, color: color.infoText }}>
+          <Spinner />
           {elapsedLabel(now - state.startedAt) ?? "Detecting how to build this app…"}
         </div>
       )}
 
       {state.kind === "error" && (
         <>
-          <div role="alert" style={{ color: "#f87171" }}>{state.message}</div>
+          <div role="alert" style={bad}>{state.message}</div>
           <div>{detectButton}</div>
         </>
       )}
 
       {state.kind === "result" && state.outcome.kind === "failed" && (
         <>
-          <div role="alert" data-testid="detect-failed" style={{ color: "#f87171", fontWeight: 600 }}>{state.outcome.title}</div>
+          <div role="alert" data-testid="detect-failed" style={{ ...bad, fontWeight: 600 }}>{state.outcome.title}</div>
           <AmberList items={state.outcome.hints} testId="detect-hints" />
-          <div style={{ display: "flex", gap: 8 }}>
+          <div style={actions}>
             {onOpenSettings && (
-              <button data-testid="detect-open-settings" style={smallButton} onClick={onOpenSettings}>
-                Open Settings
-              </button>
+              <Button data-testid="detect-open-settings" onClick={onOpenSettings}>Open Settings</Button>
             )}
             {detectButton}
           </div>
@@ -216,17 +194,13 @@ export function DetectCard({ serviceId, autoStart = false, onDeploy, onOpenSetti
 
       {state.kind === "result" && state.outcome.kind === "done" && (
         <DetectResultView result={state.outcome.result}>
-          {deployError && <div role="alert" style={{ color: "#f87171" }}>{deployError}</div>}
-          <div style={{ display: "flex", gap: 8 }}>
+          {deployError && <div role="alert" style={bad}>{deployError}</div>}
+          <div style={actions}>
             {onDeploy && (
-              <button data-testid="detect-deploy" style={{ ...primaryButton, opacity: deploying ? 0.6 : 1 }} disabled={deploying} onClick={() => void deploy()}>
-                {deploying ? "Deploying…" : "Deploy"}
-              </button>
+              <Button variant="primary" data-testid="detect-deploy" loading={deploying} onClick={() => void deploy()}>{deploying ? "Deploying…" : "Deploy"}</Button>
             )}
             {onOpenSettings && (
-              <button style={smallButton} onClick={onOpenSettings}>
-                Settings
-              </button>
+              <Button onClick={onOpenSettings}>Settings</Button>
             )}
             {detectButton}
           </div>
@@ -244,29 +218,27 @@ export function DetectResultView({ result, children }: { result: DetectResult; c
   return (
     <>
       <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        <span data-testid="detect-builder" style={{ fontSize: 12, padding: "3px 8px", borderRadius: 4, background: "rgba(139,92,246,0.15)", color: "#c4b5fd", border: "1px solid rgba(139,92,246,0.3)" }}>
-          {builderBadge(result.builder, { dockerfile: result.dockerfile })}
-        </span>
+        <Badge tone="neutral" data-testid="detect-builder">{builderBadge(result.builder, { dockerfile: result.dockerfile })}</Badge>
         {detected && <span data-testid="detect-providers" style={{ fontWeight: 600 }}>Detected: {detected}</span>}
       </div>
       {rows.length > 0 && (
-        <div style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "4px 12px" }}>
+        <div style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "6px 16px" }}>
           {rows.map((r) => (
             <div key={r.label} style={{ display: "contents" }}>
-              <span style={{ color: "#9ca3af" }}>{r.label}</span>
-              <code style={{ fontFamily: "ui-monospace, monospace", fontSize: 12, wordBreak: "break-all" }}>{r.value}</code>
+              <span style={muted}>{r.label}</span>
+              <code style={code}>{r.value}</code>
             </div>
           ))}
         </div>
       )}
       {(result.configFile || result.railpackConfig) && (
-        <div style={{ color: "#9ca3af" }}>
-          {result.configFile && <>Config: <code>{result.configFile}</code>. </>}
-          {result.railpackConfig && <>Railpack config: <code>{result.railpackConfig}</code>.</>}
+        <div style={muted}>
+          {result.configFile && <>Config: <code style={code}>{result.configFile}</code>. </>}
+          {result.railpackConfig && <>Railpack config: <code style={code}>{result.railpackConfig}</code>.</>}
         </div>
       )}
       <AmberList items={[...result.hints, ...result.warnings]} testId="detect-notes" />
-      {ignored && <div style={{ color: "#9ca3af" }}>{ignored}</div>}
+      {ignored && <div style={muted}>{ignored}</div>}
       {children}
     </>
   );

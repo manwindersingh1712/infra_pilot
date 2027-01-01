@@ -1,7 +1,7 @@
 import { useId, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { isImeKey } from "../lib/ime";
 import { applyCompletion, completionContext, completions, tabAccepts, type Completion, type RefData } from "../lib/references";
-import { SECRET_INPUT_PROPS, color, font, fontSize, inputStyle, radius, space } from "../lib/theme";
+import { SECRET_INPUT_PROPS, color, font, fontSize, inputStyle, radius, shadow, space } from "../lib/theme";
 
 // ReferenceInput is a one-line value input with ${{ autocomplete (Plan 4
 // P2-6): typing "${{" lists "shared" and the project's service slugs, then
@@ -99,6 +99,7 @@ export function ReferenceInput({
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
         onKeyDown={onKeyDown}
+        className="cp-input"
         style={{ ...inputStyle, fontFamily: font.mono, fontSize: fontSize.md }}
       />
       {open && (
@@ -108,8 +109,8 @@ export function ReferenceInput({
           aria-label="References"
           style={{
             position: "absolute", top: "calc(100% + 4px)", left: 0, right: 0, zIndex: 20, margin: 0, padding: space.xs,
-            listStyle: "none", maxHeight: 220, overflowY: "auto", background: color.surfaceRaised,
-            border: `1px solid ${color.borderStrong}`, borderRadius: radius.md, boxShadow: "0 12px 32px rgba(0,0,0,0.5)",
+            listStyle: "none", maxHeight: 220, overflowY: "auto", background: color.surfaceOverlay,
+            border: `1px solid ${color.borderStrong}`, borderRadius: 10, boxShadow: shadow.menu,
           }}
         >
           {items.map((c, i) => (
@@ -132,7 +133,7 @@ export function ReferenceInput({
               <span style={{ fontFamily: font.mono, fontSize: fontSize.md, color: color.text, overflow: "hidden", textOverflow: "ellipsis" }}>
                 {c.label}
               </span>
-              {c.detail && <span style={{ fontSize: fontSize.xs, color: color.textSubtle, whiteSpace: "nowrap" }}>{c.detail}</span>}
+              {c.detail && <span style={{ fontSize: fontSize.sm, color: color.textSubtle, whiteSpace: "nowrap" }}>{c.detail}</span>}
             </li>
           ))}
         </ul>

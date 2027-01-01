@@ -4,7 +4,13 @@ import {
   cliCommand, cliHint, connectPath, connectReference, connectReferenceHint, connectRows, connectionPanelState, copyButtonLabel, localUrlRow, noPasswordNotice, parseConnectInfo,
   type ConnectInfo, type CopyResult, type DeploymentLike,
 } from "../lib/serviceActions";
-import { buttonStyle, clippedValue, color, font, fontSize, noticeStyle, radius, space } from "../lib/theme";
+import { clippedValue, color, font, fontSize, noticeStyle, radius, space, weight } from "../lib/theme";
+import { EyeIcon, EyeOffIcon } from "./brand/icons";
+import { Button } from "./ui/Button";
+import { CopyButton } from "./ui/CopyButton";
+import { EmptyState, ErrorState } from "./ui/states";
+import { Skeleton, SkeletonGroup } from "./ui/Skeleton";
+import { Delayed } from "./settings/Delayed";
 
 // The Connect tab of a managed database (Plan 4 P2-5): the variables it
 // publishes to the project's other services (GET /services/:id/connect),
@@ -22,19 +28,13 @@ import { buttonStyle, clippedValue, color, font, fontSize, noticeStyle, radius, 
 
 type Load<T> = { kind: "loading" } | { kind: "ready"; info: T } | { kind: "failed"; message: string };
 
-const sectionTitle: CSSProperties = {
-  margin: `${space.xl}px 0 ${space.sm}px`,
-  fontSize: fontSize.xs,
-  fontWeight: 600,
-  color: color.textSubtle,
-  textTransform: "uppercase",
-  letterSpacing: "0.6px",
-};
+const sectionTitle: CSSProperties = { margin: 0, fontSize: fontSize.lg, fontWeight: weight.semibold, lineHeight: 1.35 };
+const section: CSSProperties = { display: "flex", flexDirection: "column", gap: space.md };
 
 const card: CSSProperties = {
   background: color.surface,
   border: `1px solid ${color.border}`,
-  borderRadius: radius.lg,
+  borderRadius: 10,
 };
 
 const mono: CSSProperties = { fontFamily: font.mono, fontSize: fontSize.md, color: color.text };
@@ -45,16 +45,6 @@ const mono: CSSProperties = { fontFamily: font.mono, fontSize: fontSize.md, colo
 // scrolls sideways and never gets a title (walk PROD-4).
 const monoValue: CSSProperties = { ...mono, ...clippedValue(false) };
 const secretValue: CSSProperties = { ...mono, ...clippedValue(true) };
-
-const smallButton = (disabled = false): CSSProperties => ({
-  ...buttonStyle("secondary", disabled),
-  padding: "4px 10px",
-  fontSize: fontSize.sm,
-  whiteSpace: "nowrap",
-  // PP-PROD-2: wide enough for "Copied!" so the neighbouring button never shifts.
-  minWidth: 64,
-  justifyContent: "center",
-});
 
 const muted: CSSProperties = { margin: 0, fontSize: fontSize.sm, color: color.textMuted, lineHeight: 1.5 };
 
@@ -182,9 +172,8 @@ export function ConnectTab({
           : { title: "Not running", detail: "Deploy the database to see its connection details." };
     return (
       <div style={{ padding: space.xl }}>
-        <div data-testid="connection-empty" style={{ ...card, textAlign: "center", padding: space.xxl }}>
-          <p style={{ margin: 0, fontSize: fontSize.base, color: color.text, fontWeight: 500 }}>{notice.title}</p>
-          {notice.detail && <p style={{ ...muted, marginTop: space.sm }}>{notice.detail}</p>}
+        <div data-testid="connection-empty" style={{ border: `1px dashed ${color.borderStrong}`, borderRadius: 10, padding: space.sm }}>
+          <EmptyState headingLevel="h3" title={notice.title} detail={notice.detail || undefined} />
         </div>
       </div>
     );
@@ -192,8 +181,17 @@ export function ConnectTab({
 
   if (masked.kind === "loading") {
     return (
-      <div style={{ padding: space.xl, color: color.textMuted, fontSize: fontSize.md }} aria-busy="true">
-        Loading connection details…
+      <div style={{ padding: space.xl }} aria-busy="true">
+        <Delayed>
+          <SkeletonGroup label="Loading connection details…">
+            <div style={section}>
+              <Skeleton width={130} height={20} />
+              <Skeleton height={112} radius={10} />
+              <Skeleton width={90} height={20} />
+              <Skeleton height={220} radius={10} />
+            </div>
+          </SkeletonGroup>
+        </Delayed>
       </div>
     );
   }
@@ -201,12 +199,13 @@ export function ConnectTab({
   if (masked.kind === "failed") {
     return (
       <div style={{ padding: space.xl }}>
-        <div role="alert" data-testid="connect-error" style={{ ...noticeStyle("error"), display: "flex", alignItems: "center", gap: space.md }}>
-          <span style={{ flex: 1 }}>Could not load the connection details. {masked.message}</span>
-          <button data-testid="connect-retry" onClick={() => setAttempt((n) => n + 1)} style={smallButton()}>
-            Retry
-          </button>
-        </div>
+        <ErrorState
+          testId="connect-error"
+          headingLevel="h3"
+          title="Could not load the connection details"
+          message={masked.message}
+          action={<Button variant="primary" data-testid="connect-retry" onClick={() => setAttempt((n) => n + 1)}>Retry</Button>}
+        />
       </div>
     );
   }
@@ -219,26 +218,29 @@ export function ConnectTab({
   const address = `${info.host}:${info.port}`;
 
   const copyButton = (field: string, value: string | null, secret: boolean, label = "Copy", ariaLabel = `Copy ${field}`, flashField = field) => (
-    <button
-      type="button"
+    <Button
+      size="sm"
+      variant="ghost"
       aria-label={ariaLabel}
       onClick={() => (value !== null ? copy(value, flashField) : secret ? void copySecret(field, flashField) : undefined)}
       disabled={value === null && !secret}
-      style={smallButton(value === null && !secret)}
+      // PP-PROD-2: wide enough for "Copied!", so the button beside it never shifts.
+      style={{ minWidth: label === "Copy" ? 68 : 92 }}
     >
       {copyButtonLabel(copied, flashField, label)}
-    </button>
+    </Button>
   );
 
   return (
-    <div style={{ padding: space.xl, display: "flex", flexDirection: "column" }}>
-      <h3 style={{ ...sectionTitle, marginTop: 0 }}>Private network</h3>
+    <div style={{ padding: space.xl, display: "flex", flexDirection: "column", gap: space.xl, color: color.text }}>
+      <section style={section}>
+      <h3 style={sectionTitle}>Private network</h3>
       <div style={{ ...card, padding: space.lg, display: "flex", flexDirection: "column", gap: space.md }}>
         <div style={{ display: "flex", alignItems: "center", gap: space.md }}>
           <span style={{ ...monoValue, flex: 1, fontSize: fontSize.base }} data-field="host" title={address}>
             {address}
           </span>
-          {copyButton("host", address, false)}
+          <CopyButton iconOnly size="sm" label="Copy host" value={address} />
         </div>
         <p style={muted}>
           Services in this project reach this database at this address. It is not exposed to the internet.
@@ -253,7 +255,7 @@ export function ConnectTab({
               <span style={{ ...monoValue, flex: 1 }} data-field="local" title={`${info.local.host}:${info.local.port}`}>
                 {info.local.host}:{info.local.port}
               </span>
-              {copyButton("local", `${info.local.host}:${info.local.port}`, false)}
+              <CopyButton iconOnly size="sm" label="Copy local" value={`${info.local.host}:${info.local.port}`} />
             </div>
             {localUrl && (
               <div style={{ display: "flex", alignItems: "center", gap: space.md }} data-field={localUrl.field}>
@@ -266,23 +268,31 @@ export function ConnectTab({
           </div>
         )}
       </div>
+      </section>
 
       {!info.hasPassword && (
-        <div role="status" style={{ ...noticeStyle("warning"), marginTop: space.lg }}>
+        <div role="status" style={noticeStyle("warning")}>
           {noPasswordNotice(info.serviceType)}
         </div>
       )}
 
-      <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between" }}>
+      <section style={section}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", minHeight: 32 }}>
         <h3 style={sectionTitle}>Variables</h3>
         {hasSecrets && (
-          <button data-testid="reveal-toggle" onClick={() => void toggleReveal()} disabled={revealing} style={{ ...smallButton(revealing), marginBottom: space.sm }}>
+          <Button
+            data-testid="reveal-toggle"
+            variant="ghost"
+            icon={show ? <EyeOffIcon size={15} /> : <EyeIcon size={15} />}
+            onClick={() => void toggleReveal()}
+            loading={revealing}
+          >
             {revealing ? "Revealing…" : show ? "Hide values" : "Reveal values"}
-          </button>
+          </Button>
         )}
       </div>
       {revealError && (
-        <div role="alert" data-testid="reveal-error" style={{ ...noticeStyle("error"), marginBottom: space.sm }}>
+        <div role="alert" data-testid="reveal-error" style={noticeStyle("error")}>
           Could not reveal the values. {revealError}
         </div>
       )}
@@ -294,18 +304,19 @@ export function ConnectTab({
             data-field={row.field}
             style={{
               display: "grid",
-              gridTemplateColumns: "minmax(110px, 30%) 1fr auto auto",
+              gridTemplateColumns: "minmax(110px, 0.5fr) minmax(0, 1fr) auto auto",
               alignItems: "center",
-              gap: space.md,
-              padding: `${space.sm + 2}px ${space.lg}px`,
+              columnGap: space.xs,
+              minHeight: 44,
+              padding: "5px 6px 5px 16px",
               borderTop: i === 0 ? "none" : `1px solid ${color.border}`,
             }}
           >
-            <span role="rowheader" style={{ ...mono, fontSize: fontSize.sm, color: color.textMuted, overflowWrap: "anywhere" }}>
+            <span role="rowheader" style={{ ...mono, fontWeight: weight.semibold, overflowWrap: "anywhere" }}>
               {row.label}
             </span>
             {/* P2-5 re-review RR-3: a cut-off value shows in full on hover (never a secret). */}
-            <span role="cell" style={row.secret ? secretValue : monoValue} title={row.secret ? undefined : row.value}>
+            <span role="cell" style={{ ...(row.secret ? secretValue : monoValue), color: color.textMuted, marginRight: space.sm }} title={row.secret ? undefined : row.value}>
               {row.value}
             </span>
             <span role="cell">
@@ -317,12 +328,13 @@ export function ConnectTab({
           </div>
         ))}
       </div>
-      <p style={{ ...muted, marginTop: space.sm }}>
+      <p style={muted}>
         {connectReferenceHint(info)}
       </p>
+      </section>
 
       {cli && (
-        <>
+        <section style={section}>
           <h3 style={sectionTitle}>Connect from a terminal</h3>
           <div style={{ ...card, padding: space.lg, display: "flex", flexDirection: "column", gap: space.sm }}>
             <div style={{ display: "flex", alignItems: "center", gap: space.md }}>
@@ -333,11 +345,11 @@ export function ConnectTab({
               >
                 {cli}
               </code>
-              {copyButton("cli", cli, false)}
+              <CopyButton iconOnly size="sm" label="Copy cli" value={cli} />
             </div>
             <p style={muted}>{cliHint(info)}</p>
           </div>
-        </>
+        </section>
       )}
     </div>
   );

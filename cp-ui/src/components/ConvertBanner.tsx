@@ -5,7 +5,9 @@ import {
   parseConvertAnswer, whatChangesLines,
 } from "../lib/convert";
 import type { DetectOutcome } from "../lib/detect";
+import { color, fontSize } from "../lib/theme";
 import { DetectCard } from "./DetectCard";
+import { Button } from "./ui/Button";
 
 // The conversion banner on a legacy service (Plan 4 Task 13, Task 12
 // Product): the button runs a detect and shows the card; a done run is
@@ -31,30 +33,10 @@ interface ConvertBannerProps {
 }
 
 const wrap: React.CSSProperties = {
-  margin: "12px 20px 0",
-  padding: 14,
-  borderRadius: 10,
-  border: "1px solid rgba(245,158,11,0.3)",
-  background: "rgba(245,158,11,0.06)",
-  color: "#e5e7eb",
-  fontSize: 13,
-  lineHeight: 1.5,
-  display: "flex",
-  flexDirection: "column",
-  gap: 10,
+  margin: "12px 24px 0", padding: 16, borderRadius: 10, border: `1px solid ${color.warningBorder}`, background: color.warningSoft, color: color.text,
+  fontSize: fontSize.md, lineHeight: 1.5, display: "flex", flexDirection: "column", gap: 12,
 };
-
-const button: React.CSSProperties = {
-  alignSelf: "flex-start",
-  padding: "8px 14px",
-  borderRadius: 8,
-  border: "none",
-  background: "linear-gradient(135deg, #8b5cf6, #7c3aed)",
-  color: "#fff",
-  fontWeight: 500,
-  fontSize: 13,
-  cursor: "pointer",
-};
+const start: React.CSSProperties = { alignSelf: "flex-start" };
 
 export function ConvertBanner({ service, onConverted, onDeploy }: ConvertBannerProps) {
   const [step, setStep] = useState<Step>({ kind: "banner" });
@@ -112,10 +94,8 @@ export function ConvertBanner({ service, onConverted, onDeploy }: ConvertBannerP
   if (step.kind === "converted") {
     return (
       <div style={wrap} data-testid="convert-banner" data-step="converted">
-        <div role="status" style={{ color: "#4ade80" }}>{CONVERTED_NOTE}</div>
-        <button data-testid="convert-deploy" style={{ ...button, opacity: deploying ? 0.6 : 1 }} disabled={deploying} onClick={() => void deploy()}>
-          {deploying ? "Deploying…" : "Deploy"}
-        </button>
+        <div role="status" style={{ color: color.successText }}>{CONVERTED_NOTE}</div>
+        <Button variant="primary" style={start} data-testid="convert-deploy" loading={deploying} onClick={() => void deploy()}>{deploying ? "Deploying…" : "Deploy"}</Button>
       </div>
     );
   }
@@ -127,9 +107,7 @@ export function ConvertBanner({ service, onConverted, onDeploy }: ConvertBannerP
     <div style={wrap} data-testid="convert-banner" data-step={step.kind}>
       <div>{banner}</div>
       {step.kind === "banner" ? (
-        <button data-testid="convert-start" style={button} onClick={() => setStep({ kind: "detecting" })}>
-          {CONVERT_BUTTON}
-        </button>
+        <Button variant="primary" style={start} data-testid="convert-start" onClick={() => setStep({ kind: "detecting" })}>{CONVERT_BUTTON}</Button>
       ) : (
         <DetectCard
           serviceId={service.id}
@@ -144,8 +122,8 @@ export function ConvertBanner({ service, onConverted, onDeploy }: ConvertBannerP
           }}
         />
       )}
-      {step.kind === "failed" && <div data-testid="convert-failed" style={{ color: "#fbbf24" }}>{convertFailedNote(service.serviceType)}</div>}
-      {step.kind === "checking" && <div role="status" style={{ color: "#9ca3af" }}>Checking what changes…</div>}
+      {step.kind === "failed" && <div data-testid="convert-failed" style={{ color: color.warningText }}>{convertFailedNote(service.serviceType)}</div>}
+      {step.kind === "checking" && <div role="status" style={{ color: color.textMuted }}>Checking what changes…</div>}
       {lines && (
         <div data-testid="convert-changes">
           <div style={{ fontWeight: 600, marginBottom: 4 }}>{WHAT_CHANGES_TITLE}</div>
@@ -156,20 +134,15 @@ export function ConvertBanner({ service, onConverted, onDeploy }: ConvertBannerP
               ))}
             </ul>
           ) : (
-            <div style={{ color: "#9ca3af" }}>{NOTHING_CHANGES_NOTE}</div>
+            <div style={{ color: color.textMuted }}>{NOTHING_CHANGES_NOTE}</div>
           )}
         </div>
       )}
-      {step.kind === "error" && <div role="alert" style={{ color: "#f87171" }}>{step.message}</div>}
+      {step.kind === "error" && <div role="alert" style={{ color: color.dangerText }}>{step.message}</div>}
       {runId && lines && (
-        <button
-          data-testid="convert-apply"
-          style={{ ...button, opacity: step.kind === "converting" ? 0.6 : 1 }}
-          disabled={step.kind === "converting"}
-          onClick={() => void convert(runId, lines)}
-        >
+        <Button variant="primary" style={start} data-testid="convert-apply" loading={step.kind === "converting"} onClick={() => void convert(runId, lines)}>
           {step.kind === "converting" ? "Converting…" : "Convert"}
-        </button>
+        </Button>
       )}
     </div>
   );

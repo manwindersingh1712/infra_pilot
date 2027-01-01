@@ -1,9 +1,16 @@
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { apiFetch, humanizeApiError } from "../lib/api";
 import { keyProblem, refExpr, sharedDeletedNotice, SHARED_NAMESPACE } from "../lib/references";
-import { SECRET_INPUT_PROPS, buttonStyle, clippedValue, color, font, fontSize, inputStyle, noticeStyle, radius, space } from "../lib/theme";
-import { refocusInside, useDialogFocus } from "../hooks/useDialogFocus";
+import { isImeKey } from "../lib/ime";
+import { SECRET_INPUT_PROPS, clippedValue, color, font, fontSize, inputStyle, noticeStyle, space, weight } from "../lib/theme";
+import { refocusInside } from "../hooks/useDialogFocus";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { CopyIcon, EyeIcon, EyeOffIcon, PlusIcon, TrashIcon } from "./brand/icons";
+import { Button } from "./ui/Button";
+import { Dialog } from "./ui/Dialog";
+import { EmptyState, ErrorState } from "./ui/states";
+import { useToast } from "./ui/toast";
+import { MASK, RowMenu, RowsSkeleton, VariableRow, VariableTable } from "./settings/VariableRows";
 
 interface SharedVar {
   id: string;
@@ -19,16 +26,18 @@ const mono: CSSProperties = { fontFamily: font.mono, fontSize: fontSize.md };
 // is added to a service automatically. Values are masked until shown.
 export function SharedVariablesDialog({ projectId, open, onClose }: { projectId: string; open: boolean; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
-  const onKeyDown = useDialogFocus(ref, open, onClose);
   const [vars, setVars] = useState<SharedVar[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [loadFailed, setLoadFailed] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [adds, setAdds] = useState(0); // remounts the name field, which takes the focus, after each add
+  const toast = useToast();
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [newKey, setNewKey] = useState("");
   const [newValue, setNewValue] = useState("");
   const [revealed, setRevealed] = useState<Record<string, string> | null>(null);
   const [visible, setVisible] = useState<Set<string>>(new Set());
-  const [copied, setCopied] = useState<string | null>(null);
   // The key whose delete waits for the in-app confirmation (RR-2).
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   // Bumped whenever the dialog closes: a reveal answer that arrives after
@@ -46,7 +55,11 @@ export function SharedVariablesDialog({ projectId, open, onClose }: { projectId:
     if (!open) {
       session.current++;
       setPendingDelete(null);
-      // Closing drops every decrypted value.
+      // Closing drops every decrypted or typed value.
+      setAdding(false);
+      setNewKey("");
+      setNewValue("");
+      setLoaded(false);
       setRevealed(null);
       setVisible(new Set());
       setNotice(null);
@@ -58,15 +71,14 @@ export function SharedVariablesDialog({ projectId, open, onClose }: { projectId:
   }, [open, projectId]);
 
   async function load() {
-    setLoading(true);
     setRevealed(null);
     setVisible(new Set());
     try {
       setVars(await apiFetch<SharedVar[]>(`/projects/${projectId}/variables`));
+      setLoadFailed(null);
+      setLoaded(true);
     } catch (err) {
-      setError(humanizeApiError(err));
-    } finally {
-      setLoading(false);
+      setLoadFailed(humanizeApiError(err));
     }
   }
 
@@ -80,6 +92,7 @@ export function SharedVariablesDialog({ projectId, open, onClose }: { projectId:
       await apiFetch(`/projects/${projectId}/variables`, { method: "POST", body: JSON.stringify({ key, value: newValue }) });
       setNewKey("");
       setNewValue("");
+      setAdds((n) => n + 1);
       setNotice(`Saved ${key}. Services that reference ${refExpr(SHARED_NAMESPACE, key)} get it on their next deploy.`);
       await load();
     } catch (err) {
@@ -135,61 +148,66 @@ export function SharedVariablesDialog({ projectId, open, onClose }: { projectId:
   async function copyRef(key: string) {
     try {
       await navigator.clipboard.writeText(refExpr(SHARED_NAMESPACE, key));
-      setCopied(key);
-      setTimeout(() => setCopied((c) => (c === key ? null : c)), 1500);
+      toast({ tone: "success", title: "Reference copied", detail: refExpr(SHARED_NAMESPACE, key) });
     } catch {
-      setError("Could not copy to the clipboard.");
+      toast({ tone: "danger", title: "Could not copy to the clipboard." });
     }
   }
 
-  if (!open) return null;
+  // The form is gone: New variable, or whatever is first, takes the focus.
+  function closeAdd() {
+    setAdding(false);
+    setNewKey("");
+    setNewValue("");
+    requestAnimationFrame(() => refocusInside(ref.current));
+  }
+
   const keyIssue = newKey.trim() ? keyProblem(newKey.trim()) : null;
-  const small: CSSProperties = { ...buttonStyle("secondary"), padding: "4px 10px", fontSize: fontSize.sm };
 
   return (
-    <div
-      style={{ position: "fixed", inset: 0, zIndex: 300, background: "rgba(0,0,0,0.6)", display: "flex", alignItems: "center", justifyContent: "center" }}
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div
-        ref={ref}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="shared-vars-title"
-        onKeyDown={onKeyDown}
-        style={{
-          width: "min(720px, calc(100vw - 48px))", maxHeight: "calc(100vh - 96px)", overflowY: "auto", background: color.surface,
-          border: `1px solid ${color.border}`, borderRadius: radius.xl, boxShadow: "0 24px 64px rgba(0,0,0,0.6)", color: color.text,
-          fontFamily: font.sans,
-        }}
-      >
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", padding: `${space.xl}px ${space.xl}px ${space.md}px` }}>
-          <div>
-            <h2 id="shared-vars-title" style={{ margin: 0, fontSize: fontSize.xl, fontWeight: 600 }}>Shared variables</h2>
-            <p style={{ margin: `${space.xs}px 0 0`, fontSize: fontSize.md, color: color.textMuted, lineHeight: 1.5 }}>
-              Variables of this project that any service can use. Reference one in a service's Variables as{" "}
-              <code style={{ ...mono, color: color.accentText }}>{refExpr(SHARED_NAMESPACE, "NAME")}</code>; a change applies when that service next deploys.
-            </p>
-          </div>
-          <button type="button" onClick={onClose} aria-label="Close" style={{ ...buttonStyle("secondary"), padding: "4px 10px" }}>Close</button>
+    <Dialog open={open} title="Shared variables" onClose={onClose} width={720}>
+      <div ref={ref} style={{ display: "flex", flexDirection: "column", gap: space.lg }}>
+        <p style={{ margin: 0, color: color.textMuted }}>
+          Variables of this project that any service can use. Reference one in a service's Variables as{" "}
+          <code style={{ ...mono, color: color.accentText }}>{refExpr(SHARED_NAMESPACE, "NAME")}</code>; a change applies when that service next deploys.
+        </p>
+        {error && <div role="alert" style={noticeStyle("error")}>{error}</div>}
+        {notice && <div role="status" style={noticeStyle("info")}>{notice}</div>}
+
+        <div style={{ display: "flex", alignItems: "center", gap: space.sm }}>
+          <h3 style={{ flex: 1, margin: 0, fontSize: fontSize.base, fontWeight: weight.medium }}>
+            {loaded ? `${vars.length} shared variable${vars.length === 1 ? "" : "s"}` : ""}
+          </h3>
+          <Button data-autofocus icon={<PlusIcon size={14} />} onClick={() => setAdding(true)} disabled={adding}>New variable</Button>
         </div>
 
-        <div style={{ padding: `0 ${space.xl}px ${space.xl}px` }}>
-          {error && <div role="alert" style={{ ...noticeStyle("error"), marginBottom: space.md }}>{error}</div>}
-          {notice && <div role="status" style={{ ...noticeStyle("info"), marginBottom: space.md }}>{notice}</div>}
-
-          <form onSubmit={add} aria-label="Add a shared variable" style={{ marginBottom: space.lg }}>
-            <div style={{ display: "flex", gap: space.sm }}>
+        {adding && (
+          <form
+            onSubmit={add}
+            aria-label="Add a shared variable"
+            onKeyDown={(e) => {
+              if (isImeKey(e.nativeEvent)) {
+                // Enter picks a word here; it must not submit.
+                if (e.key === "Enter") e.preventDefault();
+                return;
+              }
+              if (e.key !== "Escape") return;
+              e.stopPropagation();
+              closeAdd();
+            }}
+            style={{ border: `1px solid ${color.accentBorder}`, borderRadius: 10, padding: space.md }}
+          >
+            <div style={{ display: "flex", gap: space.sm, alignItems: "center" }}>
               <input
-                data-autofocus
+                key={adds}
+                autoFocus
                 aria-label="Name"
                 placeholder="NAME"
                 {...SECRET_INPUT_PROPS}
                 value={newKey}
                 onChange={(e) => setNewKey(e.target.value)}
-                style={{ ...inputStyle, ...mono, flex: 1 }}
+                className="cp-input"
+                style={{ ...inputStyle, ...mono, flex: 1, minWidth: 0 }}
               />
               <input
                 aria-label="Value"
@@ -197,55 +215,66 @@ export function SharedVariablesDialog({ projectId, open, onClose }: { projectId:
                 {...SECRET_INPUT_PROPS}
                 value={newValue}
                 onChange={(e) => setNewValue(e.target.value)}
-                style={{ ...inputStyle, ...mono, flex: 1.5 }}
+                className="cp-input"
+                style={{ ...inputStyle, ...mono, flex: 1.6, minWidth: 0 }}
               />
-              <button type="submit" disabled={!newKey.trim() || !!keyIssue} style={buttonStyle("primary", !newKey.trim() || !!keyIssue)}>Add</button>
+              <Button type="submit" variant="primary" disabled={!newKey.trim() || !!keyIssue}>Add</Button>
+              <Button variant="ghost" onClick={closeAdd}>Cancel</Button>
             </div>
-            {keyIssue && <div style={{ fontSize: fontSize.sm, color: color.warningText, marginTop: space.xs }}>{keyIssue}</div>}
-            <div style={{ fontSize: fontSize.sm, color: color.textSubtle, marginTop: space.xs }}>
-              A shared value is used as written: a <code style={mono}>{"${{…}}"}</code> inside it is not resolved.
+            {keyIssue && <div role="status" style={{ fontSize: fontSize.sm, color: color.warningText, marginTop: 6 }}>{keyIssue}</div>}
+            <div style={{ fontSize: fontSize.sm, color: color.textSubtle, marginTop: 6 }}>
+              A shared value is used as written: a <code style={{ fontFamily: font.mono }}>{"${{…}}"}</code> inside it is not resolved.
             </div>
           </form>
+        )}
 
-          {loading ? (
-            <div style={{ textAlign: "center", padding: space.xxl, color: color.textMuted }}>Loading…</div>
-          ) : vars.length === 0 ? (
-            <div style={{ textAlign: "center", padding: space.xxl, color: color.textMuted, borderRadius: radius.lg, border: `1px dashed ${color.border}` }}>
-              <div style={{ color: color.text, fontWeight: 500 }}>No shared variables yet</div>
-              <div style={{ fontSize: fontSize.sm, marginTop: space.xs }}>Add values several services need, such as an API key or a region.</div>
+        {loadFailed ? (
+          <ErrorState headingLevel="h3" title="Could not load the shared variables" message={loadFailed} onRetry={() => void load()} />
+        ) : !loaded ? (
+          <RowsSkeleton label="Loading shared variables…" />
+        ) : vars.length === 0 ? (
+          !adding && (
+            <div style={{ border: `1px dashed ${color.borderStrong}`, borderRadius: 10, padding: space.sm }}>
+              <EmptyState headingLevel="h3" title="No shared variables yet" detail="Add values several services need, such as an API key or a region." />
             </div>
-          ) : (
-            <div role="table" aria-label="Shared variables" style={{ border: `1px solid ${color.border}`, borderRadius: radius.lg, overflow: "hidden" }}>
-              {vars.map((v, i) => {
-                const shown = visible.has(v.key);
-                return (
-                  <div role="row" key={v.key} style={{ display: "grid", gridTemplateColumns: "minmax(120px, 0.8fr) 1.4fr auto", gap: space.md, alignItems: "center", padding: "10px 12px", borderTop: i === 0 ? "none" : `1px solid ${color.border}` }}>
-                    <span role="cell" title={v.key} style={{ ...mono, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{v.key}</span>
-                    <span role="cell" style={{ ...mono, ...clippedValue(true), color: shown ? color.text : color.textSubtle, userSelect: shown ? "text" : "none" }}>
-                      {shown ? (revealed?.[v.key] ?? "…") : "••••••••"}
-                    </span>
-                    <span role="cell" style={{ display: "flex", gap: space.xs }}>
-                      <button type="button" style={small} onClick={() => copyRef(v.key)} aria-label={`Copy the reference to ${v.key}`}>
-                        {copied === v.key ? "Copied" : "Copy ref"}
-                      </button>
-                      <button type="button" style={small} onClick={() => toggle(v.key)} aria-label={`${shown ? "Hide" : "Show"} ${v.key}`}>{shown ? "Hide" : "Show"}</button>
-                      <button type="button" style={{ ...buttonStyle("danger"), padding: "4px 10px", fontSize: fontSize.sm }} onClick={() => setPendingDelete(v.key)} aria-label={`Delete ${v.key}`}>Delete</button>
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-        <ConfirmDialog
-          open={pendingDelete !== null}
-          title="Delete shared variable"
-          message={`Delete the shared variable ${pendingDelete ?? ""}? Services that reference it will fail to deploy until the reference is removed.`}
-          confirmLabel="Delete"
-          onConfirm={() => pendingDelete !== null && void remove(pendingDelete)}
-          onCancel={() => setPendingDelete(null)}
-        />
+          )
+        ) : (
+          <VariableTable label="Shared variables">
+            {vars.map((v, i) => {
+              const shown = visible.has(v.key);
+              return (
+                <VariableRow
+                  key={v.key}
+                  name={v.key}
+                  first={i === 0}
+                  actions={
+                    <RowMenu
+                      name={v.key}
+                      items={[
+                        { id: "show", label: shown ? "Hide value" : "Show value", icon: shown ? <EyeOffIcon size={15} /> : <EyeIcon size={15} />, onSelect: () => void toggle(v.key) },
+                        { id: "copy", label: "Copy reference", icon: <CopyIcon size={15} />, onSelect: () => void copyRef(v.key) },
+                        { id: "delete", label: "Delete", icon: <TrashIcon size={15} />, danger: true, separator: true, onSelect: () => setPendingDelete(v.key) },
+                      ]}
+                    />
+                  }
+                >
+                  <span style={{ ...mono, ...clippedValue(true), display: "block", color: shown ? color.text : color.textSubtle, userSelect: shown ? "text" : "none" }}>
+                    {shown ? (revealed?.[v.key] ?? "…") : MASK}
+                  </span>
+                </VariableRow>
+              );
+            })}
+          </VariableTable>
+        )}
       </div>
-    </div>
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title="Delete shared variable"
+        message={`Delete the shared variable ${pendingDelete ?? ""}? Services that reference it will fail to deploy until the reference is removed.`}
+        confirmLabel="Delete"
+        onConfirm={() => pendingDelete !== null && void remove(pendingDelete)}
+        onCancel={() => setPendingDelete(null)}
+      />
+    </Dialog>
   );
 }

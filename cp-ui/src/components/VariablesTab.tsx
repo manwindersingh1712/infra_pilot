@@ -8,14 +8,20 @@ import {
 } from "../lib/settings";
 import {
   checkRefs, diffSummary, diffVars, ENV_CHANGED_EVENT, findRefs, generatedPasswordKey, hasMalformedRef, isGeneratedPassword, keyProblem,
-  MALFORMED_REF_TEXT, parseDotenv, parseRefData, refCheckText, savedRowChecks, serializeDotenv, type RefCheck, type RefData,
+  MALFORMED_REF_TEXT, parseDotenv, parseRefData, refCheckText, refExpr, savedRowChecks, serializeDotenv, type RefCheck, type RefData,
 } from "../lib/references";
 import { isImeKey } from "../lib/ime";
-import { SECRET_INPUT_PROPS, buttonStyle, clippedValue, color, font, fontSize, inputStyle, noticeStyle, radius, space } from "../lib/theme";
+import { SECRET_INPUT_PROPS, clippedValue, color, font, fontSize, inputStyle, noticeStyle, radius, space, weight } from "../lib/theme";
 import { revealByKeys } from "../lib/serviceActions";
 import { HelpText } from "./HelpText";
 import { ReferenceInput } from "./ReferenceInput";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { CopyIcon, EditIcon, EyeIcon, EyeOffIcon, PlusIcon, TrashIcon } from "./brand/icons";
+import { Button } from "./ui/Button";
+import type { MenuItem } from "./ui/Menu";
+import { EmptyState, ErrorState } from "./ui/states";
+import { useToast } from "./ui/toast";
+import { MASK, RowMenu, RowsSkeleton, VariableRow, VariableTable } from "./settings/VariableRows";
 
 interface EnvVar {
   id: string;
@@ -28,7 +34,6 @@ interface EnvVar {
 }
 
 const mono: CSSProperties = { fontFamily: font.mono, fontSize: fontSize.md };
-const MASK = "••••••••";
 
 export const REFERENCES_HELP =
   "Reference another service's variable with `${{service.VARIABLE}}` (the service's name as in its private domain, e.g. `${{postgres.DATABASE_URL}}`) and a shared variable with `${{shared.VARIABLE}}`. Type `${{` for suggestions. References are resolved when this service deploys, one level deep; an unknown one fails the deploy. Any text of the form `${{name.VARIABLE}}` is read as a reference; there is no way to escape it. A value made only of references holds no secret and is shown as written.";
@@ -42,8 +47,8 @@ function VariablesHelp({ serviceType }: { serviceType: string }) {
   // step 5), so they show the help of the service they will become.
   const legacyDocker = serviceType === "docker";
   return (
-    <details data-testid="variables-help" style={{ fontSize: fontSize.sm, color: color.textMuted, lineHeight: 1.6, marginBottom: space.lg }}>
-      <summary style={{ cursor: "pointer", color: color.accentText }}>How builds and the service use variables</summary>
+    <details data-testid="variables-help" style={{ fontSize: fontSize.sm, color: color.textMuted, lineHeight: 1.6 }}>
+      <summary style={{ cursor: "pointer", color: color.textMuted }}>How builds and the service use variables</summary>
       <p style={p}><HelpText text={VARIABLES_HELP_INTRO} /></p>
       <p style={p}><HelpText text={REFERENCES_HELP} /></p>
       {!legacyDocker && (
@@ -110,11 +115,19 @@ function RefValue({ value }: { value: string }) {
 }
 
 // VariablesTab is a service's Variables tab (Plan 4 P2-6 on the design
-// tokens): a table of the variables (masked until shown), an add row with
-// ${{ autocomplete and reference hints, and a raw .env editor.
+// tokens): the variables (masked until shown) with a menu per row, an add row
+// with ${{ autocomplete and reference hints, and a raw .env editor.
 export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId: string; serviceType: string; projectId: string }) {
   const [envVars, setEnvVars] = useState<EnvVar[]>([]);
   const [loading, setLoading] = useState(false);
+  // False until the first answer: no empty state before it.
+  const [loaded, setLoaded] = useState(false);
+  const [loadFailed, setLoadFailed] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [adds, setAdds] = useState(0); // remounts the name field, which takes the focus, after each add
+  const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  const newButton = useRef<HTMLButtonElement>(null);
+  const toast = useToast();
   const [newKey, setNewKey] = useState("");
   const [newValue, setNewValue] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -133,7 +146,7 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
   const [saving, setSaving] = useState(false);
   // PROD-7: the row being edited in place (POST of the same key overwrites).
   const [editing, setEditing] = useState<{ key: string; value: string } | null>(null);
-  // PROD-2: the row whose Edit button takes the focus back once its inline
+  // PROD-2: the row whose menu button takes the focus back once its inline
   // form is gone (Save, Cancel, Escape), unless the user moved on meanwhile.
   const refocusKey = useRef<string | null>(null);
   const tableRef = useRef<HTMLDivElement>(null);
@@ -142,9 +155,23 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
     if (editing !== null || key === null) return;
     refocusKey.current = null;
     if (document.activeElement !== document.body) return;
-    const buttons = Array.from(tableRef.current?.querySelectorAll<HTMLElement>("[data-edit-key]") ?? []);
-    buttons.find((b) => b.dataset.editKey === key)?.focus();
+    const buttons = Array.from(tableRef.current?.querySelectorAll<HTMLElement>("[data-row-key]") ?? []);
+    buttons.find((b) => b.dataset.rowKey === key)?.focus();
   }, [editing]);
+
+  // The form (or the deleted row) that had the focus is gone: New variable
+  // takes it, unless the user moved on.
+  const [gone, setGone] = useState(0);
+  useEffect(() => {
+    if (gone > 0 && document.activeElement === document.body) newButton.current?.focus();
+  }, [gone]);
+
+  function closeAdd() {
+    setGone((n) => n + 1);
+    setAdding(false);
+    setNewKey("");
+    setNewValue("");
+  }
 
   function closeEdit(key: string) {
     refocusKey.current = key;
@@ -195,10 +222,12 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
       const data = await apiFetch<EnvVar[]>(`/services/${serviceId}/env`);
       if (currentService.current !== serviceId) return;
       setEnvVars(data);
+      setLoadFailed(null);
+      setLoaded(true);
     } catch (err) {
-      setError(humanizeApiError(err));
+      if (currentService.current === serviceId) setLoadFailed(humanizeApiError(err));
     } finally {
-      setLoading(false);
+      if (currentService.current === serviceId) setLoading(false);
     }
   }
 
@@ -272,6 +301,7 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
       await apiFetch(`/services/${serviceId}/env`, { method: "POST", body: JSON.stringify({ key, value: newValue }) });
       setNewKey("");
       setNewValue("");
+      setAdds((n) => n + 1);
       setNotice(`Saved ${key}. Redeploy to apply it.`);
       await loadEnvVars();
     } catch (err) {
@@ -280,11 +310,14 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
   }
 
   async function deleteEnvVar(key: string) {
+    setPendingDelete(null);
     setError(null);
     setNotice(null);
     try {
       await apiFetch(`/services/${serviceId}/env/${encodeURIComponent(key)}`, { method: "DELETE" });
+      setNotice(`Deleted ${key}. Redeploy to apply it.`);
       await loadEnvVars();
+      setGone((n) => n + 1);
     } catch (err) {
       setError(humanizeApiError(err));
     }
@@ -310,11 +343,24 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
     }
   }
 
+  async function copyReference(slug: string, key: string) {
+    try {
+      await navigator.clipboard.writeText(refExpr(slug, key));
+      toast({ tone: "success", title: "Reference copied", detail: refExpr(slug, key) });
+    } catch {
+      toast({ tone: "danger", title: "Could not copy to the clipboard." });
+    }
+  }
+
   async function openRaw() {
     setError(null);
     setNotice(null);
     const values = await revealAll();
     if (!values) return;
+    setAdding(false);
+    setEditing(null);
+    setNewKey("");
+    setNewValue("");
     setRaw(serializeDotenv(envVars.filter((v) => !isGeneratedPassword(serviceType, v.key)).map((v) => ({ key: v.key, value: values[v.key] ?? "" }))));
   }
 
@@ -361,36 +407,48 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
 
   const keyIssue = newKey.trim() ? keyProblem(newKey.trim()) : null;
   const newChecks = checkRefs(newValue, refData);
-  const iconButton: CSSProperties = { ...buttonStyle("secondary"), padding: "4px 10px", fontSize: fontSize.sm };
+  const self = refData.services.find((x) => x.id === serviceId);
+  const provided = (self?.variables ?? []).filter((x) => x.source === "system").map((x) => x.key);
+  const rawBlocked = !parsed || !diff || parsed.errors.length > 0 || (diff.set.length === 0 && diff.remove.length === 0);
+
+  function rowItems(v: EnvVar): MenuItem[] {
+    const shown = visible.has(v.key);
+    const own = !isGeneratedPassword(serviceType, v.key);
+    const items: MenuItem[] = [];
+    if (!v.reference) items.push({ id: "show", label: shown ? "Hide value" : "Show value", icon: shown ? <EyeOffIcon size={15} /> : <EyeIcon size={15} />, onSelect: () => void toggle(v.key) });
+    if (own) items.push({ id: "edit", label: "Edit", icon: <EditIcon size={15} />, onSelect: () => void startEdit(v) });
+    if (self) items.push({ id: "copy", label: "Copy reference", icon: <CopyIcon size={15} />, onSelect: () => void copyReference(self.slug, v.key) });
+    if (own) items.push({ id: "delete", label: "Delete", icon: <TrashIcon size={15} />, danger: true, separator: true, onSelect: () => setPendingDelete(v.key) });
+    return items;
+  }
 
   return (
-    <div style={{ padding: space.xl, color: color.text }}>
-      {error && <div role="alert" style={{ ...noticeStyle("error"), marginBottom: space.lg }}>{error}</div>}
+    <div style={{ padding: space.xl, color: color.text, display: "flex", flexDirection: "column", gap: space.lg }}>
+      {error && <div role="alert" style={noticeStyle("error")}>{error}</div>}
 
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: space.md }}>
-        <div>
-          <div style={{ fontSize: fontSize.lg, fontWeight: 600 }}>Variables</div>
-          <div style={{ fontSize: fontSize.sm, color: color.textMuted, marginTop: 2 }}>
-            Changes apply to the next deployment. Names: letters, digits, <code style={mono}>_ . -</code>; values: one line, up to 32 KiB.
+      <div style={{ display: "flex", alignItems: "flex-start", gap: space.sm }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <h3 style={{ margin: 0, fontSize: fontSize.lg, fontWeight: weight.semibold, lineHeight: 1.35 }}>
+            {loaded ? `${envVars.length} variable${envVars.length === 1 ? "" : "s"}` : "Variables"}
+          </h3>
+          {/* PROD-2: the notice has its own line, always there, so showing or
+              clearing it never moves the table under the pointer. */}
+          <div style={{ minHeight: 20, lineHeight: "20px", fontSize: fontSize.md, color: color.textMuted }}>
+            {!notice && "Changes apply to the next deployment."}
+            <div role="status" data-testid="variables-notice" title={notice ?? undefined} style={{ color: color.infoText, ...(raw === null ? clippedValue(false) : {}) }}>
+              {notice}
+            </div>
           </div>
         </div>
         {raw === null ? (
-          <button type="button" onClick={openRaw} style={buttonStyle("secondary")} disabled={loading}>Raw editor</button>
+          <>
+            <Button variant="ghost" onClick={() => void openRaw()} disabled={loading || !loaded}>Raw editor</Button>
+            <Button ref={newButton} icon={<PlusIcon size={14} />} onClick={() => setAdding(true)} disabled={adding || !loaded}>New variable</Button>
+          </>
         ) : (
-          <button type="button" onClick={closeRaw} style={buttonStyle("secondary")}>Table view</button>
+          <Button variant="ghost" onClick={closeRaw} disabled={saving}>Table view</Button>
         )}
       </div>
-      {/* PROD-2: the notice has its own line, always there, so showing or
-          clearing it never moves the table under the pointer. */}
-      <div
-        role="status"
-        data-testid="variables-notice"
-        title={notice ?? undefined}
-        style={{ minHeight: 20, lineHeight: "20px", marginBottom: space.sm, fontSize: fontSize.sm, color: color.infoText, ...(raw === null ? clippedValue(false) : {}) }}
-      >
-        {notice}
-      </div>
-      <VariablesHelp serviceType={serviceType} />
 
       {raw !== null && parsed && diff ? (
         <section aria-label="Raw editor">
@@ -417,133 +475,158 @@ export function VariablesTab({ serviceId, serviceType, projectId }: { serviceId:
             warnings={parsed.vars.filter((v) => hasMalformedRef(v.value)).map((v) => `${v.key}: ${MALFORMED_REF_TEXT}`)}
           />
           <div style={{ display: "flex", alignItems: "center", gap: space.sm, marginTop: space.md }}>
-            <button
-              type="button"
-              onClick={() => void saveRaw()}
-              disabled={saving || parsed.errors.length > 0 || (diff.set.length === 0 && diff.remove.length === 0)}
-              style={buttonStyle("primary", saving || parsed.errors.length > 0 || (diff.set.length === 0 && diff.remove.length === 0))}
-            >
-              {saving ? "Saving…" : "Save changes"}
-            </button>
-            <button type="button" onClick={closeRaw} style={buttonStyle("secondary")} disabled={saving}>Cancel</button>
+            <Button variant="primary" onClick={() => void saveRaw()} disabled={rawBlocked} loading={saving}>{saving ? "Saving…" : "Save changes"}</Button>
+            <Button onClick={closeRaw} disabled={saving}>Cancel</Button>
             <span style={{ fontSize: fontSize.sm, color: color.textMuted }}>{diffSummary(diff, before)}</span>
           </div>
         </section>
       ) : (
         <>
-          <form onSubmit={addEnvVar} aria-label="Add a variable" style={{ marginBottom: space.xl }}>
-            <div style={{ display: "flex", gap: space.sm, alignItems: "flex-start" }}>
-              <input
-                type="text"
-                aria-label="Name"
-                placeholder="NAME"
-                {...SECRET_INPUT_PROPS}
-                value={newKey}
-                onChange={(e) => setNewKey(e.target.value)}
-                style={{ ...inputStyle, ...mono, flex: 1 }}
-              />
-              <ReferenceInput
-                value={newValue}
-                onChange={setNewValue}
-                refData={refData}
-                ariaLabel="Value"
-                placeholder="value or ${{service.VARIABLE}}"
-                excludeId={serviceId}
-              />
-              <button type="submit" disabled={!newKey.trim() || !!keyIssue} style={buttonStyle("primary", !newKey.trim() || !!keyIssue)}>
-                Add
-              </button>
-            </div>
-            {keyIssue && <div style={{ fontSize: fontSize.sm, color: color.warningText, marginTop: space.xs }}>{keyIssue}</div>}
-            <RefHints checks={newChecks} warnings={hasMalformedRef(newValue) ? [MALFORMED_REF_TEXT] : []} />
-          </form>
+          {adding && (
+            <form
+              onSubmit={addEnvVar}
+              aria-label="Add a variable"
+              onKeyDown={(e) => {
+                if (isImeKey(e.nativeEvent)) {
+                  // Enter picks a word here; it must not submit.
+                  if (e.key === "Enter") e.preventDefault();
+                  return;
+                }
+                if (e.key !== "Escape") return;
+                e.stopPropagation();
+                closeAdd();
+              }}
+              style={{ border: `1px solid ${color.accentBorder}`, borderRadius: 10, background: color.surface, padding: space.md }}
+            >
+              <div style={{ display: "flex", flexWrap: "wrap", gap: space.sm, alignItems: "flex-start" }}>
+                <input
+                  key={adds}
+                  autoFocus
+                  type="text"
+                  aria-label="Name"
+                  placeholder="NAME"
+                  {...SECRET_INPUT_PROPS}
+                  value={newKey}
+                  onChange={(e) => setNewKey(e.target.value)}
+                  className="cp-input"
+                  style={{ ...inputStyle, ...mono, flex: "1 1 150px", width: 150 }}
+                />
+                <ReferenceInput
+                  value={newValue}
+                  onChange={setNewValue}
+                  refData={refData}
+                  ariaLabel="Value"
+                  placeholder="value or ${{service.VARIABLE}}"
+                  excludeId={serviceId}
+                  style={{ flex: "1.6 1 220px" }}
+                />
+                <div style={{ display: "flex", gap: space.sm, paddingTop: 2 }}>
+                  <Button type="submit" variant="primary" disabled={!newKey.trim() || !!keyIssue}>Add</Button>
+                  <Button variant="ghost" onClick={closeAdd}>Cancel</Button>
+                </div>
+              </div>
+              {keyIssue && <div role="status" style={{ fontSize: fontSize.sm, color: color.warningText, marginTop: 6 }}>{keyIssue}</div>}
+              <RefHints checks={newChecks} warnings={hasMalformedRef(newValue) ? [MALFORMED_REF_TEXT] : []} />
+              <div style={{ fontSize: fontSize.sm, color: color.textSubtle, marginTop: 6 }}>
+                Names: letters, digits, <code style={{ fontFamily: font.mono }}>_ . -</code>. Values: one line, up to 32 KiB. Type <code style={{ fontFamily: font.mono }}>{"${{"}</code> to reference another service.
+              </div>
+            </form>
+          )}
 
           {/* A refresh after a save keeps the table in place (PROD-2). */}
-          {loading && envVars.length === 0 ? (
-            <div style={{ textAlign: "center", padding: space.xxl, color: color.textMuted }}>Loading…</div>
+          {loadFailed ? (
+            <ErrorState headingLevel="h3" title="Could not load the variables" message={loadFailed} onRetry={() => void loadEnvVars()} />
+          ) : !loaded ? (
+            <RowsSkeleton label="Loading variables…" />
           ) : envVars.length === 0 ? (
-            <div style={{ textAlign: "center", padding: space.xxl, color: color.textMuted, background: color.surface, borderRadius: radius.lg, border: `1px dashed ${color.border}` }}>
-              <div style={{ color: color.text, fontWeight: 500 }}>No variables yet</div>
-              <div style={{ fontSize: fontSize.sm, marginTop: space.xs }}>Add one above, or paste a .env file in the Raw editor.</div>
-            </div>
-          ) : (
-            <div ref={tableRef} role="table" aria-label="Variables" style={{ border: `1px solid ${color.border}`, borderRadius: radius.lg, overflow: "hidden" }}>
-              <div role="row" style={{ display: "grid", gridTemplateColumns: "minmax(120px, 0.8fr) 1.6fr auto", gap: space.md, padding: "8px 12px", background: color.surface, borderBottom: `1px solid ${color.border}`, fontSize: fontSize.xs, color: color.textSubtle, textTransform: "uppercase", letterSpacing: "0.04em" }}>
-                <span role="columnheader">Name</span>
-                <span role="columnheader">Value</span>
-                <span role="columnheader" style={{ textAlign: "right" }}>Actions</span>
+            !adding && (
+              <div style={{ border: `1px dashed ${color.borderStrong}`, borderRadius: 10, padding: space.sm }}>
+                <EmptyState headingLevel="h3" title="No variables yet" detail="Add one with New variable, or paste a .env file in the Raw editor." />
               </div>
-              {envVars.map((v, i) => {
-                // PROD-2: a pure reference holds no secret and is listed as written.
-                const pure = !!v.reference;
-                const revealedHere = visible.has(v.key);
-                const shown = pure || revealedHere;
-                const plain = pure ? v.value : revealed?.[v.key];
-                // PROD-1: checked while masked too, from the names the API lists.
-                const checks = savedRowChecks(v, revealedHere ? plain : undefined, refData);
-                const warnings = shown && plain !== undefined && hasMalformedRef(plain) ? [MALFORMED_REF_TEXT] : [];
-                return (
-                  <div
-                    role="row"
-                    key={v.key}
-                    style={{ display: "grid", gridTemplateColumns: "minmax(120px, 0.8fr) 1.6fr auto", gap: space.md, alignItems: "center", padding: "10px 12px", borderTop: i === 0 ? "none" : `1px solid ${color.border}` }}
-                  >
-                    <span role="cell" title={v.key} style={{ ...mono, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{v.key}</span>
-                    <span role="cell" style={{ minWidth: 0 }}>
-                      {editing?.key === v.key ? (
-                        <form onSubmit={saveEdit} style={{ display: "flex", gap: space.xs }}>
+            )
+          ) : (
+            <div ref={tableRef}>
+              <VariableTable label="Variables">
+                {envVars.map((v, i) => {
+                  // PROD-2: a pure reference holds no secret and is listed as written.
+                  const pure = !!v.reference;
+                  const revealedHere = visible.has(v.key);
+                  const shown = pure || revealedHere;
+                  const plain = pure ? v.value : revealed?.[v.key];
+                  // PROD-1: checked while masked too, from the names the API
+                  // lists. A resolved reference is already highlighted in the
+                  // value, so its line is for masked values and problems only.
+                  const checks = savedRowChecks(v, revealedHere ? plain : undefined, refData).filter((c) => !shown || c.status !== "ok");
+                  const warnings = shown && plain !== undefined && hasMalformedRef(plain) ? [MALFORMED_REF_TEXT] : [];
+                  const editingHere = editing?.key === v.key;
+                  return (
+                    <VariableRow key={v.key} name={v.key} first={i === 0} actions={!editingHere && <RowMenu name={v.key} items={rowItems(v)} />}>
+                      {editingHere ? (
+                        <form
+                          onSubmit={saveEdit}
+                          onKeyDown={(e) => {
+                            if (isImeKey(e.nativeEvent)) {
+                              // Enter picks a word here; it must not submit.
+                              if (e.key === "Enter") e.preventDefault();
+                              return;
+                            }
+                            if (e.key !== "Escape") return;
+                            e.stopPropagation();
+                            closeEdit(v.key);
+                          }}
+                          style={{ display: "flex", gap: space.xs, alignItems: "center" }}
+                        >
                           <input
                             autoFocus
                             {...SECRET_INPUT_PROPS}
                             aria-label={`New value for ${v.key}`}
                             value={editing.value}
                             onChange={(e) => setEditing({ key: v.key, value: e.target.value })}
-                            onKeyDown={(e) => {
-                              if (e.key === "Escape" && !isImeKey(e.nativeEvent)) {
-                                e.stopPropagation();
-                                closeEdit(v.key);
-                              }
-                            }}
-                            style={{ ...inputStyle, ...mono, flex: 1, minWidth: 0, padding: "4px 8px" }}
+                            className="cp-input"
+                            style={{ ...inputStyle, ...mono, flex: 1, minWidth: 0, minHeight: 32, padding: "4px 10px" }}
                           />
-                          <button type="submit" style={{ ...buttonStyle("primary"), padding: "4px 10px", fontSize: fontSize.sm }}>Save</button>
-                          <button type="button" onClick={() => closeEdit(v.key)} style={iconButton}>Cancel</button>
+                          <Button type="submit" size="sm" variant="primary">Save</Button>
+                          <Button size="sm" variant="ghost" onClick={() => closeEdit(v.key)}>Cancel</Button>
                         </form>
                       ) : (
-                      <span
-                        // Only a pure reference may be a title: a revealed value is a secret (PROD-4).
-                        title={pure ? plain : undefined}
-                        style={{ ...mono, ...clippedValue(!pure), display: "block", color: shown ? color.text : color.textSubtle, userSelect: shown ? "text" : "none" }}
-                      >
-                        {shown ? (plain === undefined ? "…" : <RefValue value={plain} />) : MASK}
-                      </span>
+                        <span
+                          // Only a pure reference may be a title: a revealed value is a secret (PROD-4).
+                          title={pure ? plain : undefined}
+                          style={{ ...mono, ...clippedValue(!pure), display: "block", color: shown ? color.text : color.textSubtle, userSelect: shown ? "text" : "none" }}
+                        >
+                          {shown ? (plain === undefined ? "…" : <RefValue value={plain} />) : MASK}
+                        </span>
                       )}
                       <RefHints checks={checks} warnings={warnings} />
-                    </span>
-                    <span role="cell" style={{ display: "flex", gap: space.xs, justifyContent: "flex-end" }}>
-                      {!pure && (
-                        <button type="button" onClick={() => toggle(v.key)} style={iconButton} aria-label={`${shown ? "Hide" : "Show"} ${v.key}`}>
-                          {shown ? "Hide" : "Show"}
-                        </button>
-                      )}
-                      {!isGeneratedPassword(serviceType, v.key) && editing?.key !== v.key && (
-                        <button type="button" data-edit-key={v.key} onClick={() => startEdit(v)} style={iconButton} aria-label={`Edit ${v.key}`}>
-                          Edit
-                        </button>
-                      )}
-                      {!isGeneratedPassword(serviceType, v.key) && (
-                        <button type="button" onClick={() => deleteEnvVar(v.key)} style={{ ...buttonStyle("danger"), padding: "4px 10px", fontSize: fontSize.sm }} aria-label={`Delete ${v.key}`}>
-                          Delete
-                        </button>
-                      )}
-                    </span>
-                  </div>
-                );
-              })}
+                    </VariableRow>
+                  );
+                })}
+              </VariableTable>
             </div>
+          )}
+
+          {provided.length > 0 && (
+            <details data-testid="variables-provided" style={{ fontSize: fontSize.sm, color: color.textMuted, lineHeight: 1.6 }}>
+              <summary style={{ cursor: "pointer" }}>{provided.length} variables Infra Pilot provides</summary>
+              <ul style={{ listStyle: "none", margin: `${space.sm}px 0 0`, padding: 0, display: "flex", flexWrap: "wrap", gap: 6 }}>
+                {provided.map((k) => (
+                  <li key={k} style={{ fontFamily: font.mono, color: color.textMuted, background: color.neutralSoft, borderRadius: radius.md, padding: "2px 8px" }}>{k}</li>
+                ))}
+              </ul>
+              <div style={{ marginTop: 6 }}>Set for every deployment. They cannot be changed.</div>
+            </details>
           )}
         </>
       )}
+      <VariablesHelp serviceType={serviceType} />
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title="Delete variable?"
+        message={`Delete ${pendingDelete ?? ""}? The running deployment keeps it until you redeploy.`}
+        confirmLabel="Delete"
+        onConfirm={() => pendingDelete !== null && void deleteEnvVar(pendingDelete)}
+        onCancel={() => setPendingDelete(null)}
+      />
       <ConfirmDialog
         open={confirmRemove && diff !== null && diff.remove.length > 0}
         title={`Delete ${diff?.remove.length ?? 0} variable${diff?.remove.length === 1 ? "" : "s"}?`}

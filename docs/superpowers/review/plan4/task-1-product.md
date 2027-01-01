@@ -1,4 +1,4 @@
-# Plan 4 Task 1: Product review (commit `9dfdc1a`)
+# Plan 4 Task 1: Product review (commit `9dfdc1a` (squashed into `abe3b03`))
 
 Reviewer: Product (`docs/superpowers/agents/product.md`). Scope: `feat(go): service settings, new service types and build info columns (00005)`. Read-only: no code changed, dev stack not touched.
 

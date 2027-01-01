@@ -1,6 +1,6 @@
 # Plan 4 Task 12 Staff review: UI New menu, detect card, Settings tab, build logs
 
-Reviewer: Staff. Commit `aaafcd6` (18 files, cp-ui only). Read-only. Inputs: plan "### Task 12" with every carry-forward (Tasks 1, 2, 4-11), Engineer record `task-12.md` (deviations 1-6, needs-CTO), `.claude/CLAUDE.md` API section, `review/plan4/task-{8,10,11}-product.md` "Task 12" sections, backend `internal/api/{middleware,settings}.go`, `internal/svcconfig/merge.go`, `internal/workflows/{activities,predeploy}.go`, `internal/worker/build/builder.go`.
+Reviewer: Staff. Commit `aaafcd6` (squashed into `695e935`) (18 files, cp-ui only). Read-only. Inputs: plan "### Task 12" with every carry-forward (Tasks 1, 2, 4-11), Engineer record `task-12.md` (deviations 1-6, needs-CTO), `.claude/CLAUDE.md` API section, `review/plan4/task-{8,10,11}-product.md` "Task 12" sections, backend `internal/api/{middleware,settings}.go`, `internal/svcconfig/merge.go`, `internal/workflows/{activities,predeploy}.go`, `internal/worker/build/builder.go`.
 
 ## Checks (run by me)
 - `npm run lint`: 0 errors, 4 warnings (all pre-existing `react-hooks/exhaustive-deps` in `ServiceDetailsPanel.tsx` 115/597/614 and `ProjectCanvasPage.tsx` 73; none in new files).

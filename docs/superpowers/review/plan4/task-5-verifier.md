@@ -1,6 +1,6 @@
 # Plan 4 Task 5 — Verifier report (build with Railpack in the isolated builder; store build info)
 
-Commits: `c058e80` (Task 4 round 2 carry-forwards, the "First step"), `0f507bf` (Task 5). Branch `go-migration`. The tree is clean apart from the known untracked files (and the untracked Task 5 Security/Staff review files written in parallel). Railpack `~/bin/railpack` is 0.46.2.
+Commits: `c058e80` (squashed into `07e267b`) (Task 4 round 2 carry-forwards, the "First step"), `0f507bf` (squashed into `07e267b`) (Task 5). Branch `go-migration`. The tree is clean apart from the known untracked files (and the untracked Task 5 Security/Staff review files written in parallel). Railpack `~/bin/railpack` is 0.46.2.
 
 ```
 RESULT: PASS (every checklist item has a test; the real Railpack and Dockerfile deploys reach `deployed`; no VER finding)
@@ -29,7 +29,7 @@ Run from `control-plane-go/`, in the background with logs, one package at a time
 | Item | Test / evidence |
 |---|---|
 | **First step R2-1**: Railpack failure keeps Detect's earlier hints in front | `TestDetectKeepsEarlierHintsOnRailpackFailure` (no-start, exit 1 + info) |
-| **First step STAFF-11**: `Effective` doc comment says it holds the owner's own commands unscrubbed | `detect.go` `DetectResult.Effective` comment (c058e80) |
+| **First step STAFF-11**: `Effective` doc comment says it holds the owner's own commands unscrubbed | `detect.go` `DetectResult.Effective` comment (c058e80 (squashed into 07e267b)) |
 | **First step SEC-R2-1**: dangling link with a `..` element refused | `TestDetectSymlinkGuard` rows "dangling nested with dotdot elements", "dangling with a dotdot element inside"; negative rows in `TestDetectInRepoSymlinksAreFine` (`dangling-in-sub`, `..foo/missing`) |
 | Nothing creates files in the clone between `checkRepoTree` and the end of the build | Detect branch: Railpack writes to `<WorkDir>/detect` (`detectInput`), outside the clone. Legacy branch: only `writeDockerfile` (pre-existing, `os.Root` + `O_EXCL`, root `Dockerfile` only; a dangling link through it would need a `..`, now refused). No test pins "no writes" as such (see OBS-4) |
 | `build.Builder.RailpackFrontend` | `builder.go`; `cmd/worker/main.go` passes `cfg.RailpackFrontend()`; `TestRailpackOverrides`/defaults row `RailpackFrontend` |

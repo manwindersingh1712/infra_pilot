@@ -1,6 +1,6 @@
 # Plan 4 P2-5 (Connect tab + published variables), Product walk
 
-Commit `57c8eca`. Walked in Chrome at http://localhost:5173 against the rebuilt dev API/worker: project `test`, a throwaway PostgreSQL (`verify-pg`) and Redis (`verify-redis`) created from Add → Database (with a name), both auto-deployed; Connect tab of each, plus the legacy passwordless `mongo`; both throwaways then deleted with purge.
+Commit `7310a3d` (squashed; pre-squash `57c8eca`). Walked in Chrome at http://localhost:5173 against the rebuilt dev API/worker: project `test`, a throwaway PostgreSQL (`verify-pg`) and Redis (`verify-redis`) created from Add → Database (with a name), both auto-deployed; Connect tab of each, plus the legacy passwordless `mongo`; both throwaways then deleted with purge.
 
 ## UI contract
 - `ConnectTab.tsx` reads only `GET /services/:id/connect` (`serviceActions.ts` `connectPath`/`parseConnectInfo`); the old `GET /env?reveal=true&keys=` path is no longer used by the tab. Field names in the response (`host`, `port`, `variables[{key,value,secret}]`, `local{host,port,url}`, `hasPassword`, `revealed`) match the parser. No other screen used the removed helpers (build passes).

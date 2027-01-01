@@ -1,6 +1,6 @@
 # Plan 4 Task 11 — Verifier report (create by repo, settings, detect preview, build info)
 
-Commit `4b05618`. Everything ran in detached worktrees in the session scratchpad: `v11suite` (suite, e2e, real-check binaries) and `v11mut` (mutations). The main tree (shared with other agents) was not used.
+Commit `4b05618` (squashed into `8e5d8d4`). Everything ran in detached worktrees in the session scratchpad: `v11suite` (suite, e2e, real-check binaries) and `v11mut` (mutations). The main tree (shared with other agents) was not used.
 
 ## 1. Suite
 
@@ -41,7 +41,7 @@ Run per mutation: `go test -count=1 -p 1 ./<pkg>/` (whole package).
 
 ## 3. Real end-to-end (throwaway stack, HTTP only)
 
-Setup (scratch `v11r/`): compose project `v11r` (postgres:16, redis:7-alpine, clickhouse, nginx:alpine, temporal dev server, registry:2), loopback ports 50001–50432 (registry 50001, nginx 50081, Temporal 50234, API 50080, metrics 50090/50091, data plane 50200–50210), tmpfs data, scratch `.env` files (dev: `APP_ENV=development`; prod: `APP_ENV=production`, `CORS_ORIGINS=https://app.v11.invalid`; both `BUILDER_NAME=v11rbuilder` (new, created by the worker), `REGISTRY_HOST=localhost:50001`, `LEGACY_VOLUME_ROOT=off`, `HEALTH_TIMEOUT_SECONDS=90`), `migrate up` on the throwaway Postgres only. API, worker and migrate built from the `4b05618` worktree, run under `env -i PATH=$HOME/bin:$PATH` (railpack 0.46.2). Every step below through `curl` against the API, like a client.
+Setup (scratch `v11r/`): compose project `v11r` (postgres:16, redis:7-alpine, clickhouse, nginx:alpine, temporal dev server, registry:2), loopback ports 50001–50432 (registry 50001, nginx 50081, Temporal 50234, API 50080, metrics 50090/50091, data plane 50200–50210), tmpfs data, scratch `.env` files (dev: `APP_ENV=development`; prod: `APP_ENV=production`, `CORS_ORIGINS=https://app.v11.invalid`; both `BUILDER_NAME=v11rbuilder` (new, created by the worker), `REGISTRY_HOST=localhost:50001`, `LEGACY_VOLUME_ROOT=off`, `HEALTH_TIMEOUT_SECONDS=90`), `migrate up` on the throwaway Postgres only. API, worker and migrate built from the `4b05618` (squashed into `8e5d8d4`) worktree, run under `env -i PATH=$HOME/bin:$PATH` (railpack 0.46.2). Every step below through `curl` against the API, like a client.
 
 ### R1 development mode (`config.buildLogs=true`) — PASS
 

@@ -1,6 +1,6 @@
 # Plan 4 P2-4 (managed Postgres and MySQL): Security + Staff re-review of fix round 1
 
-Commit `31758b0` (P2-4 squashed with fix round 1; the record's `d1be4c3` is the pre-squash commit and is no longer on a branch). Inputs: `p2-task-4.md` "Fix round 1", `p2-task-4-{security,staff,verifier}.md`. Reviewer: Security + Staff, read-only; no code edited, nothing committed or pushed, the dev stack and DB not touched.
+Commit `02a160d` (squashed; pre-squash `31758b0`) (P2-4 squashed with fix round 1; the record's pre-squash `d1be4c3` is no longer on a branch). Inputs: `p2-task-4.md` "Fix round 1", `p2-task-4-{security,staff,verifier}.md`. Reviewer: Security + Staff, read-only; no code edited, nothing committed or pushed, the dev stack and DB not touched.
 
 ## Commands
 - `go build ./... && go vet ./...`: ok.
@@ -59,8 +59,8 @@ fix: pass `job.ServiceID` and `job.DeploymentID` (or a logger already tagged wit
 
 [RR-3] severity: low (Staff, record)
 where: docs/superpowers/review/plan4/p2-task-4.md "Fix round 1"
-problem: the record cites commit `d1be4c3`, which the squash left off every branch (`git branch --contains d1be4c3` is empty).
-fix: cite `31758b0` at the gate docs commit.
+problem: the record cites commit `02a160d` (squashed; pre-squash `d1be4c3`), which the squash left off every branch (`git branch --contains d1be4c3` is empty).
+fix: cite `02a160d` (squashed; pre-squash `31758b0`) at the gate docs commit.
 
 [RR-4] severity: info (Security/Staff, backlog)
 where: control-plane-go/internal/workflows/activities.go `managedEnv` (owner variables merged over `m.Env`)

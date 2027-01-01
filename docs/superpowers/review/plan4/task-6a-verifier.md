@@ -1,6 +1,6 @@
 # Plan 4 Task 6a: Verifier report (SSRF guard for repo hosts)
 
-Scope: `e218b73` (code), `222c981` (engineer record). Verified at `222c981` on `go-migration`, in detached scratch worktrees (one for the suite, one for mutations) so concurrent reviewers' runs in the main tree were not disturbed. HEAD moved to `2ed5aaa` during the run (docs only: `task-6a-staff.md`), no code change. Main tree clean apart from the known untracked files. Disk: 27 GiB free before, 26 GiB after.
+Scope: `e218b73` (squashed into `3e3a32d`) (code), `222c981` (squashed into `3e3a32d`) (engineer record). Verified at `222c981` (squashed into `3e3a32d`) on `go-migration`, in detached scratch worktrees (one for the suite, one for mutations) so concurrent reviewers' runs in the main tree were not disturbed. HEAD moved to `2ed5aaa` (squashed into `3e3a32d`) during the run (docs only: `task-6a-staff.md`), no code change. Main tree clean apart from the known untracked files. Disk: 27 GiB free before, 26 GiB after.
 
 ## 1. Suite
 

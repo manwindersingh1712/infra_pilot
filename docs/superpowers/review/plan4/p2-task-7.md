@@ -1,6 +1,6 @@
 # Plan 4 P2-7: image services, Empty service, GET /services/:id, SEC-5, Engineer record
 
-Base: `45df7f3` (amended P2-6). Commit: `5661bcf` "feat(go): Plan 4 P2-7, image and empty services". No migration (the `"image"` column exists since 00005).
+Base: `45df7f3` (amended P2-6). Commit: `59ed08d` (squashed; pre-squash `5661bcf`) "feat(go): Plan 4 P2-7, image and empty services". No migration (the `"image"` column exists since 00005).
 
 ## What changed
 - New package `internal/imageref`: `Parse` (Docker reference grammar: printable ASCII, max 512 bytes, no leading `-`, lowercase path components, tag `[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}`, digest `sha256:<64 hex>`; a first component with `.`/`:` or `localhost` is the registry), `Check(image, REGISTRY_HOST)` (SEC-5 shape check, no DNS: `gitsrc.LiteralHostForbidden` on the registry host, so IP literals in any notation, `localhost`/`*.localhost`, numeric last labels are refused; also single-label hosts such as `registry:5000`/`postgres:5432` and the internal `REGISTRY_HOST` on any port, case-insensitive), `RegistryAddr` (Hub → `registry-1.docker.io:443`), `Resolve` (every address through `gitsrc.ResolveRepoHost` → `ForbiddenAddr`), `Name`, `Pin`.
@@ -119,7 +119,7 @@ Implements the CTO rulings "2027-01-01 Plan 4 P2-7 rulings" (decisions.md) and t
 8. Password change in production: `up -d` recreates the worker (its env changed) but not the registry (its config did not change), so the runbook adds `restart registry`.
 
 ## Commands (this round)
-Commit `68b602c`.
+Commit `59ed08d` (squashed; pre-squash `68b602c`).
 
 - Go:
   - `go build ./... && go vet ./...`: ok.
@@ -145,7 +145,7 @@ Commit `68b602c`.
 
 ## Fix round 2 (re-review RR-1, RR-4..RR-9)
 
-Commit `0845558` "fix(go): Plan 4 P2-7 re-review fixes (RR-1, RR-4..9)". Input: `p2-task-7-rereview.md`. `cp_registry`, the dev stack, the dev DB and the real `.env` files were not touched; the dev API, worker and UI were not restarted.
+Commit `59ed08d` (squashed; pre-squash `0845558`) "fix(go): Plan 4 P2-7 re-review fixes (RR-1, RR-4..9)". Input: `p2-task-7-rereview.md`. `cp_registry`, the dev stack, the dev DB and the real `.env` files were not touched; the dev API, worker and UI were not restarted.
 
 ### Changes
 - **RR-4 (medium):**

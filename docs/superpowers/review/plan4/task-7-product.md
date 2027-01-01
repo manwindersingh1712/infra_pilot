@@ -1,6 +1,6 @@
 # Plan 4 Task 7: Product review (live build logs)
 
-Reviewer: Product. Inputs: the Task 7 text in `plans/2026-10-11-go-plan4-railway.md`, the record `review/plan4/task-7.md`, commits `3bf0b49`, `3df47e5`, `ea29f25`. Read-only. I did not run the UI: the UI change only adds a label and a colour, and the Verifier does the full deploy run. Never against the dev stack.
+Reviewer: Product. Inputs: the Task 7 text in `plans/2026-10-11-go-plan4-railway.md`, the record `review/plan4/task-7.md`, commits `3bf0b49` (squashed into `46d7bad`), `3df47e5` (squashed into `46d7bad`), `ea29f25` (squashed into `46d7bad`). Read-only. I did not run the UI: the UI change only adds a label and a colour, and the Verifier does the full deploy run. Never against the dev stack.
 
 Files read for user-facing text: `internal/workflows/activities.go` (`failureLines`, `buildError`), `internal/worker/build/{builder.go,detect.go,arghints.go,railpack.go}`, `cp-ui/src/lib/logStream.ts`, `cp-ui/src/components/LogViewer.tsx`, `internal/workflows/deploy.go` (retry policy).
 

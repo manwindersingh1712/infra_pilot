@@ -1,6 +1,6 @@
 # Plan 4 Task 7 — Verifier report (live build logs)
 
-Commits: `c35b455` (A), `3bf0b49` (B), `3df47e5` (C), `ea29f25` (D); records `5c83a33`, `886120e`. Branch `go-migration` at `886120e`. Everything ran in a detached worktree of `886120e` in the session scratchpad (other agents share the main tree). Railpack `~/bin/railpack` is 0.46.2.
+Commits: `c35b455` (squashed into `46d7bad`) (A), `3bf0b49` (squashed into `46d7bad`) (B), `3df47e5` (squashed into `46d7bad`) (C), `ea29f25` (squashed into `46d7bad`) (D); records `5c83a33` (squashed into `46d7bad`), `886120e` (squashed into `46d7bad`). Branch `go-migration` at `886120e` (squashed into `46d7bad`). Everything ran in a detached worktree of `886120e` (squashed into `46d7bad`) in the session scratchpad (other agents share the main tree). Railpack `~/bin/railpack` is 0.46.2.
 
 ```
 RESULT: PASS (suite, 6/6 mutations, real API+worker+Temporal run with live SSE build lines; one VER finding, VER-1, in the pre-existing hot-tier query path)

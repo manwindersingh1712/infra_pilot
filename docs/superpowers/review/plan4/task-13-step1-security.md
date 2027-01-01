@@ -1,6 +1,6 @@
 # Plan 4 Task 13 Step 1: Security review
 
-Scope: commit `50cf67e` (convert existing services: `internal/convert`, `POST /services/{id}/convert`, `cmd/migrate convert-services`, `legacyImagePorts` in the Detect activity, store calls, UI banner). Reviewer brief: `docs/superpowers/agents/security.md`. Inputs: plan "### Task 13" with its carry-forwards (Task 2 security note, Task 11 SEC-5), the Engineer record `review/plan4/task-13.md`.
+Scope: commit `50cf67e` (squashed into `aaebbf8`) (convert existing services: `internal/convert`, `POST /services/{id}/convert`, `cmd/migrate convert-services`, `legacyImagePorts` in the Detect activity, store calls, UI banner). Reviewer brief: `docs/superpowers/agents/security.md`. Inputs: plan "### Task 13" with its carry-forwards (Task 2 security note, Task 11 SEC-5), the Engineer record `review/plan4/task-13.md`.
 
 ## Tools
 
@@ -8,7 +8,7 @@ Run from `control-plane-go/` (logs in the session scratchpad, `t13s1-*.log`):
 
 - `govulncheck ./...` (perl alarm 240 wrapper, full path): `No vulnerabilities found.` exit 0.
 - `gosec -quiet ./...`: exit 1, 5 issues, all pre-existing and none in a changed file: G101 `internal/worker/build/buildsecrets.go:23` (known false positive, a variable name), G204 x4 `internal/runtime/exec.go:95,123,166` and `internal/runtime/logstream.go:65` (the runner; argument lists, never a shell; the plan's gates run with `-exclude=G204`). The rest of the output is the known "export data version" type-check noise.
-- `gitleaks detect --no-banner --log-opts="50cf67e^!"`: 1 commit scanned, `no leaks found`, exit 0.
+- `gitleaks detect --no-banner --log-opts="50cf67e^!"` (squashed into aaebbf8): 1 commit scanned, `no leaks found`, exit 0.
 - `cd cp-ui && npm audit --omit=dev`: `found 0 vulnerabilities` (`package.json` did not change; run anyway).
 - Throwaway check of the CLI `printable` function (copied into a scratch program, deleted right after): ESC/CSI (`\x1b[31m`), C1 CSI `U+009B`, RLO `U+202E`, `U+2028`, NBSP, ZWJ, BOM, tag characters and `\r` are all quoted; combining marks pass (harmless); an invalid UTF-8 byte passes raw (SEC-3).
 

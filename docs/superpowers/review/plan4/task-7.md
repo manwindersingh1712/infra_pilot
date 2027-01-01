@@ -1,12 +1,12 @@
 # Plan 4 Task 7: Live build logs
 
 **Gate: PASSED 2026-12-30.**
-- Code: `c35b455`..`ea29f25`, then fix round 1 (`c3795ac`..`6a506be`), fix round 2 (`e4470c6`..`bc2aad6`) and fix round 3 (`cde9602`..`08b9218`).
+- Code: `c35b455` (squashed into `46d7bad`)..`ea29f25` (squashed into `46d7bad`), then fix round 1 (`c3795ac` (squashed into `46d7bad`)..`6a506be` (squashed into `46d7bad`)), fix round 2 (`e4470c6` (squashed into `46d7bad`)..`bc2aad6` (squashed into `46d7bad`)) and fix round 3 (`cde9602` (squashed into `46d7bad`)..`08b9218` (squashed into `46d7bad`)).
 - Reviews:
-  - Round 1: Security `e359129` (4 low), Staff `b57c929` (2 medium), Product `a4953d3` (changes requested), Verifier `c0ba69f` (PASS; VER-1).
-  - CTO rulings: `1815ace`.
-  - Round 2: Security `8b6b89d` (1 medium, 1 low); Staff approve with one fix and Verifier PASS (`dde7a3c`). The Verifier's real production-mode run in a throwaway stack showed summary mode serving `[info]`/`[error]` lines only.
-  - Round 3, focused: `c01621a`, Security APPROVE and Staff APPROVE WITH NOTES.
+  - Round 1: Security `e359129` (squashed into `46d7bad`) (4 low), Staff `b57c929` (squashed into `46d7bad`) (2 medium), Product `a4953d3` (squashed into `46d7bad`) (changes requested), Verifier `c0ba69f` (squashed into `46d7bad`) (PASS; VER-1).
+  - CTO rulings: `1815ace` (squashed into `46d7bad`).
+  - Round 2: Security `8b6b89d` (squashed into `46d7bad`) (1 medium, 1 low); Staff approve with one fix and Verifier PASS (`dde7a3c` (squashed into `46d7bad`)). The Verifier's real production-mode run in a throwaway stack showed summary mode serving `[info]`/`[error]` lines only.
+  - Round 3, focused: `c01621a` (squashed into `46d7bad`), Security APPROVE and Staff APPROVE WITH NOTES.
   - Fix round 3 (bounded pages, ClickHouse fallback, newest-first test) was not re-reviewed. The Engineer reports race tests passing in `internal/logs` and `internal/api`, and mutation M1 now caught. The Part 1 gate's whole-diff review covers `Aggregator.Query` and `completeFromWarm`.
 - Open:
   - SEC-2 (one writer per stream), required before the gate lift.
@@ -139,7 +139,7 @@ One commit: the sentences (F2) and the summary-mode filter (F3) are the same `fa
   - `build_failed`: `The build failed: a build step exited with an error.` + ` The [build] lines above show its output.` in full mode only; 137: `… was killed (out of memory?). [build_failed]`;
   - retryable (PROD-1): `docker push…` → `[push_failed]`, `git …` and a retryable lookup → `[clone_failed]`, anything else `The build failed on the build server. [build_failed]`.
   - A build returning `context.Canceled` writes no `[error]` line (besides ctx done).
-- PROD-5 (b) (railway.json missing-Dockerfile hint ending): changed in F7 (`33c295e`), not here. (Wording corrected in fix round 2, STAFF-R2-6.)
+- PROD-5 (b) (railway.json missing-Dockerfile hint ending): changed in F7 (`33c295e` (squashed into `46d7bad`)), not here. (Wording corrected in fix round 2, STAFF-R2-6.)
 - Tests: `TestBuildImageWritesBuildLog` (21 rows, full and summary: raw detect hint shown in full, dropped in summary, only-raw → fixed sentence, every sentence, ` Retrying.` on retryable rows, no `exit code` / stderr / DNS server in any line), `TestBuildImageRawHintsOnlyInFullMode`, `TestBuildImageCancelledWritesNoError` (STAFF-7), `TestAttemptLineAndLastAttempt`, `TestHintOrigin` (hints_test), stderr-tail raw (detect_test), `TestBuildLogModeFollowsConfig` (cmd/worker).
 
 ## F4: ruling 3 (SEC-4) API read-side gate, and VER-1
@@ -178,7 +178,7 @@ One commit: the sentences (F2) and the summary-mode filter (F3) are the same `fa
 - `go vet` on the touched packages (plus `cmd/api`): clean. `golangci-lint run` on them: `0 issues.`
 - UI not touched in this round.
 
-# Fix round 2 (reviews `task-7-round2-security.md` 8b6b89d, `task-7-round2-staff-verifier.md` dde7a3c)
+# Fix round 2 (reviews `task-7-round2-security.md` 8b6b89d (squashed into 46d7bad), `task-7-round2-staff-verifier.md` dde7a3c (squashed into 46d7bad))
 
 ## STAFF-R2-1: one sink per attempt
 
@@ -218,7 +218,7 @@ One commit: the sentences (F2) and the summary-mode filter (F3) are the same `fa
 
 - `go test -race -count=1`, one package at a time: `internal/worker/build` ok, `internal/logs` ok, `internal/api` ok 40.8s, `internal/workflows` ok. `go vet`: clean. `golangci-lint`: one staticcheck QF1008 (`e.Entry.Source` → `e.Source` in `scanHotSources`) fixed, then `0 issues.`
 
-# Fix round 3 (review `task-7-round3.md` c01621a)
+# Fix round 3 (review `task-7-round3.md` c01621a (squashed into 46d7bad))
 
 ## SEC-R3-1: fixed scan page
 
@@ -237,7 +237,7 @@ One commit: the sentences (F2) and the summary-mode filter (F3) are the same `fa
 
 ## STAFF-R3-3 and INFO-R3-1
 
-- STAFF-R3-3: `mergeTiers`' doc comment is back above `func mergeTiers` (moved in `886f502`); the `hotScan*` const block keeps its own comment.
+- STAFF-R3-3: `mergeTiers`' doc comment is back above `func mergeTiers` (moved in `886f502` (squashed into `46d7bad`)); the `hotScan*` const block keeps its own comment.
 - INFO-R3-1: `backlog.md` (Task 12 line): `after`/`before`/`search` are not applied on the Redis tier; a Task 12 prerequisite if the UI exposes them.
 
 ## Fix round 3: checks

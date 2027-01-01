@@ -1,6 +1,6 @@
 # Plan 4 Task 4 — Verifier report (`build.Detect`)
 
-Commits: `d6aa401` (fixtures + golden files), `c6e58a5` (Detect, railpack.go, hints.go, tests). Branch `go-migration`. Tree clean apart from the known untracked files. Railpack `~/bin/railpack` reports `railpack version 0.46.2`.
+Commits: `d6aa401` (squashed into `746db18`) (fixtures + golden files), `c6e58a5` (squashed into `746db18`) (Detect, railpack.go, hints.go, tests). Branch `go-migration`. Tree clean apart from the known untracked files. Railpack `~/bin/railpack` reports `railpack version 0.46.2`.
 
 ```
 RESULT: FAIL (one high finding, VER-1; everything the plan lists is present and green)

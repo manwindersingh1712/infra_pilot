@@ -1,6 +1,6 @@
 # Plan 4 Task 1: Staff engineer review
 
-Commit `9dfdc1a` "feat(go): service settings, new service types and build info columns (00005)".
+Commit `9dfdc1a` (squashed into `abe3b03`) "feat(go): service settings, new service types and build info columns (00005)".
 Reviewed against plan Task 1 (and its consumers: Tasks 2, 4, 5, 8, 10, 11, 13, P2-4, P2-7), the Global Constraints, the CTO rulings of 2026-12-29 (CTO-3 in particular) and `review/plan4/task-0.md`.
 
 ## Checks run (from `control-plane-go/`)

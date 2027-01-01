@@ -1,4 +1,4 @@
-# Dashboard polish (`b4b4e6f`): Product review
+# Dashboard polish (`b4b4e6f` (squashed into `e673ec1`)): Product review
 
 Reviewer: Product (code review of the diff and `ui-polish-audit.md`; the browser walk is the Verifier's). Read-only. Reference style requested by the user: Supabase / Railway / Fly.io consoles ("look like enterprise software").
 

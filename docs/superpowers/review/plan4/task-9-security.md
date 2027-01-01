@@ -1,12 +1,12 @@
 # Plan 4 Task 9: Listening-port discovery, Security review
 
-Reviewer: Security. Scope: `8585bfb` (runtime: `ParseProcNetTCP`, `Docker.ListeningPorts`, `ErrNoAnswer`), `0102400` (`WaitHealthy` discovery, `GetVersion("port-discovery")`), record `df1e29a` (`review/plan4/task-9.md`).
+Reviewer: Security. Scope: `8585bfb` (squashed into `92c9811`) (runtime: `ParseProcNetTCP`, `Docker.ListeningPorts`, `ErrNoAnswer`), `0102400` (`WaitHealthy` discovery, `GetVersion("port-discovery")`), record `df1e29a` (squashed into `92c9811`) (`review/plan4/task-9.md`).
 
 ## Tools (from `control-plane-go/`)
 
 - `govulncheck ./...` (perl alarm 180): `No vulnerabilities found.` exit 0.
 - `gosec -quiet ./...`: 5 issues, all pre-existing and none in a Task 9 file: G204 `internal/runtime/exec.go:95`, `:123`, `:166`, `internal/runtime/logstream.go:65` (the runner is the one allowed exec point, argv lists, no shell; false positive by design, as in Tasks 7 and 8), G101 `internal/worker/build/buildsecrets.go:23` (LOW confidence, a name and not a credential; the same finding as earlier reviews). CI runs `-exclude=G204`.
-- `gitleaks detect --no-banner --log-opts="8585bfb^..df1e29a"`: `no leaks found`, exit 0.
+- `gitleaks detect --no-banner --log-opts="8585bfb^..df1e29a"` (squashed into 92c9811): `no leaks found`, exit 0.
 - CI "Forbid shell invocation" grep: `sh` is an argument to `docker run` (the probe container's command), not the program the runner starts, so the grep does not match it. This is the plan's stated design and the same pattern as `CopyIntoVolume`.
 
 ## Tests run

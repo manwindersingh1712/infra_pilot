@@ -1,6 +1,6 @@
 # Plan 4 Task 6a: Staff review
 
-Scope: `e218b73` (guard, builder clone path, activity mapping, API check, CLAUDE.md, runbook), `222c981` (engineer record, backlog). Task text: plan "### Task 6a"; Engineer record `review/plan4/task-6a.md`.
+Scope: `e218b73` (squashed into `3e3a32d`) (guard, builder clone path, activity mapping, API check, CLAUDE.md, runbook), `222c981` (squashed into `3e3a32d`) (engineer record, backlog). Task text: plan "### Task 6a"; Engineer record `review/plan4/task-6a.md`.
 
 What I ran (no Docker, no dev stack): `go build ./...`, `go vet` and `golangci-lint run` on `internal/gitsrc`, `internal/worker/build`, `internal/api`, `internal/workflows` (all clean, 0 issues). I also ran these tests without `-race`: `go test ./internal/gitsrc` (ok); the guard, real-git and `BuildAndPush` tests in `internal/worker/build` (all pass, real-git and real-DNS tests included); `TestBuildImage*` in `internal/workflows` (ok). `internal/api` needs Docker and was not run. An untracked throwaway file, `internal/worker/build/zz_verify6a_test.go` (another reviewer's), fails `TestV6aRealCloneAndCommitFetch` because `V6A_SHA` is not set. That is not this commit. I did not touch the file.
 

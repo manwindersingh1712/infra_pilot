@@ -1,10 +1,10 @@
 # Plan 4 Task 6a: Security review, round 2 (SSRF guard fix round 1)
 
-Reviewer: Security. Scope: `7b98682`, `4f1033a`, `38b1534`, `450b1d0`, `54fa7f9`, `787fa8a`, `733bf07` (code) and `0bbef26`, `25e0015` (docs, record). Inputs: round 1 `task-6a-security.md` (SEC-1..5), `task-6a-staff.md` (STAFF-1..10), record "Fix round 1" in `task-6a.md`.
+Reviewer: Security. Scope: `7b98682` (squashed into `3e3a32d`), `4f1033a` (squashed into `3e3a32d`), `38b1534` (squashed into `3e3a32d`), `450b1d0` (squashed into `3e3a32d`), `54fa7f9` (squashed into `3e3a32d`), `787fa8a` (squashed into `3e3a32d`), `733bf07` (squashed into `3e3a32d`) (code) and `0bbef26` (squashed into `3e3a32d`), `25e0015` (squashed into `3e3a32d`) (docs, record). Inputs: round 1 `task-6a-security.md` (SEC-1..5), `task-6a-staff.md` (STAFF-1..10), record "Fix round 1" in `task-6a.md`.
 
 ## Tools
 
-- `gitleaks detect --log-opts="7b98682^..25e0015"`: 9 commits scanned, no leaks found.
+- `gitleaks detect --log-opts="7b98682^..25e0015"` (squashed into 3e3a32d): 9 commits scanned, no leaks found.
 - `govulncheck ./...` (180 s alarm): No vulnerabilities found (exit 0).
 - `gosec -quiet` on `internal/gitsrc`, `internal/worker/build`, `internal/runtime`, `cmd/worker`: 4 issues, none new.
   - G101 `internal/worker/build/buildsecrets.go:23`: the env-name prefix `CP_BUILD_SECRET_`, not a credential (round 1, pre-existing).
@@ -102,12 +102,12 @@ Doc nit (not a finding): `runbook/prod-compose.md:90` still lists refused ranges
 
 | Item | Status |
 |---|---|
-| SEC-1 (git floor 2.37) | Fixed, `7b98682`; parsing checked above |
-| SEC-2 / STAFF-1 (proxy) | Fixed, `4f1033a`; probes above; env list and argv asserted |
-| SEC-3 / STAFF-9 (IPv6 allow-list) | Fixed, `38b1534`; no hole; SEC-R2-1 info |
-| SEC-4 (bundle URI, promisor, submodules) | Fixed, `450b1d0` |
-| SEC-5 (carry-forwards) | Recorded in the plan (Task 7, Task 11, Task 13 gate, P2-7) and backlog FS-6 by `0bbef26` |
-| STAFF-6 / STAFF-7 (bool host check, address to WARN log) | Fixed, `787fa8a`, `733bf07`; address reaches only the worker log |
-| STAFF-8 (one `@`) | Fixed, `54fa7f9`; API and worker share the rule |
+| SEC-1 (git floor 2.37) | Fixed, `7b98682` (squashed into `3e3a32d`); parsing checked above |
+| SEC-2 / STAFF-1 (proxy) | Fixed, `4f1033a` (squashed into `3e3a32d`); probes above; env list and argv asserted |
+| SEC-3 / STAFF-9 (IPv6 allow-list) | Fixed, `38b1534` (squashed into `3e3a32d`); no hole; SEC-R2-1 info |
+| SEC-4 (bundle URI, promisor, submodules) | Fixed, `450b1d0` (squashed into `3e3a32d`) |
+| SEC-5 (carry-forwards) | Recorded in the plan (Task 7, Task 11, Task 13 gate, P2-7) and backlog FS-6 by `0bbef26` (squashed into `3e3a32d`) |
+| STAFF-6 / STAFF-7 (bool host check, address to WARN log) | Fixed, `787fa8a` (squashed into `3e3a32d`), `733bf07` (squashed into `3e3a32d`); address reaches only the worker log |
+| STAFF-8 (one `@`) | Fixed, `54fa7f9` (squashed into `3e3a32d`); API and worker share the rule |
 
 RESULT: CLEAN (critical 0, high 0, medium 0, low 0; info 3: SEC-R2-1 code/comment mismatch, SEC-R2-2 and SEC-R2-3 carry-forwards)

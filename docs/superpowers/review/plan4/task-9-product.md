@@ -1,6 +1,6 @@
 # Plan 4 Task 9 Product review: listening-port discovery
 
-Reviewer: Product. Commits `8585bfb`, `0102400`. Read-only review of the task text, the Engineer record (`task-9.md`), `WaitHealthy`/`discovered`/`healthError` (`internal/workflows/activities.go` 870-968) and the Task 8 Product review (D2/PROD-1).
+Reviewer: Product. Commits `8585bfb` (squashed into `92c9811`), `0102400`. Read-only review of the task text, the Engineer record (`task-9.md`), `WaitHealthy`/`discovered`/`healthError` (`internal/workflows/activities.go` 870-968) and the Task 8 Product review (D2/PROD-1).
 
 No API response, status code or UI file changes in this task (`warnings` reaches the API in Task 11 and the UI in Task 12). Users will notice two things: the discovery warning, which is stored per deployment and cannot be reworded later, and the health-check failure text, which is not stored today (`MarkFailed` keeps no reason; the text lives in the workflow error and the worker log) and becomes tenant-visible only when Task 10 writes it as an `[error]` line. So the warning must be final now; the failure text must be final before Task 10 ships.
 

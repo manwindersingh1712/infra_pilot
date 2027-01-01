@@ -2,7 +2,7 @@
 
 **Verdict: FINDINGS (1 high, 0 medium, 3 low).** The code matches the Task 5 text and its Task 4 carry-forwards. The argv, the decrypted `BuildEnv`, `buildInfo` and the error mapping are sound. One design-level hole remains: the plan's `cache-key=<serviceId>` does not isolate tenants on the shared `cp-builder` (SEC-1). The plan specified that value and the engineer followed it, so the fix needs an orchestrator/CTO ruling. SEC-1 must be closed before more than one tenant builds on a worker. It does not block a single-user dev stack.
 
-Range: `e2ed00e..0f507bf` (`c058e80` Task 4 R2 fixes, `0f507bf` Railpack build).
+Range: `e2ed00e..0f507bf` (squashed into 746db18, 07e267b) (`c058e80` (squashed into `07e267b`) Task 4 R2 fixes, `0f507bf` (squashed into `07e267b`) Railpack build).
 
 ## Tool runs (from `control-plane-go/`)
 
@@ -10,7 +10,7 @@ Range: `e2ed00e..0f507bf` (`c058e80` Task 4 R2 fixes, `0f507bf` Railpack build).
 - `go test -race -count=1 -p 2 ./internal/workflows/`: `ok infrapilot/internal/workflows 6.128s`. With `-v`: no FAIL. The 9 `TestE2E*` tests skip because they are env-gated (real Temporal/Docker; `scripts/e2e-temporal.sh` is Step 5). `TestDeployWorkflowReplay`, `TestLegacyBuildResultDecodes` and `TestMarkBuiltLegacyStoresNull` pass.
 - `govulncheck ./...`: `No vulnerabilities found.` (exit 0).
 - `gosec -quiet ./internal/worker/build/... ./internal/workflows/... ./internal/config/... ./cmd/worker/...`: no output (clean).
-- `gitleaks detect --log-opts=e2ed00e..0f507bf`: `2 commits scanned ... no leaks found`.
+- `gitleaks detect --log-opts=e2ed00e..0f507bf` (squashed into 746db18, 07e267b): `2 commits scanned ... no leaks found`.
 - `cp-ui/package.json` is unchanged, so `npm audit` was not run.
 
 ## Checked and fine

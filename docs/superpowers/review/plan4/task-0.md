@@ -45,10 +45,10 @@ Header / prerequisites / Task 0
 - Task 0 checkboxes ticked, with today's paths.
 
 Global Constraints
-- Added the CI "Forbid shell invocation" rule and gosec, and the Plan 3 build bounds (`BUILD_TIMEOUT`, `MAX_REPO_BYTES`, git step and push timeouts, `BuildImage` 30 min StartToClose) that Railpack `prepare` now shares. Why: Plan 3 final-gate fixes `41e631d`, `9c8f23a`; engineer brief rule 9.
+- Added the CI "Forbid shell invocation" rule and gosec, and the Plan 3 build bounds (`BUILD_TIMEOUT`, `MAX_REPO_BYTES`, git step and push timeouts, `BuildImage` 30 min StartToClose) that Railpack `prepare` now shares. Why: Plan 3 final-gate fixes `41e631d` (squashed into `c96aaa5`), `9c8f23a` (squashed into `36ac306`); engineer brief rule 9.
 
 Existing code to reuse
-- Rewritten against today's names: `Builder` fields (`BuildTimeout`, `MaxRepoBytes`), `checkRepoSize`, `ErrBuildTimeout`, `RepoTooLargeError`, `gitArgs`; `LoadJob`, `Claim`, `ClaimDeploy` (`ServiceBusy`), `RetirePrevious`, `BuildImage`'s error mappings, `MarkBuiltInput`; the activity option helpers and the staleness/replay tests; `ContainerName`, `TaskQueue`; `limitArgs`, `ValidEnvKey`, `validateEnv`, `writeEnvFile`, `gitEnv` (PROD-F2 allow-listed env + empty HOME, `c2b36d4`); `runtime.LogSink`; `ReservedEnvKey`, `ReplaceEnvVarIfEquals`; `ValidRepoURL`/`ValidBranch`/`ValidRef`; config parsers; `cmd/worker/startup.go` helpers; `FakeRunner.Handle`, `newHarnessWith`, `decode`. Why: Plans 2-3 added or renamed them.
+- Rewritten against today's names: `Builder` fields (`BuildTimeout`, `MaxRepoBytes`), `checkRepoSize`, `ErrBuildTimeout`, `RepoTooLargeError`, `gitArgs`; `LoadJob`, `Claim`, `ClaimDeploy` (`ServiceBusy`), `RetirePrevious`, `BuildImage`'s error mappings, `MarkBuiltInput`; the activity option helpers and the staleness/replay tests; `ContainerName`, `TaskQueue`; `limitArgs`, `ValidEnvKey`, `validateEnv`, `writeEnvFile`, `gitEnv` (PROD-F2 allow-listed env + empty HOME, `c2b36d4` (squashed into `ad19cff`)); `runtime.LogSink`; `ReservedEnvKey`, `ReplaceEnvVarIfEquals`; `ValidRepoURL`/`ValidBranch`/`ValidRef`; config parsers; `cmd/worker/startup.go` helpers; `FakeRunner.Handle`, `newHarnessWith`, `decode`. Why: Plans 2-3 added or renamed them.
 
 File structure
 - Migrations `00004_railway.sql` → `00005_railway.sql`, `00005_railway_data.sql` → `00006_railway_data.sql`. Why: `00004_refresh_family.sql` (Plan 2 Task 6) took 00004.

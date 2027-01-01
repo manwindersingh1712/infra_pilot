@@ -1,6 +1,6 @@
 # Plan 4 P2-6: reference variables and shared variables, Engineer record
 
-Base: `1d9e1a6`. Commit: `51a46a7` "feat(go): Plan 4 P2-6, reference and shared variables".
+Base: `7310a3d` (squashed; pre-squash `1d9e1a6`). Commit: `45df7f3` (squashed; pre-squash `51a46a7`) "feat(go): Plan 4 P2-6, reference and shared variables".
 
 ## What changed
 - `internal/refs` (new, no deps): grammar `${{<ns>.<KEY>}}` with optional spaces; namespace `[A-Za-z0-9_-]+` (a wrongly cased slug is reported unknown instead of used as written), key as `runtime.ValidEnvKey` (first `.` ends the slug); `Find`, `Replace`, `Expr`, `Shared = "shared"`. Mirrored in `cp-ui/src/lib/references.ts` (check:logic rows match the Go table).

@@ -1,6 +1,6 @@
 # Plan 4 P2-7 (image services, Empty service, GET /services/:id): Product walk
 
-Commit `5661bcf`. Walked in project `test` at http://localhost:5173 with the API and worker rebuilt at HEAD (details in `p2-task-7-verifier.md`).
+Commit `59ed08d` (squashed; pre-squash `5661bcf`). Walked in project `test` at http://localhost:5173 with the API and worker rebuilt at HEAD (details in `p2-task-7-verifier.md`).
 
 ## UI contract
 - `api.getService` now calls `GET /services/:id`; the response has the same shape as a list entry (`settings.image` carries the image). `errors.ts` maps `image_required`, `invalid_image`, `image_host_forbidden`, `repo_url_required`. No other endpoint shape changed.

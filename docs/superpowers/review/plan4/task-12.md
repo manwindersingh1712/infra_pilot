@@ -14,7 +14,7 @@
   - The `nodeStatus` fallback beyond the 50 newest deployments.
   - The backend log-source label.
 
-Commit: `aaafcd6` feat(ui): Plan 4 Task 12, New menu, detect card, Settings tab, Build/Deploy logs with failure summary (18 files, one code commit). This record and the `backlog.md` PROD-F1 line are uncommitted.
+Commit: `aaafcd6` (squashed into `695e935`) feat(ui): Plan 4 Task 12, New menu, detect card, Settings tab, Build/Deploy logs with failure summary (18 files, one code commit). This record and the `backlog.md` PROD-F1 line are uncommitted.
 
 ## Changes
 - `cp-ui/src/components/NewServiceMenu.tsx` (new; replaces `CreateServiceModal.tsx`, deleted): menu *GitHub repo*, *Docker image* (Coming soon), *Database* (Redis, MongoDB; PostgreSQL, MySQL Coming soon), *Empty service* (Coming soon). Repo form: URL (client check from `lib/repoUrl.ts`), Branch prefilled `main` with "The branch to deploy (often main or master).", Name optional (placeholder = client-side derived slug, 2-100 check only on a typed name; no `name` sent when empty). After create: the detect card (auto-start), **Deploy**, **Settings** (opens the panel on Settings), *Deploy later*. Database: `{projectId, database, name?}`, then deploy (retry only repeats the deploy).

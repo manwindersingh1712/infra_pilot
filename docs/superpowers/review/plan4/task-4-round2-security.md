@@ -2,7 +2,7 @@
 
 **Verdict: APPROVED.** SEC-1 is closed. I attacked the new `root.Stat` check with 20 layouts and the real Railpack 0.46.2. Every layout that resolves outside the repo is refused, and nothing reached the detect output. SEC-3 and SEC-4 are fixed, and so is the `RAILPACK_VERBOSE` startup refusal. SEC-2 is carried forward correctly. The fixes add nothing exploitable. Two new lows are carry-forwards to Tasks 5–7, and two info notes need no action now.
 
-Range: `c6e58a5..a2abb68` (b2da882, f0c8ac1, 315ce26, 817fda8, 8df4cb8, 6a8cb2b, 3ce751f, a2abb68), plus the uncommitted plan carry-forwards and the CTO-7 amendment in `decisions.md`.
+Range: `c6e58a5..a2abb68` (squashed into 746db18) (b2da882 (squashed into 746db18), f0c8ac1 (squashed into 746db18), 315ce26 (squashed into 746db18), 817fda8 (squashed into 746db18), 8df4cb8 (squashed into 746db18), 6a8cb2b (squashed into 746db18), 3ce751f (squashed into 746db18), a2abb68 (squashed into 746db18)), plus the uncommitted plan carry-forwards and the CTO-7 amendment in `decisions.md`.
 
 ## Tools
 
@@ -95,9 +95,9 @@ fix: in `secretForms`, add `strconv.QuoteToASCII(v)` without its quotes and a JS
 
 | ID | Status |
 |---|---|
-| SEC-1 high (symlink guard bypass) | **Closed** (b2da882; verified above with the real CLI) |
+| SEC-1 high (symlink guard bypass) | **Closed** (b2da882 (squashed into 746db18); verified above with the real CLI) |
 | SEC-2 low (Railpack path-valued `RAILPACK_*`, sandbox) | Carried to Task 6 and the backlog (plan text present) |
-| SEC-3 low (escaped forms) | **Fixed** (817fda8). Remaining gaps are SEC-R2-2 |
-| SEC-4 low (quadratic dedupe) | **Fixed** (8df4cb8) |
+| SEC-3 low (escaped forms) | **Fixed** (817fda8 (squashed into 746db18)). Remaining gaps are SEC-R2-2 |
+| SEC-4 low (quadratic dedupe) | **Fixed** (8df4cb8 (squashed into 746db18)) |
 
 RESULT: FINDINGS (critical 0, high 0, medium 0, low 2) — APPROVED, the lows are carry-forwards

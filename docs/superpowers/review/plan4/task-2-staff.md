@@ -1,6 +1,6 @@
 # Plan 4 Task 2: Staff review
 
-Commit: `d228b5b` feat(go): service settings validation and railway.json/railway.toml/infrapilot.json config
+Commit: `d228b5b` (squashed into `be1b7c6`) feat(go): service settings validation and railway.json/railway.toml/infrapilot.json config
 Reviewer: Staff engineer (`agents/staff.md`)
 Scope: `control-plane-go/internal/svcconfig/{settings,repoconfig,merge}.go` + tests, `go.mod` (`github.com/BurntSushi/toml v1.6.0`). Read against plan Task 2, consumers in Tasks 4, 5, 10, 11, 12, 13, Review Focus 2/3, Task 1 `store.ServiceSettings`, and the CTO-7 ruling.
 

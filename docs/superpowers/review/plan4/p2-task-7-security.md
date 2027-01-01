@@ -1,12 +1,12 @@
 # Plan 4 P2-7: Security review (image services, Empty service, GET /services/:id, SEC-5)
 
-Commit reviewed: `5661bcf` "feat(go): Plan 4 P2-7, image and empty services". Engineer record: `p2-task-7.md`. Reviewer: Security. Read-only review; one throwaway Docker experiment (below), cleaned up.
+Commit reviewed: `59ed08d` (squashed; pre-squash `5661bcf`) "feat(go): Plan 4 P2-7, image and empty services". Engineer record: `p2-task-7.md`. Reviewer: Security. Read-only review; one throwaway Docker experiment (below), cleaned up.
 
 ## Tools
 
 - `govulncheck ./...` (180 s alarm): `No vulnerabilities found.` exit 0.
 - `gosec -quiet ./...`: 4 × G204 at `internal/runtime/exec.go:95,123,166` and `internal/runtime/logstream.go:65`. Pre-existing: the runner's own `exec.CommandContext(ctx, name, args...)` sites, argv lists, never a shell. No new finding.
-- `gitleaks detect --no-banner --log-opts="5661bcf^!"`: 1 commit scanned, no leaks found.
+- `gitleaks detect --no-banner --log-opts="5661bcf^!"`: 1 commit scanned, no leaks found. (Pre-squash commit ids; squashed into `59ed08d`.)
 - `cp-ui/package.json` unchanged: no `npm audit` needed.
 - Targeted tests: `go test -short ./internal/imageref/ ./internal/workflows/ -run 'Image|Pull|Guard|Replay|ResolveRefs|…'` ok; `./internal/runtime -run RepoDigests` ok; `go test ./internal/api -run 'TestCreateImageService|TestDeployImageService|TestEmptyService|TestGetService|TestSettingsImage'` all PASS (testcontainers Postgres, removed by Ryuk; no leftovers).
 

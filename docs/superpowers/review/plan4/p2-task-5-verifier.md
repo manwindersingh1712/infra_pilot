@@ -1,6 +1,6 @@
 # Plan 4 P2-5 (Connect tab + published variables), Verifier
 
-Commit `57c8eca` on `go-migration`. Tree clean apart from the known untracked files and the Engineer record `p2-task-5.md`.
+Commit `7310a3d` (squashed; pre-squash `57c8eca`) on `go-migration`. Tree clean apart from the known untracked files and the Engineer record `p2-task-5.md`.
 
 RESULT: PASS
 
@@ -30,7 +30,7 @@ RESULT: PASS
 | P2-3 RR-1/RR-2 (detached disconnect, reconnect on unexpected error) | `runtime.TestReleaseAliasReconnect`, `runtime.TestReleaseAliasDisconnectDetached` |
 
 ## Feature, on the running dev stack
-API and worker rebuilt at `57c8eca` into `~/cp-logs/bin/{api,worker}` and restarted with the same command lines (cwd `control-plane-go/`, logs appended to `~/cp-logs/go-{api,worker}.log`, worker with `RAILPACK_BIN=$HOME/bin/railpack`). `/readyz` → `{"ok":true}`; worker: `reconciled nginx project networks attached=6 … failed=0`.
+API and worker rebuilt at `7310a3d` (squashed; pre-squash `57c8eca`) into `~/cp-logs/bin/{api,worker}` and restarted with the same command lines (cwd `control-plane-go/`, logs appended to `~/cp-logs/go-{api,worker}.log`, worker with `RAILPACK_BIN=$HOME/bin/railpack`). `/readyz` → `{"ok":true}`; worker: `reconciled nginx project networks attached=6 … failed=0`.
 
 In project `test` (`cmo1u9u8x00015j3ncx50k7zg`), created through the UI: `verify-pg` (postgres, `cmyccc4i00004hw3nqdaiw410`) and `verify-redis` (redis, `cmyccbnji0001hw3n7vpbjvds`); both `deployed` within 15 s.
 
@@ -53,4 +53,4 @@ In project `test` (`cmo1u9u8x00015j3ncx50k7zg`), created through the UI: `verify
 ## Failures
 None.
 
-Stack left running: API pid 52484, worker pid 52485 (HEAD `57c8eca`), UI dev server on :5173 (not restarted). Browser tab closed.
+Stack left running: API pid 52484, worker pid 52485 (HEAD `7310a3d` (squashed; pre-squash `57c8eca`)), UI dev server on :5173 (not restarted). Browser tab closed.

@@ -2,7 +2,7 @@
 
 **Verdict: APPROVED.** Every item of the CTO ruling "2026-12-30: Plan 4 Task 5 build cache isolation" (items 1-7) and SEC-2 is in the code and tested. SEC-3, STAFF-3, STAFF-4 and STAFF-5 are closed. Nothing new above low severity. There are no code findings that block. The uncommitted plan text needs five small corrections (R2-1 to R2-5) and gets one carry-forward (R2-6), all doc-only.
 
-Scope: `git diff 0f507bf..HEAD` (47ba604..ed576ea, 8 commits) plus the uncommitted `plans/2026-10-11-go-plan4-railway.md`, `review/backlog.md`, `review/decisions.md` and `runbook/prod-compose.md`.
+Scope: `git diff 0f507bf..HEAD` (squashed into 07e267b) (47ba604 (squashed into 07e267b)..ed576ea (squashed into 07e267b), 8 commits) plus the uncommitted `plans/2026-10-11-go-plan4-railway.md`, `review/backlog.md`, `review/decisions.md` and `runbook/prod-compose.md`.
 
 ## Re-run (from `control-plane-go`, each package on its own, 2026-12-30)
 
@@ -31,7 +31,7 @@ The dev stack was not touched.
 4. **Derive once at startup**: `newImageBuilder` (`cmd/worker/startup.go`, called from `run` in `main.go`) derives the secret with the label `build-cache-key`. On error it returns, and the worker exits. `TestNewImageBuilderWiresTheConfig` checks every exported `Builder` field, checks that the secret equals `DeriveKey(key, "build-cache-key")`, checks that **nothing is logged**, and checks that a nil key is refused.
 5. **SEC-2**: `railpackFrontendDigest` sits next to `defaultRailpackVersion`, and `RailpackFrontend()` returns `…:v0.46.2@sha256:89ecf01c…585a0a`. Config refuses any `RAILPACK_VERSION` other than the pin, with the exact text the ruling gives (test with `0.46.3`). The digest regex test is in place, and the override test now uses ` 0.46.2 ` (the value is trimmed). Neither `docker-compose*.yml` nor the dev `.env` sets `RAILPACK_VERSION`. `cmd/worker/Dockerfile` has only the build `ARG`, so the variable never reaches the runtime env. `.env.production.example` says to leave it unset. The `imagetools inspect` output is in `review/plan4/task-5.md`.
 6. **Tests**: every row of item 6 exists, including the no-plain-ID check (`TestBuildAndPushRailpackArgvHidesTheServiceID`: two services, every argv element except the image tag) and the log capture (`TestBuildAndPushLogsNoCacheKey`: neither the hex secret nor the key appears in a debug-level log).
-7. **Real check**: recorded in `review/plan4/task-5.md` (ed576ea). BuildKit resolved the `tag@digest` frontend. `buildx du --verbose` lists three `exec.cachemount` records, all named `<32-hex>-apt`, `-npm-install` and `-apt-lists`, and the service ID appears nowhere in the output. This ran on the throwaway builder `t5fixcheck` with the `express` fixture, not on `cp-builder` with the fastapi build. I accept that, because the dev stack stays untouched. The Part 1 gate still repeats the check against the real builder (already in the plan).
+7. **Real check**: recorded in `review/plan4/task-5.md` (ed576ea (squashed into 07e267b)). BuildKit resolved the `tag@digest` frontend. `buildx du --verbose` lists three `exec.cachemount` records, all named `<32-hex>-apt`, `-npm-install` and `-apt-lists`, and the service ID appears nowhere in the output. This ran on the throwaway builder `t5fixcheck` with the `express` fixture, not on `cp-builder` with the fastapi build. I accept that, because the dev stack stays untouched. The Part 1 gate still repeats the check against the real builder (already in the plan).
 
 ## Where the derived key lives (new-leak check)
 
@@ -62,7 +62,7 @@ The plan (Task 5 Interfaces) says "`cmd/worker/main.go` derives `CacheKeySecret`
 "The `buildx du` and tag@digest checks run with the fix round." Replace this with: done 2026-12-30, record in `review/plan4/task-5.md`, throwaway builder `t5fixcheck` with the `express` fixture (32-hex `exec.cachemount` IDs, no service ID, frontend resolved by digest). The `cp-builder` check stays at the Part 1 gate.
 
 ### R2-5 (info, plan text): carry-forwards that are now settled
-- Task 7 "Staff nits … Optional (STAFF-5): make the invalid-root error typed …": done in the fix round (fb24a8d). Remove it or mark it done.
+- Task 7 "Staff nits … Optional (STAFF-5): make the invalid-root error typed …": done in the fix round (fb24a8d (squashed into 07e267b)). Remove it or mark it done.
 - Task 10 "SEC-3 (only if the Task 5 fix round did not settle it)": settled as "raw and owner-only", pinned by `TestBuildInfoEffectiveIsRawOtherFieldsScrubbed`. Keep only the commands-in-history re-check (STAFF-7).
 
 ### R2-6 (low, carry-forward to Task 7 with SEC-4): treat the cache-key as a secret when scrubbing BuildKit output

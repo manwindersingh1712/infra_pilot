@@ -1,4 +1,4 @@
-# Plan 4 Part 2 browser walk: Verifier, 2027-01-01 (HEAD b4b4e6f)
+# Plan 4 Part 2 browser walk: Verifier, 2027-01-01 (HEAD b4b4e6f (squashed into e673ec1))
 
 RESULT: PASS, with 5 minor UI issues (none blocking)
 

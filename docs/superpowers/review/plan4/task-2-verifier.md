@@ -1,6 +1,6 @@
 # Plan 4 Task 2: Verifier report
 
-Commit `d228b5b` (`feat(go): service settings validation and railway.json/railway.toml/infrapilot.json config`), branch `go-migration`. Library-only task: real use was checked with a throwaway program (spec §13).
+Commit `d228b5b` (squashed into `be1b7c6`) (`feat(go): service settings validation and railway.json/railway.toml/infrapilot.json config`), branch `go-migration`. Library-only task: real use was checked with a throwaway program (spec §13).
 
 ```
 RESULT: PASS
@@ -8,7 +8,7 @@ RESULT: PASS
 
 ## Tree
 
-`git status --short` before the run showed only the known untracked files (`README_NEW.md`, `SAAS_ROADMAP.md`, `agentdb.rvf*`, `ruvector.db`, `cp-ui/ruvector.db`, `control-plane/.DS_Store`, `public/assets/*`). HEAD = `d228b5b`.
+`git status --short` before the run showed only the known untracked files (`README_NEW.md`, `SAAS_ROADMAP.md`, `agentdb.rvf*`, `ruvector.db`, `cp-ui/ruvector.db`, `control-plane/.DS_Store`, `public/assets/*`). HEAD = `d228b5b` (squashed into `be1b7c6`).
 
 ## Suite
 

@@ -17,7 +17,7 @@ Engineer record. Review gate: Security (code that reads a tenant container's soc
 
 ## Sub-part 1: reading the listening ports
 
-Commit `8585bfb` `feat(go): read a container's listening ports from its network namespace`.
+Commit `8585bfb` (squashed into `92c9811`) `feat(go): read a container's listening ports from its network namespace`.
 
 - `internal/runtime/netstat.go`: `ParseProcNetTCP(content string) []int`. Lines of `/proc/net/tcp` and `/proc/net/tcp6` (concatenated), state `0A` (LISTEN) only, IPv4 (8 hex digits) and IPv6 (32) local addresses, port 4 hex digits from 1 to 65535; sorted, deduplicated, at most 64 ports (`maxListeningPorts`). Anything that is not a well-formed socket line is ignored.
 - **Deviation 1 (needed, not in the plan): sockets bound to a loopback address are skipped** (`127.0.0.0/8`, `::1`, `::ffff:127.x`). Every container on a user-defined Docker network has a LISTEN socket on `127.0.0.11:<random port>` (Docker's embedded DNS, found by the integration test and confirmed with a bare `busybox` on a throwaway network). Counted as a port, it would make "exactly one other listening port" never true, so discovery would never fire. A loopback-only socket can never be reached from nginx anyway. Addresses are decoded word by word in host byte order (`binary.NativeEndian`), as the kernel prints them.
@@ -117,7 +117,7 @@ gosec -quiet -exclude=G204 ./internal/runtime/... ./internal/workflows/...   exi
 
 ## Fix round 1
 
-Reviews: Product (CHANGES REQUESTED: PROD-1..4), Staff (CHANGES REQUESTED: STAFF-1..6), Security (FINDINGS: SEC-1..3, low/info), Verifier (PASS, VER-1). One commit (user rule): `86466d0` `fix(go): Plan 4 Task 9 fix round 1 (PROD-1, PROD-2, PROD-3, STAFF-1..6, SEC-1, SEC-2, VER-1)`. This record is left uncommitted for the gate.
+Reviews: Product (CHANGES REQUESTED: PROD-1..4), Staff (CHANGES REQUESTED: STAFF-1..6), Security (FINDINGS: SEC-1..3, low/info), Verifier (PASS, VER-1). One commit (user rule): `86466d0` (squashed into `92c9811`) `fix(go): Plan 4 Task 9 fix round 1 (PROD-1, PROD-2, PROD-3, STAFF-1..6, SEC-1, SEC-2, VER-1)`. This record is left uncommitted for the gate.
 
 | Finding | Change |
 |---|---|
@@ -150,9 +150,9 @@ Not re-run: the throwaway-stack real check (the routing path is unchanged; the t
 
 ## Fix round 2
 
-Review: `task-9-round2.md` (Security + Staff, CHANGES REQUESTED: R2-1 medium, R2-2/R2-3 low, R2-4 info). One commit: `8f6b3e0` `fix(go): Plan 4 Task 9 fix round 2 (R2-1..R2-4)`. Record left uncommitted.
+Review: `task-9-round2.md` (Security + Staff, CHANGES REQUESTED: R2-1 medium, R2-2/R2-3 low, R2-4 info). One commit: `8f6b3e0` (squashed into `92c9811`) `fix(go): Plan 4 Task 9 fix round 2 (R2-1..R2-4)`. Record left uncommitted.
 
-**Correction to round 1's STAFF-3 row:** as built in `86466d0`, the early stop relied on `IsRunning`, which stays `true` through a `--restart unless-stopped` crash loop (reviewer's throwaway check: Running true 12/12, RestartCount 1→7). So in round 1 it fired only for a removed or explicitly stopped container, not for the "app crashes on start" case. Round 2 fixes the behaviour (R2-2 below).
+**Correction to round 1's STAFF-3 row:** as built in `86466d0` (squashed into `92c9811`), the early stop relied on `IsRunning`, which stays `true` through a `--restart unless-stopped` crash loop (reviewer's throwaway check: Running true 12/12, RestartCount 1→7). So in round 1 it fired only for a removed or explicitly stopped container, not for the "app crashes on start" case. Round 2 fixes the behaviour (R2-2 below).
 
 | Finding | Change |
 |---|---|

@@ -1,6 +1,6 @@
-# Plan 4 Task 11 — Staff review (commit 4b05618)
+# Plan 4 Task 11 — Staff review (commit 4b05618 (squashed into 8e5d8d4))
 
-Scope: `4b05618` "create services from a repo, edit settings and preview detection", against the plan's Task 11 text and its carry-forwards, the Engineer record `review/plan4/task-11.md` (deviations 1–7, Needs CTO) and CTO-3 (decisions.md).
+Scope: `4b05618` (squashed into `8e5d8d4`) "create services from a repo, edit settings and preview detection", against the plan's Task 11 text and its carry-forwards, the Engineer record `review/plan4/task-11.md` (deviations 1–7, Needs CTO) and CTO-3 (decisions.md).
 
 ## Checks run
 

@@ -1,6 +1,6 @@
 # Plan 4 Task 7 (Live build logs): Security + Staff review, round 3 (focused)
 
-Scope: fix round 2 (`e4470c6`, `58d20bf`, `19e20c1`, `b73f768`, `beb2428`, `c9e6b57`, `8eabec1`, `bc2aad6`), mainly `scanHotSources` + `Redis.ReadBefore` (SEC-R2-1), the new `logsLimit` bucket, the STAFF-R2-1 sink fix and the SEC-R2-2 regex anchoring.
+Scope: fix round 2 (`e4470c6` (squashed into `46d7bad`), `58d20bf` (squashed into `46d7bad`), `19e20c1` (squashed into `46d7bad`), `b73f768` (squashed into `46d7bad`), `beb2428` (squashed into `46d7bad`), `c9e6b57` (squashed into `46d7bad`), `8eabec1` (squashed into `46d7bad`), `bc2aad6` (squashed into `46d7bad`)), mainly `scanHotSources` + `Redis.ReadBefore` (SEC-R2-1), the new `logsLimit` bucket, the STAFF-R2-1 sink fix and the SEC-R2-2 regex anchoring.
 
 ## Verdicts
 
@@ -32,8 +32,8 @@ Built through the same `lim()` as the other buckets, so it uses `l.trusted = d.T
 
 ## (3) Quick checks
 
-- `e4470c6`: exactly one sink per attempt (`NewSummarySink` or `NewRedisSink`), `defer rs.Close()` on that one. Correct, and the new test covers it.
-- `19e20c1`: rule 1 is anchored at both ends, rules 2 and 3 at the start, matched against the first line only (`strings.Cut(l.Msg, "\n")`). Captures are still checked against the plain charset. Fail-closed: a CRLF message (`\r` before `$`) just loses the hint, which is safe. Correct.
+- `e4470c6` (squashed into `46d7bad`): exactly one sink per attempt (`NewSummarySink` or `NewRedisSink`), `defer rs.Close()` on that one. Correct, and the new test covers it.
+- `19e20c1` (squashed into `46d7bad`): rule 1 is anchored at both ends, rules 2 and 3 at the start, matched against the first line only (`strings.Cut(l.Msg, "\n")`). Captures are still checked against the plain charset. Fail-closed: a CRLF message (`\r` before `$`) just loses the hint, which is safe. Correct.
 
 ## Findings
 

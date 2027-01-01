@@ -1,4 +1,4 @@
-# Plan 4 Task 6: Product review (`5f8c9b0`, Part B deviations 3 and 6, build-time docs)
+# Plan 4 Task 6: Product review (`5f8c9b0` (squashed into `e511293`), Part B deviations 3 and 6, build-time docs)
 
 Reviewer: Product (`docs/superpowers/agents/product.md`). Read-only: no code changed. Inputs: the plan's Task 6 and Task 12 text, `review/plan4/task-6.md`, `runbook/prod-compose.md` "Build-time variables", `internal/worker/build/buildsecrets.go`. External sources read 2026-12-30 (WebFetch): Railway's Dockerfile guide (docs.railway.com/guides/dockerfiles) and Railpack's Node provider page (railpack.com/languages/node). `docker buildx inspect cp-builder`: BuildKit v0.35.2.
 

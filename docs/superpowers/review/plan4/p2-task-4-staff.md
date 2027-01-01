@@ -1,6 +1,6 @@
 # Plan 4 P2-4 (managed Postgres and MySQL): Staff review
 
-Commit `b161c7e`. Task text: plan `2026-10-11-go-plan4-railway.md`, "Task 4 (P2-4)" with its Task 1 carry-forwards (SEC-1, STAFF-2/PROD-1). Engineer record: `p2-task-4.md`.
+Commit `02a160d` (squashed; pre-squash `b161c7e`). Task text: plan `2026-10-11-go-plan4-railway.md`, "Task 4 (P2-4)" with its Task 1 carry-forwards (SEC-1, STAFF-2/PROD-1). Engineer record: `p2-task-4.md`.
 
 ## Checks run
 - `go build ./... && go vet ./... && golangci-lint run`: clean (0 issues).

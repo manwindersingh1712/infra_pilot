@@ -1,6 +1,6 @@
 # Plan 4 Task 12: Security review
 
-Commit: `aaafcd6` (feat(ui): New menu, detect card, Settings tab, Build/Deploy logs with failure summary). Scope: `cp-ui/` only, plus the known CORS gap (`control-plane-go/internal/api/middleware.go:77`). I only read code; nothing was changed.
+Commit: `aaafcd6` (squashed into `695e935`) (feat(ui): New menu, detect card, Settings tab, Build/Deploy logs with failure summary). Scope: `cp-ui/` only, plus the known CORS gap (`control-plane-go/internal/api/middleware.go:77`). I only read code; nothing was changed.
 
 ## Tools
 
@@ -10,7 +10,7 @@ Commit: `aaafcd6` (feat(ui): New menu, detect card, Settings tab, Build/Deploy l
 | `npx tsc -b --noEmit` | exit 0 |
 | `npm audit --omit=dev` | `found 0 vulnerabilities` (`--audit-level=high` exits 0) |
 | `npm run check:logic` | `ok: 91 checks passed` |
-| `gitleaks detect --log-opts="aaafcd6^!"` | `1 commits scanned ... no leaks found` |
+| `gitleaks detect --log-opts="aaafcd6^!"` (squashed into 695e935) | `1 commits scanned ... no leaks found` |
 | `package.json` / lockfile | unchanged in this commit (no new dependencies) |
 
 govulncheck and gosec were not run because the commit has no Go changes.

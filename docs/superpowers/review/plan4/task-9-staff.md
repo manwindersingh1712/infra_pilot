@@ -1,8 +1,8 @@
 # Plan 4 Task 9 Staff review: listening-port discovery
 
-Reviewer: Staff. Scope: `8585bfb` (parser, `ListeningPorts`, `ErrNoAnswer`), `0102400` (discovery in `WaitHealthy`, `GetVersion("port-discovery")`, replay history), record `df1e29a`. Read against the Task 9 text (incl. the Task 5 carry-forwards) and `task-9.md` (deviations 1-6, needs-CTO 1-3, look-hard list).
+Reviewer: Staff. Scope: `8585bfb` (squashed into `92c9811`) (parser, `ListeningPorts`, `ErrNoAnswer`), `0102400` (discovery in `WaitHealthy`, `GetVersion("port-discovery")`, replay history), record `df1e29a` (squashed into `92c9811`). Read against the Task 9 text (incl. the Task 5 carry-forwards) and `task-9.md` (deviations 1-6, needs-CTO 1-3, look-hard list).
 
-## Commands (from `control-plane-go/`, HEAD `df1e29a`)
+## Commands (from `control-plane-go/`, HEAD `df1e29a` (squashed into `92c9811`))
 
 ```
 go build ./... && go vet ./...                       ok

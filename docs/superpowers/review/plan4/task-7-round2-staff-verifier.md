@@ -1,6 +1,6 @@
 # Plan 4 Task 7 — round 2, Staff review + Verifier (live build logs, fix round 1)
 
-Scope: fix commits `c3795ac`, `40b04ba`, `605b972`, `1bb491e`, `194dcd6`, `33c295e`, `b8a80b9`, `6a506be` against the CTO rulings (`decisions.md` "2026-12-30 Plan 4 Task 7 rulings (CTO)") and the round-1 records (`task-7-{staff,security,product,verifier}.md`). Everything ran in a detached worktree of `6a506be` in the session scratchpad (other agents share the main tree).
+Scope: fix commits `c3795ac` (squashed into `46d7bad`), `40b04ba` (squashed into `46d7bad`), `605b972` (squashed into `46d7bad`), `1bb491e` (squashed into `46d7bad`), `194dcd6` (squashed into `46d7bad`), `33c295e` (squashed into `46d7bad`), `b8a80b9` (squashed into `46d7bad`), `6a506be` (squashed into `46d7bad`) against the CTO rulings (`decisions.md` "2026-12-30 Plan 4 Task 7 rulings (CTO)") and the round-1 records (`task-7-{staff,security,product,verifier}.md`). Everything ran in a detached worktree of `6a506be` (squashed into `46d7bad`) in the session scratchpad (other agents share the main tree).
 
 ```
 STAFF:    APPROVE WITH ONE FIX (STAFF-R2-1, medium: a leaked sink goroutine per summary-mode build attempt; one-line fix + test). Rulings 1-6 implemented as ruled; replay safe.
@@ -9,7 +9,7 @@ VERIFIER: PASS (suite, go vet, 4/4 mutations, real run in a throwaway stack: (a)
 
 ## Verifier
 
-### 1. Suite (worktree of `6a506be`, `go test -race -count=1 -p 2 ./<pkg>/`, one package at a time, in the background)
+### 1. Suite (worktree of `6a506be` (squashed into `46d7bad`), `go test -race -count=1 -p 2 ./<pkg>/`, one package at a time, in the background)
 
 | Package | Result |
 |---|---|
@@ -23,7 +23,7 @@ VERIFIER: PASS (suite, go vet, 4/4 mutations, real run in a throwaway stack: (a)
 | `internal/workflows` | `ok infrapilot/internal/workflows 6.188s` |
 | `go vet ./...` | exit 0, no output |
 
-UI: the fix round changes nothing under `cp-ui/` (`git diff c0ba69f 6a506be --stat -- cp-ui` is empty), so lint/build were not rerun.
+UI: the fix round changes nothing under `cp-ui/` (`git diff c0ba69f 6a506be --stat -- cp-ui` (squashed into 46d7bad) is empty), so lint/build were not rerun.
 
 **Suite: PASS.**
 
@@ -75,17 +75,17 @@ The trap ran on both launches. Afterwards: no container, network, volume or imag
 
 ### Ruling by ruling
 
-- **Ruling 1** (`c3795ac`): matches. Only the buildx step is matched; `buildStepExitCode` reads only the last `failed to solve:` line, codes 1-255; `*BuildStepFailedError` has fixed text and is kept by `sc.untyped`; 137 retryable on attempt 1 (`BuildKilled`), non-retryable from 2; the code only in the Temporal message. Test rows include the "pull failure as the final error line after an earlier step line → not matched" case. A tenant printing a fake `failed to solve: … exit code: N` line can only make its own build non-retryable when the real final error has no `failed to solve:` (e.g. an `rpc error`), as accepted in the ruling. Live: phase A/B2 above.
-- **Ruling 2** (`605b972`, `40b04ba`): origin is tagged at the source (`build.Hint{Text, Raw}`, `DetectResult.HintRaw`, `ErrDetectFailed.Raw`), the summary sink drops `Line` and raw `Notice`, `failureLines` drops raw detect hints and falls back to `Railpack could not create a build plan for this app. [detect_failed]`; prepare's stderr tail and `hintFor`'s pass-through are raw. `taggedHints` keeps the first origin on dedupe (fail-closed either way: a raw text equal to an authored one is that authored text). One undocumented deviation (STAFF-R2-3).
-- **Ruling 3** (`1bb491e`): matches (prefix allow-list in `getLogs` after the aggregator and in SSE history + live). VER-1 fixed in the aggregator with a test. Live: B0.
+- **Ruling 1** (`c3795ac` (squashed into `46d7bad`)): matches. Only the buildx step is matched; `buildStepExitCode` reads only the last `failed to solve:` line, codes 1-255; `*BuildStepFailedError` has fixed text and is kept by `sc.untyped`; 137 retryable on attempt 1 (`BuildKilled`), non-retryable from 2; the code only in the Temporal message. Test rows include the "pull failure as the final error line after an earlier step line → not matched" case. A tenant printing a fake `failed to solve: … exit code: N` line can only make its own build non-retryable when the real final error has no `failed to solve:` (e.g. an `rpc error`), as accepted in the ruling. Live: phase A/B2 above.
+- **Ruling 2** (`605b972` (squashed into `46d7bad`), `40b04ba` (squashed into `46d7bad`)): origin is tagged at the source (`build.Hint{Text, Raw}`, `DetectResult.HintRaw`, `ErrDetectFailed.Raw`), the summary sink drops `Line` and raw `Notice`, `failureLines` drops raw detect hints and falls back to `Railpack could not create a build plan for this app. [detect_failed]`; prepare's stderr tail and `hintFor`'s pass-through are raw. `taggedHints` keeps the first origin on dedupe (fail-closed either way: a raw text equal to an authored one is that authored text). One undocumented deviation (STAFF-R2-3).
+- **Ruling 3** (`1bb491e` (squashed into `46d7bad`)): matches (prefix allow-list in `getLogs` after the aggregator and in SSE history + live). VER-1 fixed in the aggregator with a test. Live: B0.
 - **Ruling 4**: `msgRepoHost` is one sentence for NXDOMAIN and forbidden; Temporal types stay distinct. Matches.
 - **Ruling 5**: Notices bypass the cap (≤ `32 + maxHints`), bounded 2 s wait outside the lock; truncation note at `Close`; lost-lines note on recovery (STAFF-4); `Close` never closes `ch`, waits ≤ 10 s, then cancels the writer context and waits for `drain` (STAFF-5). Attempt lines and ` Retrying.` as ruled. The PROD-1 sentences are Product's, verbatim; the retry suffix is the ruling's ` Retrying.` (attempt number on its own `[info]` line), and `[build_timeout]` uses "the build time limit" (noted in the record: the activity does not know `BUILD_TIMEOUT`). Accepted.
-- **Ruling 6** (`194dcd6`): the 12 version names, 5 toggles and `RAILPACK_ANGULAR_PROJECT` with the ruled regexes, exact names (no wildcard), key-only hints, WARN key only, `TestPrepareDenied`/`TestPrepareValueOK` rows as ruled. One wording issue (STAFF-R2-2).
-- **Other** (`33c295e`): SEC-1 (`FieldsFunc` on `\n`/`\r`), SEC-3 (uppercase-hex variants), STAFF-3 (`hookRunner` forwards all three methods, no embedding; `FakeRunner` doc), STAFF-7 rows, STAFF-9 (scrubber rebuilt after `MkdirAll`; step writers hold `&sc`, so they see the rebuilt one), PROD-5 (b). The "correction to sub-part B" (the `json ascii` rows held literal characters) is a good catch.
+- **Ruling 6** (`194dcd6` (squashed into `46d7bad`)): the 12 version names, 5 toggles and `RAILPACK_ANGULAR_PROJECT` with the ruled regexes, exact names (no wildcard), key-only hints, WARN key only, `TestPrepareDenied`/`TestPrepareValueOK` rows as ruled. One wording issue (STAFF-R2-2).
+- **Other** (`33c295e` (squashed into `46d7bad`)): SEC-1 (`FieldsFunc` on `\n`/`\r`), SEC-3 (uppercase-hex variants), STAFF-3 (`hookRunner` forwards all three methods, no embedding; `FakeRunner` doc), STAFF-7 rows, STAFF-9 (scrubber rebuilt after `MkdirAll`; step writers hold `&sc`, so they see the rebuilt one), PROD-5 (b). The "correction to sub-part B" (the `json ascii` rows held literal characters) is a good catch.
 
 ### Replay safety
 
-No change to workflow code, `BuildInput`/`BuildOutput` or any other activity payload (`git diff c0ba69f 6a506be -- internal/workflows` touches only `activities.go` bodies and tests). `buildError(err, attempt)` runs inside the activity. `DetectResult.HintRaw` is `json:"-"` and `DetectResult` itself never crosses an activity boundary (`BuildOutput.Info` is built by `BuildInfo()`; the stored `buildInfo` JSON is unchanged). `ErrDetectFailed.Raw` never leaves the worker: an activity error crosses Temporal as the `ApplicationError` message only. Safe; the existing replay test still passes (`internal/workflows` suite).
+No change to workflow code, `BuildInput`/`BuildOutput` or any other activity payload (`git diff c0ba69f 6a506be -- internal/workflows` (squashed into 46d7bad) touches only `activities.go` bodies and tests). `buildError(err, attempt)` runs inside the activity. `DetectResult.HintRaw` is `json:"-"` and `DetectResult` itself never crosses an activity boundary (`BuildOutput.Info` is built by `BuildInfo()`; the stored `buildInfo` JSON is unchanged). `ErrDetectFailed.Raw` never leaves the worker: an activity error crosses Temporal as the `ApplicationError` message only. Safe; the existing replay test still passes (`internal/workflows` suite).
 
 ### RedisSink concurrency
 
@@ -111,7 +111,7 @@ defer rs.Close()
 
 **[STAFF-R2-5] nit: misplaced doc comment.** In `activities.go` the `buildError` doc ("buildError maps BuildAndPush's errors … attempt is the activity attempt …") now sits above `attemptLine`, merged with its comment; `buildError` itself has none. Move it back.
 
-**[STAFF-R2-6] nit (record): `task-7.md` F2 says "PROD-5 (b) … is not changed: see F7", while F7 says it was changed** (it was, in `33c295e`). Reword F2 ("changed in F7").
+**[STAFF-R2-6] nit (record): `task-7.md` F2 says "PROD-5 (b) … is not changed: see F7", while F7 says it was changed** (it was, in `33c295e` (squashed into `46d7bad`)). Reword F2 ("changed in F7").
 
 Also noted, no action: `buildinfo.go` sets `d.Hints` to the trim hints without resetting `HintRaw` (a stale `true` at index 0 could only hide an authored hint, fail-closed, and only in the stored form that Task 11 filters anyway); SEC-2 (one writer per stream) still open, required before the gate lift as ruled; `search` on the Redis tier still unapplied (recorded for Task 12).
 

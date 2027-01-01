@@ -1,10 +1,10 @@
 # Plan 4 Task 6a: Security review (SSRF guard for repo hosts)
 
-Reviewer: Security (mandatory gate). Scope: `e218b73` (code), `222c981` (record, backlog). Inputs: plan "### Task 6a", decisions CTO-4, `review/plan4/task-6a.md` (deviations 1-7, carry-forwards).
+Reviewer: Security (mandatory gate). Scope: `e218b73` (squashed into `3e3a32d`) (code), `222c981` (squashed into `3e3a32d`) (record, backlog). Inputs: plan "### Task 6a", decisions CTO-4, `review/plan4/task-6a.md` (deviations 1-7, carry-forwards).
 
 ## Tools
 
-- `gitleaks detect --log-opts="e218b73^..222c981"`: 2 commits scanned, no leaks found (exit 0).
+- `gitleaks detect --log-opts="e218b73^..222c981"` (squashed into 3e3a32d): 2 commits scanned, no leaks found (exit 0).
 - `govulncheck ./...` (180 s alarm): No vulnerabilities found (exit 0).
 - `gosec -quiet` on `internal/gitsrc`, `internal/worker/build`, `internal/api`, `internal/workflows`: 1 issue, G101 at `internal/worker/build/buildsecrets.go:23` (`buildSecretEnvPrefix = "CP_BUILD_SECRET_"`, an env-name prefix, not a credential; pre-existing, not in this diff). Type loading still fails on this toolchain ("export data version 5 is greater than maximum supported version 4", backlog FS-5), so gosec's type-aware rules did not run.
 - `go test -short -count=1 ./internal/gitsrc/`: ok.

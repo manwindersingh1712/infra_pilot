@@ -1,12 +1,12 @@
 # Plan 4 Task 8: `PORT` injection and target port
 
 **Gate: PASSED 2026-12-30.**
-- Code: `408200a`, `a1d4113`, then fix round 1 (`511cf88`..`fd89de1`).
+- Code: `408200a` (squashed into `9b081a0`), `a1d4113` (squashed into `9b081a0`), then fix round 1 (`511cf88` (squashed into `9b081a0`)..`fd89de1` (squashed into `9b081a0`)).
 - Reviews:
-  - Security `0c576a4`: 2 low, both fixed.
-  - Staff `2f889de`: APPROVE. Its medium STAFF-1 is carried to Tasks 10 and 11.
-  - Verifier `2d98502`: PASS, 7/7 mutations caught. Real check comparing a worker built before Task 8 with one built after: legacy behaviour unchanged, owner `PORT=9000` honoured, `PORT=abc` fails non-retryable and the value is never echoed.
-  - Product `47679b7`: changes requested (warning wording), done in `511cf88`.
+  - Security `0c576a4` (squashed into `9b081a0`): 2 low, both fixed.
+  - Staff `2f889de` (squashed into `9b081a0`): APPROVE. Its medium STAFF-1 is carried to Tasks 10 and 11.
+  - Verifier `2d98502` (squashed into `9b081a0`): PASS, 7/7 mutations caught. Real check comparing a worker built before Task 8 with one built after: legacy behaviour unchanged, owner `PORT=9000` honoured, `PORT=abc` fails non-retryable and the value is never echoed.
+  - Product `47679b7` (squashed into `9b081a0`): changes requested (warning wording), done in `511cf88` (squashed into `9b081a0`).
 - Fix round 1 holds only low-risk changes (wording, the port parse rule, a range check, a comment, tests) and was not re-reviewed. The Engineer reports race tests, vet, lint and gosec clean.
 - Open:
   - A leading-zero port (`083`) is accepted as 83, as before this task.
@@ -16,7 +16,7 @@ Engineer record. Review gate: Product (behaviour for new services), plus Securit
 
 ## Sub-part 1: deployment warnings capped (Task 1 review SEC-4)
 
-Commit `408200a` `feat(go): cap, truncate and dedupe deployment warnings`.
+Commit `408200a` (squashed into `9b081a0`) `feat(go): cap, truncate and dedupe deployment warnings`.
 
 - `store.MaxDeploymentWarnings = 20`, `store.MaxDeploymentWarningChars = 500`.
 - `AddDeploymentWarning` is one statement: a data-modifying CTE appends `left(msg, 500)` only while `jsonb_array_length("warnings") < 20` **and the same text is not already present**, then `SELECT EXISTS` on the row. A missing deployment is `ErrNotFound`; a full or duplicate append is `nil` (nothing changes, `updatedAt` untouched). Postgres `left()` counts characters, so a multi-byte message is cut on a character boundary.
@@ -25,7 +25,7 @@ Commit `408200a` `feat(go): cap, truncate and dedupe deployment warnings`.
 
 ## Sub-part 2: `PORT` injection and target port
 
-Commit `a1d4113` `feat(go): inject PORT and honour the target port`.
+Commit `a1d4113` (squashed into `9b081a0`) `feat(go): inject PORT and honour the target port`.
 
 ### Changes
 
@@ -71,7 +71,7 @@ gosec -quiet -exclude=G204 (same packages)    exit 0, no output
 
 ### Real check (throwaway stack)
 
-Scratch script modelled on `scripts/smoke-worker.sh` and `task-5-verifier.md`: compose project `t8pt` (postgres:16, redis, clickhouse, nginx, temporal dev, registry:2 on `127.0.0.1:43001`), loopback ports 43001–43510, tmpfs data, scratch `.env` (`APP_ENV=development`, `BUILDER_NAME=t8ptbuilder`, `REGISTRY_HOST=localhost:43001`, `HEALTH_TIMEOUT_SECONDS=60`), `migrate up` on the throwaway Postgres only, worker binary from `a1d4113` under `env -i`. Three `app` services seeded by SQL, one deployment + `deploy.requested` outbox event each, no service env.
+Scratch script modelled on `scripts/smoke-worker.sh` and `task-5-verifier.md`: compose project `t8pt` (postgres:16, redis, clickhouse, nginx, temporal dev, registry:2 on `127.0.0.1:43001`), loopback ports 43001–43510, tmpfs data, scratch `.env` (`APP_ENV=development`, `BUILDER_NAME=t8ptbuilder`, `REGISTRY_HOST=localhost:43001`, `HEALTH_TIMEOUT_SECONDS=60`), `migrate up` on the throwaway Postgres only, worker binary from `a1d4113` (squashed into `9b081a0`) under `env -i`. Three `app` services seeded by SQL, one deployment + `deploy.requested` outbox event each, no service env.
 
 | | Service | Result |
 |---|---|---|
@@ -96,17 +96,17 @@ Observations:
 
 ## Fix round 1
 
-Reviews: Product `47679b7` (CHANGES REQUESTED: PROD-1), Security `0c576a4` (2 low), Staff `2f889de` (APPROVE, 1 medium carry-forward, 5 low). Verifier still running at the time of this round.
+Reviews: Product `47679b7` (squashed into `9b081a0`) (CHANGES REQUESTED: PROD-1), Security `0c576a4` (squashed into `9b081a0`) (2 low), Staff `2f889de` (squashed into `9b081a0`) (APPROVE, 1 medium carry-forward, 5 low). Verifier still running at the time of this round.
 
 | Finding | Commit | Change |
 |---|---|---|
-| PROD-1 + STAFF-5 | `511cf88` | Warning text is now exactly Product's: `Image declares port <e> (EXPOSE); the app was given PORT=<p>. This is fine if the app reads PORT. If it does not answer, set Target port to <e> in Settings.` Changed in `warnExposedPort`, the `TestRunContainerPort` rows, `TestRunContainerPortWarningOnceOnRetry` and `.claude/CLAUDE.md` in one commit. Still ports and fixed words only (~150 characters). |
-| SEC-1 | `d3f1e59` | `parseExposedPorts` keeps only keys that pass the new shared `runtime.ParsePort` (ASCII digits, at most 5, 1..65535); the workflows package's private `parsePort` is gone and `appContainerPort` uses `runtime.ParsePort`, so EXPOSE keys and the `PORT` variable follow one rule. Tests: `TestParseExposedPortsPicksLowest` gains `-5`, `0`, `70000`, `+81`, ` 82` (ignored), `083` (83) and an all-bad map (error); new `TestParsePort`. |
-| SEC-2 | `966e433` | `appContainerPort` range-checks the target port at use: outside 1..65535 → non-retryable `invalid_target_port: the target port must be from 1 to 65535` (type `InvalidTargetPort`), before any docker call. Test `TestRunContainerInvalidTargetPort` (0, -1, 65536, 70000). |
-| STAFF-2 | `97298e8` | `warnExposedPort` comment now says an image without EXPOSE or a failed inspect records nothing and only a failed store write is logged; it takes the job, and the WARN carries `deploymentId` and `serviceId`. |
-| STAFF-3 | `b3e854f` | Each `TestRunContainerPort` row asserts `ExposedPorts` ran iff app/image without a target port, and `DetectContainerPort` ran iff legacy. Mutation check: forcing the warning path with a target port set fails the three target-port rows (`ExposedPorts called=true`); reverted. |
+| PROD-1 + STAFF-5 | `511cf88` (squashed into `9b081a0`) | Warning text is now exactly Product's: `Image declares port <e> (EXPOSE); the app was given PORT=<p>. This is fine if the app reads PORT. If it does not answer, set Target port to <e> in Settings.` Changed in `warnExposedPort`, the `TestRunContainerPort` rows, `TestRunContainerPortWarningOnceOnRetry` and `.claude/CLAUDE.md` in one commit. Still ports and fixed words only (~150 characters). |
+| SEC-1 | `d3f1e59` (squashed into `9b081a0`) | `parseExposedPorts` keeps only keys that pass the new shared `runtime.ParsePort` (ASCII digits, at most 5, 1..65535); the workflows package's private `parsePort` is gone and `appContainerPort` uses `runtime.ParsePort`, so EXPOSE keys and the `PORT` variable follow one rule. Tests: `TestParseExposedPortsPicksLowest` gains `-5`, `0`, `70000`, `+81`, ` 82` (ignored), `083` (83) and an all-bad map (error); new `TestParsePort`. |
+| SEC-2 | `966e433` (squashed into `9b081a0`) | `appContainerPort` range-checks the target port at use: outside 1..65535 → non-retryable `invalid_target_port: the target port must be from 1 to 65535` (type `InvalidTargetPort`), before any docker call. Test `TestRunContainerInvalidTargetPort` (0, -1, 65536, 70000). |
+| STAFF-2 | `97298e8` (squashed into `9b081a0`) | `warnExposedPort` comment now says an image without EXPOSE or a failed inspect records nothing and only a failed store write is logged; it takes the job, and the WARN carries `deploymentId` and `serviceId`. |
+| STAFF-3 | `b3e854f` (squashed into `9b081a0`) | Each `TestRunContainerPort` row asserts `ExposedPorts` ran iff app/image without a target port, and `DetectContainerPort` ran iff legacy. Mutation check: forcing the warning path with a target port set fails the three target-port rows (`ExposedPorts called=true`); reverted. |
 | STAFF-4 | (none) | Optional nit, left for Task 13 (which deletes the legacy branch and `DetectContainerPort` with it). |
-| Carry-forwards | `e3e1bd3` | Plan text: Task 10 gets STAFF-1 (b) (one fixed-text `[error]` line for non-retryable deploy-phase failures: `invalid_port_variable`, `invalid_target_port`, `InvalidSpec`, `predeploy_failed`) and STAFF-6 (PreDeploy shares RunContainer's env/port helper and fails `invalid_port_variable` before the command). Task 11 gets PROD-3/STAFF-1 (a) (`POST /services/:id/env` refuses a bad `PORT` for app/image with 400 `invalid_port_variable`, via `runtime.ParsePort`) and Product D4 (non-null `targetPort` on a legacy type → 400 `invalid_settings`, field `targetPort`; `null` always allowed). Task 12 gets PROD-4 by reference to `task-8-product.md`. Task 13 gets PROD-2 (dry run proposes `targetPort` from a `docker` service's single EXPOSE port, and says `NODE_ENV` is no longer set). |
+| Carry-forwards | `e3e1bd3` (squashed into `9b081a0`) | Plan text: Task 10 gets STAFF-1 (b) (one fixed-text `[error]` line for non-retryable deploy-phase failures: `invalid_port_variable`, `invalid_target_port`, `InvalidSpec`, `predeploy_failed`) and STAFF-6 (PreDeploy shares RunContainer's env/port helper and fails `invalid_port_variable` before the command). Task 11 gets PROD-3/STAFF-1 (a) (`POST /services/:id/env` refuses a bad `PORT` for app/image with 400 `invalid_port_variable`, via `runtime.ParsePort`) and Product D4 (non-null `targetPort` on a legacy type → 400 `invalid_settings`, field `targetPort`; `null` always allowed). Task 12 gets PROD-4 by reference to `task-8-product.md`. Task 13 gets PROD-2 (dry run proposes `targetPort` from a `docker` service's single EXPOSE port, and says `NODE_ENV` is no longer set). |
 
 Needs-CTO 1-4 from sub-part 2 are settled as Product and Staff agreed (Product D2-D5, Staff "Needs-CTO opinions"):
 1. Legacy `docker` keeps `NODE_ENV=production`; the change comes with conversion (Task 13, PROD-2).

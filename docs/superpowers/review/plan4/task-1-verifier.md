@@ -1,6 +1,6 @@
 # Plan 4 Task 1: Verifier report
 
-Commit `9dfdc1a` (`feat(go): service settings, new service types and build info columns (00005)`), branch `go-migration`. Verified 2026-12-29.
+Commit `9dfdc1a` (squashed into `abe3b03`) (`feat(go): service settings, new service types and build info columns (00005)`), branch `go-migration`. Verified 2026-12-29.
 
 ```
 RESULT: PASS

@@ -1,4 +1,4 @@
-# Plan 4 Task 5: Product review (`c058e80`, `0f507bf`)
+# Plan 4 Task 5: Product review (`c058e80` (squashed into `07e267b`), `0f507bf` (squashed into `07e267b`))
 
 Reviewer: Product (`docs/superpowers/agents/product.md`). Scope: the STAFF-1 ruling (existing `docker` services now build through Detect) and the user-visible text in both commits. Read-only: no code changed, no commit. The dev DB was queried with SELECTs only, in a read-only session (`default_transaction_read_only=on`). Nothing else on the dev stack was touched.
 
@@ -30,7 +30,7 @@ I listed the portfolio repo's root with `gh api …/contents?ref=master` (read-o
 
 These services build the same Dockerfile from the same context. Only the argv changes, to `-f <abs>/Dockerfile <abs>`, which is equivalent. Exposure today: zero services.
 
-Side note for the Verifier (Step 5): `goose_db_version` on the dev DB is at **4**, and `"Service"` has no settings columns. `00005_railway.sql` (Task 1) has not been applied to the dev DB, so a worker built from `0f507bf` would fail `LoadJob` on it until `go run ./cmd/migrate up` runs. Take the `pg_dump` from Plan 4's prerequisites first.
+Side note for the Verifier (Step 5): `goose_db_version` on the dev DB is at **4**, and `"Service"` has no settings columns. `00005_railway.sql` (Task 1) has not been applied to the dev DB, so a worker built from `0f507bf` (squashed into `07e267b`) would fail `LoadJob` on it until `go run ./cmd/migrate up` runs. Take the `pg_dump` from Plan 4's prerequisites first.
 
 ## Decision on STAFF-1: ACCEPT (repo config wins for `docker`, as on Railway)
 

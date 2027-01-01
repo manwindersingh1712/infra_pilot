@@ -1,10 +1,10 @@
 # Plan 4 P2-3: private networking (`<slug>.internal`), Security review
 
-Commit: `45a198a` ("feat(go): Plan 4 P2-3, private networking (<slug>.internal)"). Engineer record: `p2-task-3.md`. Rulings: decisions.md "2026-12-31 Plan 4 P2-1 rulings (CTO)", ruling 5 (SEC-2).
+Commit: `55d27f5` (squashed; pre-squash `45a198a`) ("feat(go): Plan 4 P2-3, private networking (<slug>.internal)"). Engineer record: `p2-task-3.md`. Rulings: decisions.md "2026-12-31 Plan 4 P2-1 rulings (CTO)", ruling 5 (SEC-2).
 
 ## Tools (from `control-plane-go/`)
 - `gosec -quiet ./internal/runtime/... ./internal/workflows/...`: 4 issues, all pre-existing G204 in the `Runner` itself (`exec.go:95,123,166`, `logstream.go:65`); none in the files this commit adds or changes.
-- `gitleaks detect --no-banner --log-opts="45a198a^!"`: no leaks found.
+- `gitleaks detect --no-banner --log-opts="45a198a^!"`: no leaks found. (Pre-squash commit ids; squashed into `55d27f5`.)
 - `govulncheck ./...` (alarm 180): No vulnerabilities found. `go.mod`/`go.sum` unchanged; `cp-ui/package.json` unchanged (no npm audit needed).
 - `go test -count=1 ./internal/runtime/ -run 'PrivateDomain|Alias|ReleaseAlias' -v`: `TestDockerIntegrationPrivateDomain` (real Docker, 5.0 s), `TestRunSpecAliasValidation`, `TestReleaseAlias`, `TestReleaseAliasErrors` PASS. Container and network counts on the host were the same before and after (13 / 14): the test cleaned up.
 - `go test -count=1 -short ./internal/workflows/`: ok.

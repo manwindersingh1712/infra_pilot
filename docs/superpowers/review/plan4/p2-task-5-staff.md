@@ -1,6 +1,6 @@
 # Plan 4 P2-5: Staff review
 
-Commit: `57c8eca` "feat(go): Plan 4 P2-5, Connect tab and published variables" (parent `02a160d`). Engineer record: `p2-task-5.md`.
+Commit: `7310a3d` (squashed; pre-squash `57c8eca`) "feat(go): Plan 4 P2-5, Connect tab and published variables" (parent `02a160d`). Engineer record: `p2-task-5.md`.
 
 ## Checks run
 - `go build ./...` and `go vet` (published, api, workflows, runtime): clean.
@@ -46,7 +46,7 @@ Commit: `57c8eca` "feat(go): Plan 4 P2-5, Connect tab and published variables" (
 - RR-2: `managedEnvFor(log, job, …)`. The WARN names `serviceId` and `deploymentId`, and the test asserts both and that no value is logged.
 - RR-5: no CLI command carries the password (`-p` with a separate database argument for mysql, `--askpass` for redis-cli, `-u` without `-p` for mongosh, and psql prompts on its own). A `check:logic` case covers it.
 - RR-4: moved to the backlog. See STAFF-1.
-- RR-3 (the record cites `d1be4c3`): not in this commit. It is still due at the gate docs commit.
+- RR-3 (the record cites `02a160d` (squashed; pre-squash `d1be4c3`)): not in this commit. It is still due at the gate docs commit.
 
 ## Rulings on deviations
 1. **`internal/published` + `workflows.PublishedVars` wrapper: accepted.** Keeping the Temporal SDK and build code out of the API binary is the right boundary. The wrapper keeps the plan's name for P2-6.

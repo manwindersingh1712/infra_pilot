@@ -1,6 +1,6 @@
 # Plan 4 Task 6: Staff review
 
-Scope: `bce105d` (base env, `RunEnv`, `FakeRunner.Env`), `5f8c9b0` (build secrets, `prepareDenied`, token, `secrets-hash`), `a9bc6d5` (docs). Task text: plan "### Task 6" with its carry-forwards; Engineer record `review/plan4/task-6.md`.
+Scope: `bce105d` (squashed into `e511293`) (base env, `RunEnv`, `FakeRunner.Env`), `5f8c9b0` (squashed into `e511293`) (build secrets, `prepareDenied`, token, `secrets-hash`), `a9bc6d5` (squashed into `e511293`) (docs). Task text: plan "### Task 6" with its carry-forwards; Engineer record `review/plan4/task-6.md`.
 
 Railpack behaviour below comes from Railpack's source at tag `v0.46.2` (read with `gh api`) and its `docs/architecture/secrets.md`. I did not run anything against Docker (the coordinator forbids images and containers), so no buildx build confirms STAFF-1 and STAFF-2. The evidence is the source.
 

@@ -1,6 +1,6 @@
 # Plan 4 Task 8 Product review: `PORT` injection and target port
 
-Reviewer: Product. Commits `408200a` (warning cap) and `a1d4113` (PORT injection). Read-only review of the task text, the Engineer record (`task-8.md`), `RunContainer` (`internal/workflows/activities.go` 733-830) and Railway's documented behaviour.
+Reviewer: Product. Commits `408200a` (squashed into `9b081a0`) (warning cap) and `a1d4113` (squashed into `9b081a0`) (PORT injection). Read-only review of the task text, the Engineer record (`task-8.md`), `RunContainer` (`internal/workflows/activities.go` 733-830) and Railway's documented behaviour.
 
 No API response, status code or UI file changes in this task (`warnings` reaches the API in Task 11 and the UI in Task 12), so there is no UI contract to break and no UI walk-through. What users will notice is new-service behaviour and the warning text, which is stored in the deployment row and cannot be reworded later.
 

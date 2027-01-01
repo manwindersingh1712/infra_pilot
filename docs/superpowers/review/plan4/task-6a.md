@@ -1,10 +1,10 @@
 # Plan 4 Task 6a: SSRF guard for repo hosts (CTO-4 ruling; backlog FS-6, SSRF part)
 
 **Gate: PASSED 2026-12-30.**
-- Code: `e218b73`, then fix round 1 (`7b98682`..`25e0015`).
+- Code: `e218b73` (squashed into `3e3a32d`), then fix round 1 (`7b98682` (squashed into `3e3a32d`)..`25e0015` (squashed into `3e3a32d`)).
 - Reviews:
-  - Round 1: Security `5335c37` (1 medium, 3 low); Staff `2ed5aaa` APPROVE (1 medium, 9 low); Verifier `a945fb2` PASS, including a full real BuildAndPush on a throwaway builder.
-  - Round 2: Security `170bb08` CLEAN; Staff APPROVE and Verifier PASS `49449b1`. Both had 7 of 7 mutations caught, and a real clone succeeded with every proxy variable set to a dead port.
+  - Round 1: Security `5335c37` (squashed into `3e3a32d`) (1 medium, 3 low); Staff `2ed5aaa` (squashed into `3e3a32d`) APPROVE (1 medium, 9 low); Verifier `a945fb2` (squashed into `3e3a32d`) PASS, including a full real BuildAndPush on a throwaway builder.
+  - Round 2: Security `170bb08` (squashed into `3e3a32d`) CLEAN; Staff APPROVE and Verifier PASS `49449b1` (squashed into `3e3a32d`). Both had 7 of 7 mutations caught, and a real clone succeeded with every proxy variable set to a dead port.
 - Round-2 follow-ups, done when the task was closed:
   - R2-STAFF-1: the Alpine-git pin check moves to the Part 1 gate's `smoke-prod.sh`.
   - SEC-R2-2: carry-forward in Task 11 (git proxy config in the repo).
@@ -16,7 +16,7 @@
 
 Engineer record. Review gate: Security (mandatory).
 
-Code: `e218b73`. Backlog FS-6 (SSRF part) marked FIXED with that SHA.
+Code: `e218b73` (squashed into `3e3a32d`). Backlog FS-6 (SSRF part) marked FIXED with that SHA.
 
 ## Changes
 
@@ -83,28 +83,28 @@ Real run (Step 2-4): done at the real-git level above (fixture clone through the
 
 ## Fix round 1 (2026-12-30)
 
-Reviews: Security `5335c37` (1 medium, 3 low, 1 info), Staff `2ed5aaa` (APPROVE, 1 medium, 9 low), Verifier `a945fb2` (PASS). Each fix had a failing test first, then one commit.
+Reviews: Security `5335c37` (squashed into `3e3a32d`) (1 medium, 3 low, 1 info), Staff `2ed5aaa` (squashed into `3e3a32d`) (APPROVE, 1 medium, 9 low), Verifier `a945fb2` (squashed into `3e3a32d`) (PASS). Each fix had a failing test first, then one commit.
 
-- **SEC-1** `7b98682`: `cmd/worker/startup.go` `minGitMinor` goes from 30 to 37. git ignores a config key it does not know, so on 2.30 to 2.36 the pin would silently do nothing. `TestCheckGitVersion`: 2.36.9 and 2.30.0 are refused, 2.37.0 is accepted. The optional startup self-test (`ls-remote` against a pinned `.invalid` host) was not added. The version floor covers git, and curl has supported `CURLOPT_RESOLVE` since 7.21. A self-test would also add a startup shell-out outside `internal/runtime`.
-- **SEC-2 / STAFF-1** `4f1033a`:
+- **SEC-1** `7b98682` (squashed into `3e3a32d`): `cmd/worker/startup.go` `minGitMinor` goes from 30 to 37. git ignores a config key it does not know, so on 2.30 to 2.36 the pin would silently do nothing. `TestCheckGitVersion`: 2.36.9 and 2.30.0 are refused, 2.37.0 is accepted. The optional startup self-test (`ls-remote` against a pinned `.invalid` host) was not added. The version floor covers git, and curl has supported `CURLOPT_RESOLVE` since 7.21. A self-test would also add a startup shell-out outside `internal/runtime`.
+- **SEC-2 / STAFF-1** `4f1033a` (squashed into `3e3a32d`):
   - `pinArgs` gains `-c http.proxy=`, asserted in the exact-argv test, the IPv6 test and the real fixture-clone test.
   - `runtime.gitPassEnv` drops every proxy variable. `TestGitEnvIsAllowListed` puts all eight in the parent environment and asserts that none reaches git.
   - Runbook: the worker ignores proxy variables for git. Proxied egress, if ever needed, must go through a filtering proxy (FS-6).
 - **STAFF-3** (same commit): the runbook now says GitHub and gitlab.com renames keep cloning. Only hosts that redirect their git endpoints must be entered under their final URL.
-- **SEC-3 / STAFF-9** `38b1534`: IPv6 is now an allow-list.
+- **SEC-3 / STAFF-9** `38b1534` (squashed into `3e3a32d`): IPv6 is now an allow-list.
   - The embedded IPv4-compatible check runs first. Well-known NAT64 `64:ff9b::/96` is allowed exactly when its embedded IPv4 is.
   - Everything outside `2000::/3` is refused. Inside it, `2001::/32` becomes `2001::/23`, and `3fff::/20` is added. IPv4 `192.88.99.0/24` is added.
   - New table rows: `::ffff:0:7f00:1`, `::ffff:0:a9fe:a9fe`, `64:ff9b:1::7f00:1`, `64:ff9b:1:7f00:1::`, `64:ff9b:1::808:808`, `5f00::1`, `4000::1`, `1fff:ffff::1`, `e000::1`, `3fff::1`, `2001:2::1`, `2001:10::1`, `2001:20::1`, `2001:1ff:ffff::1`, `192.88.99.1`. All 15 failed before the change.
   - Still allowed: `2001:200::1`, `2600::1`, `3ffe:ffff::1`, `2c0f:f248::1`.
-- **SEC-4** `450b1d0`: `gitSafe` gains `-c transfer.bundleURI=false -c promisor.acceptFromServer=None -c fetch.recurseSubmodules=false`, asserted by the exact-argv test. The real-git tests (git 2.39.5) pass with them: git 2.39 has no `promisor.*` key and ignores it. `http.followRedirects=false` also stops dumb-HTTP `http-alternates`.
-- **STAFF-8** `54fa7f9`: `ValidRepoURL` refuses more than one `@` in the authority (text between `://` and the first `/`, `?` or `#`). `repoHost` now calls `ValidRepoURL` first, so a `ResolveRepoHost` caller that skipped it (Task 11 detect) is still covered. Test rows were added in gitsrc `TestRejected`, in `TestResolveRepoHostInvalidURL` (no lookup) and in the API (`https://a:b@c@github.com/x.git` → 400).
-- **STAFF-6 / STAFF-7** `787fa8a`, `733bf07`:
+- **SEC-4** `450b1d0` (squashed into `3e3a32d`): `gitSafe` gains `-c transfer.bundleURI=false -c promisor.acceptFromServer=None -c fetch.recurseSubmodules=false`, asserted by the exact-argv test. The real-git tests (git 2.39.5) pass with them: git 2.39 has no `promisor.*` key and ignores it. `http.followRedirects=false` also stops dumb-HTTP `http-alternates`.
+- **STAFF-8** `54fa7f9` (squashed into `3e3a32d`): `ValidRepoURL` refuses more than one `@` in the authority (text between `://` and the first `/`, `?` or `#`). `repoHost` now calls `ValidRepoURL` first, so a `ResolveRepoHost` caller that skipped it (Task 11 detect) is still covered. Test rows were added in gitsrc `TestRejected`, in `TestResolveRepoHostInvalidURL` (no lookup) and in the API (`https://a:b@c@github.com/x.git` → 400).
+- **STAFF-6 / STAFF-7** `787fa8a` (squashed into `3e3a32d`), `733bf07` (squashed into `3e3a32d`):
   - `hostIsLiteralOrLocal` returns only a bool.
   - New `gitsrc.HostForbiddenError{Addr}`: `Is(ErrHostForbidden)`, the fixed message, no `Unwrap`. It is returned for a forbidden or empty DNS answer.
   - `Builder.clone` logs `repo host refused` at WARN with the redacted URL and `addr` (or "none (empty DNS answer)"), and with a reason for shape refusals. The address goes to the worker log only.
   - Tests: `errors.As` finds the forbidden answer, the chain does not unwrap, the worker log names the address, and the token is not in the log.
-  - `733bf07` fixes a staticcheck S1008 left behind by the simplification.
-- **STAFF-4 / STAFF-5 / carry-forwards** `0bbef26`:
+  - `733bf07` (squashed into `3e3a32d`) fixes a staticcheck S1008 left behind by the simplification.
+- **STAFF-4 / STAFF-5 / carry-forwards** `0bbef26` (squashed into `3e3a32d`):
   - `.claude/CLAUDE.md`: the `POST /services` host rule in full.
   - Backlog: the P1 T8 SSRF note is marked FIXED. The FS-6 egress item gains the SEC-5 note: build logs stay off outside development until the firewall exists, and P2-7 needs a registry check.
   - Plan bullets:

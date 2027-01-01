@@ -1,12 +1,12 @@
 # Plan 4 P2-2 (system variables INFRAPILOT_*): Security review
 
-Commit: `facd064` (`feat(go): Plan 4 P2-2, system variables (INFRAPILOT_*)`). Engineer record: `p2-task-2.md`.
+Commit: `4435f7b` (squashed; pre-squash `facd064`) (`feat(go): Plan 4 P2-2, system variables (INFRAPILOT_*)`). Engineer record: `p2-task-2.md`.
 
 ## Tools
 
 - `govulncheck ./...`: No vulnerabilities found (exit 0).
 - `gosec -quiet ./...`: 4 issues, all G204 in `internal/runtime/exec.go:95,123,166` and `internal/runtime/logstream.go:65`. These predate this commit and sit in the one package allowed to run commands. Every call passes an argv list, never a shell. Nothing new.
-- `gitleaks detect --log-opts="facd064^!"`: **1 leak**, `generic-api-key` at `control-plane-go/internal/workflows/vars_test.go:25`. It is the test commit sha `0123456789abcdef…01234567`, a false positive. See SEC-1.
+- `gitleaks detect --log-opts="facd064^!"`: **1 leak**, `generic-api-key` at `control-plane-go/internal/workflows/vars_test.go:25`. It is the test commit sha `0123456789abcdef…01234567`, a false positive. See SEC-1. (Pre-squash commit ids; squashed into `4435f7b`.)
 - `go test -short ./internal/{workflows,worker/build,store,api}/`: ok.
 - `cp-ui/package.json` did not change, so `npm audit` was not run.
 

@@ -1,6 +1,6 @@
 # Plan 4 P2-7 fix round 1: combined re-review (Security, Staff, Product)
 
-Commit reviewed: `4ae7b4c` (P2-7 squashed with fix round 1). Inputs: decisions.md "2027-01-01 Plan 4 P2-7 rulings (CTO)", `p2-task-7.md` "Fix round 1" (changes and 8 deviations), `p2-task-7-{security,staff,product,verifier}.md`. Read-only: no edits, commits or pushes. `cp_registry`, the dev stack, the dev DB and the real `.env` files were not touched. Only `docker compose --env-file /dev/null config --hash registry` was run against the dev compose file (read-only, see RR-4).
+Commit reviewed: `59ed08d` (squashed; pre-squash `4ae7b4c`) (P2-7 squashed with fix round 1). Inputs: decisions.md "2027-01-01 Plan 4 P2-7 rulings (CTO)", `p2-task-7.md` "Fix round 1" (changes and 8 deviations), `p2-task-7-{security,staff,product,verifier}.md`. Read-only: no edits, commits or pushes. `cp_registry`, the dev stack, the dev DB and the real `.env` files were not touched. Only `docker compose --env-file /dev/null config --hash registry` was run against the dev compose file (read-only, see RR-4).
 
 ## Commands run
 
@@ -10,7 +10,7 @@ Commit reviewed: `4ae7b4c` (P2-7 squashed with fix round 1). Inputs: decisions.m
 - `go build ./... && go vet ./... && golangci-lint run`: `0 issues.`
 - `govulncheck ./...` (180 s alarm): `No vulnerabilities found.`
 - `gosec -quiet ./...`: only the 4 known G204 runner sites (`exec.go:95,123,166`, `logstream.go:65`). No new finding.
-- `gitleaks detect --redact --log-opts="4ae7b4c^!"`: `no leaks found`.
+- `gitleaks detect --redact --log-opts="4ae7b4c^!"`: `no leaks found`. (Pre-squash commit ids; squashed into `59ed08d`.)
 - `cd cp-ui && npm run check:logic`: `ok: 123 checks passed`.
 - Cleanup: every throwaway container (`rr-*`, `cp-it-*`), its anonymous volume and the victim/attacker images were removed. The 7 dangling volumes on the host all predate this review and were not touched. Free disk stayed at 48 GiB.
 

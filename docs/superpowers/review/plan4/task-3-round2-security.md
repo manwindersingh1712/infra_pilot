@@ -1,9 +1,9 @@
-# Plan 4 Task 3: Security review, fix round (d905659..b8a6192)
+# Plan 4 Task 3: Security review, fix round (d905659 (squashed into 89d0642)..b8a6192 (squashed into 89d0642))
 
 **Verdict: PASS WITH FIXES.** SEC-1 through SEC-8 are closed in code or carried into the plan. No code change is needed in Task 3. One new low finding (SEC-R2-1) is a plan-text fix for Tasks 4 and 6: Railpack also turns on debug logging from the `RAILPACK_VERBOSE` environment variable, not only from `--verbose`. The CTO-2 deny-list does not include that variable, so a tenant could set it as a service variable. Make that edit to the uncommitted plan before Task 4 starts. SEC-R2-2 is informational.
 
 Scope:
-- `git diff d8156c7..b8a6192`;
+- `git diff d8156c7..b8a6192` (squashed into 89d0642);
 - the uncommitted plan edits (`git diff -- docs/superpowers/plans/`);
 - Railpack v0.46.2 source: shallow clone of tag `v0.46.2`, files `cmd/cli/main.go`, `cli/common.go` and `core/mise/mise.go`, plus a grep for every `os.Getenv`, `os.LookupEnv` and `os.Environ` call.
 

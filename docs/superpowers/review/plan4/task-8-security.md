@@ -1,6 +1,6 @@
 # Plan 4 Task 8: Security review (`PORT` injection and target port)
 
-Reviewer: Security. Scope: `408200a` (warnings cap/truncate/dedupe), `a1d4113` (PORT injection, target port, `ExposedPorts`); records `4c85424`, `2ac4f43` read for context. `29be5e7` out of scope.
+Reviewer: Security. Scope: `408200a` (squashed into `9b081a0`) (warnings cap/truncate/dedupe), `a1d4113` (squashed into `9b081a0`) (PORT injection, target port, `ExposedPorts`); records `4c85424` (squashed into `9b081a0`), `2ac4f43` (squashed into `9b081a0`) read for context. `29be5e7` (squashed into `9b081a0`) out of scope.
 
 ## Tools (from `control-plane-go/`)
 
@@ -8,7 +8,7 @@ Reviewer: Security. Scope: `408200a` (warnings cap/truncate/dedupe), `a1d4113` (
 - `gosec -quiet ./...`: 5 issues, exit 1, all the known baseline, none in a changed file:
   - G204 `internal/runtime/exec.go:95`, `:123`, `:166`, `internal/runtime/logstream.go:65`: the runner is the one allowed exec point; argv lists, no shell. False positive by design (same as Task 7).
   - G101 `internal/worker/build/buildsecrets.go:23`: the `CP_BUILD_SECRET_` env-name prefix, not a credential. Pre-existing.
-- `gitleaks detect --log-opts="408200a^..2ac4f43"`: 5 commits scanned, no leaks found, exit 0.
+- `gitleaks detect --log-opts="408200a^..2ac4f43"` (squashed into 9b081a0): 5 commits scanned, no leaks found, exit 0.
 - Throwaway probe test of `parseExposedPorts` (in `internal/runtime`, `-short`, deleted right after; `git status` clean):
   ```
   {"-5/tcp":{}}                 -> [-5]

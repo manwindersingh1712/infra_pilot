@@ -1,6 +1,6 @@
 # Plan 4 Task 13 Step 1 — Verifier report (convert existing services)
 
-Commit `50cf67e`. Everything ran in detached worktrees in the session scratchpad: `v13s1` (suite, scratch binaries, UI dev server for the walk) and `v13s1mut` (mutations). The main tree was not used except for this file. Docker baseline (containers, volumes, networks, images, builders) recorded before starting, for the cleanup diff.
+Commit `50cf67e` (squashed into `aaebbf8`). Everything ran in detached worktrees in the session scratchpad: `v13s1` (suite, scratch binaries, UI dev server for the walk) and `v13s1mut` (mutations). The main tree was not used except for this file. Docker baseline (containers, volumes, networks, images, builders) recorded before starting, for the cleanup diff.
 
 ## 1. Suite (worktree `v13s1`)
 
@@ -42,7 +42,7 @@ Commit `50cf67e`. Everything ran in detached worktrees in the session scratchpad
 
 ## 3. Real walk (throwaway stack, `APP_ENV=development`, headless Chrome over CDP)
 
-Setup (scratch `v13r/`): compose project `v13r` (postgres:16, redis, clickhouse, registry:2 all on tmpfs; nginx:alpine; temporal dev on tmpfs), loopback ports 55001/55081/55123/55233/55379/55432; `migrate up` on that DB only (rc 0). `api`, `worker`, `migrate` built from the `50cf67e` worktree, run under `env -i` from a scratch `.env`: `APP_ENV=development`, `CORS_ORIGINS=http://localhost:55173`, random `JWT_SECRET`/`ENV_ENCRYPTION_KEY`, `BUILDER_NAME=v13rbuilder` (new), `REGISTRY_HOST=localhost:55001`, `NGINX_CONTAINER=v13r_nginx`, `NGINX_PORT=55081`, `LEGACY_VOLUME_ROOT=off`, `RAILPACK_BIN=~/bin/railpack` (0.46.2). API log: `api listening addr=127.0.0.1:55080 devLogin=true`. UI: `VITE_API_BASE=http://localhost:55080 vite --port 55173`. Chrome `--headless=new --remote-debugging-port=55222`, scratch profile; driver = the Task 12 CDP helper with the ports changed.
+Setup (scratch `v13r/`): compose project `v13r` (postgres:16, redis, clickhouse, registry:2 all on tmpfs; nginx:alpine; temporal dev on tmpfs), loopback ports 55001/55081/55123/55233/55379/55432; `migrate up` on that DB only (rc 0). `api`, `worker`, `migrate` built from the `50cf67e` (squashed into `aaebbf8`) worktree, run under `env -i` from a scratch `.env`: `APP_ENV=development`, `CORS_ORIGINS=http://localhost:55173`, random `JWT_SECRET`/`ENV_ENCRYPTION_KEY`, `BUILDER_NAME=v13rbuilder` (new), `REGISTRY_HOST=localhost:55001`, `NGINX_CONTAINER=v13r_nginx`, `NGINX_PORT=55081`, `LEGACY_VOLUME_ROOT=off`, `RAILPACK_BIN=~/bin/railpack` (0.46.2). API log: `api listening addr=127.0.0.1:55080 devLogin=true`. UI: `VITE_API_BASE=http://localhost:55080 vite --port 55173`. Chrome `--headless=new --remote-debugging-port=55222`, scratch profile; driver = the Task 12 CDP helper with the ports changed.
 
 Seed: `POST /dev/login`, `POST /projects`, `POST /services` ×2 (`node` = `https://github.com/heroku/node-js-getting-started`, `dock` = `https://github.com/docker/welcome-to-docker`), then on the throwaway DB `UPDATE "Service" SET "serviceType"='nodejs'|'docker'`. Both deployed with `POST /services/:id/deploy` (legacy path).
 
@@ -87,7 +87,7 @@ Screenshots: session scratchpad `v13r-shots/` (00, node-1..4, dock-1..5).
 - **VER-OBS-1 (low, test gap):** removing the row lock from `convert.Run` (`GetServiceForUpdate` → `GetService`, M1a) goes unnoticed by every test. The SEC-5 "re-check under the lock" property is real in the code but unproven; `ConvertServiceType`'s `WHERE "serviceType" = from` is a backstop only against a concurrent conversion, not against a settings PATCH between the read and `UpdateServiceSettings`. A store test that holds the row with `FOR UPDATE` in a second transaction and asserts `Run` blocks would close it.
 - **VER-OBS-2 (Product, minor):** after **Deploy** in the "Converted." banner, the banner stays as it was ("Converted. Deploy to build it with the new builder." with an enabled Deploy button) while the new deployment is BUILDING below it (shots `node-4`, `dock-4`). A second click would request another deploy. Hiding the banner (or showing "Deploying…/Deployment started") after a successful deploy call would avoid that. Not checked whether a second click queues a duplicate.
 - **Pre-existing, not Task 13:** VFY-1 (legacy JS generator `node:22.x-alpine`) makes the legacy `node` "before" impossible; the conversion is in fact the fix for that service. Concurrent first builds race on `docker buildx create` (one retry).
-- Note for the record: the main tree shows uncommitted changes from a concurrent fix round (`internal/convert`, `cmd/migrate`, `ConvertBanner.tsx`, …) and the `task-13-step1-{product,security,staff}.md` files. This report verifies `50cf67e` only, not those edits.
+- Note for the record: the main tree shows uncommitted changes from a concurrent fix round (`internal/convert`, `cmd/migrate`, `ConvertBanner.tsx`, …) and the `task-13-step1-{product,security,staff}.md` files. This report verifies `50cf67e` (squashed into `aaebbf8`) only, not those edits.
 
 ## Cleanup
 

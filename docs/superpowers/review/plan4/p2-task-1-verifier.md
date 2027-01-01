@@ -1,6 +1,6 @@
-# Plan 4 P2-1 Verifier record (commit a55fc50)
+# Plan 4 P2-1 Verifier record (commit a55fc50 (squashed into 17ff5ee))
 
-Verifier, 2026-12-31. Branch go-migration, HEAD a55fc50, tree clean apart from the known untracked files (plus `docs/superpowers/review/plan4/p2-task-1.md`, untracked). No code edited, nothing committed. Live dev DB untouched (goose version still 5 at the end: `SELECT max(version_id) FROM goose_db_version` → `5`).
+Verifier, 2026-12-31. Branch go-migration, HEAD a55fc50 (squashed into 17ff5ee), tree clean apart from the known untracked files (plus `docs/superpowers/review/plan4/p2-task-1.md`, untracked). No code edited, nothing committed. Live dev DB untouched (goose version still 5 at the end: `SELECT max(version_id) FROM goose_db_version` → `5`).
 
 ```
 RESULT: PASS (with one carried item not walked; see "Browser walk")
@@ -80,4 +80,4 @@ None.
 
 ## Verdict
 
-PASS for a55fc50 (suite, every acceptance point backed by a test that asserts it, migration up/down/up on dev-shaped data). The Part 1 browser condition and the rename walk were not walked, for the reasons above, and carry forward.
+PASS for a55fc50 (squashed into 17ff5ee) (suite, every acceptance point backed by a test that asserts it, migration up/down/up on dev-shaped data). The Part 1 browser condition and the rename walk were not walked, for the reasons above, and carry forward.

@@ -1,6 +1,6 @@
 # Plan 4 Task 1: Security review
 
-Commit: `9dfdc1a` (feat(go): service settings, new service types and build info columns (00005))
+Commit: `9dfdc1a` (squashed into `abe3b03`) (feat(go): service settings, new service types and build info columns (00005))
 Reviewer: Security (role brief `docs/superpowers/agents/security.md`)
 Date: 2026-12-29
 
@@ -10,7 +10,7 @@ Date: 2026-12-29
 |---|---|---|
 | govulncheck | `perl -e 'alarm 180; exec @ARGV or exit 127' "$(go env GOPATH)/bin/govulncheck" ./...` (control-plane-go) | `No vulnerabilities found.` exit 0 |
 | gosec | `perl -e 'alarm 300; ...' "$(go env GOPATH)/bin/gosec" -quiet -exclude=G204 ./...` (control-plane-go) | no output, exit 0 |
-| gitleaks | `gitleaks git --redact --log-opts=9dfdc1a^!` (repo root) | `1 commits scanned ... no leaks found` |
+| gitleaks | `gitleaks git --redact --log-opts=9dfdc1a^!` (squashed into abe3b03) (repo root) | `1 commits scanned ... no leaks found` |
 | npm audit | not run | `cp-ui/package.json` not changed |
 
 ## Checked and clean
@@ -54,7 +54,7 @@ fix: Writers (Tasks 4, 5, 8, 11) pass only scrubbed, truncated text (the plan's 
 
 ## Verdict
 
-No critical, high or medium findings. All four findings are low/informational and forward-looking; none requires a change to `9dfdc1a`.
+No critical, high or medium findings. All four findings are low/informational and forward-looking; none requires a change to `9dfdc1a` (squashed into `abe3b03`).
 
 RESULT: FINDINGS (low: 4)
 

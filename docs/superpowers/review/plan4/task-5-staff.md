@@ -1,4 +1,4 @@
-# Plan 4 Task 5: Staff review (`c058e80` Task 4 round-2 fixes, `0f507bf` feat(go): build any language with Railpack)
+# Plan 4 Task 5: Staff review (`c058e80` (squashed into `07e267b`) Task 4 round-2 fixes, `0f507bf` (squashed into `07e267b`) feat(go): build any language with Railpack)
 
 **Verdict: APPROVE.** There are no critical or high findings and one medium finding. STAFF-1 is a Product-visible behaviour change for existing `docker` services. It follows the plan ("`docker` behaves like `app` with `builder=dockerfile`"), but it needs Product sign-off and a release note; no code change is required. The workflow versioning is sound: the `GetVersion` placement is right, both histories replay, and the old branch tolerates a retried build on the new worker. There are 8 low findings, and most become plan text for later tasks.
 

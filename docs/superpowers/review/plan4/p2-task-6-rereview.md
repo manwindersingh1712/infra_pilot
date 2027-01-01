@@ -1,6 +1,6 @@
 # Plan 4 P2-6 (reference and shared variables): fix round 1 re-review (Security + Staff + Product)
 
-Commit reviewed: `545cb44` (P2-6 squashed, fix round 1 included; Engineer record `p2-task-6.md` "Fix round 1"). Findings re-checked: `p2-task-6-{security,staff,product}.md`. Read-only: the committed tree was extracted with `git archive 545cb44` into the scratchpad and tested there (removed afterwards); the working tree (P2-7 in progress) was not read for code, the dev stack and dev DB were not touched, no `.env` was printed.
+Commit reviewed: `45df7f3` (squashed; pre-squash `545cb44`) (P2-6 squashed, fix round 1 included; Engineer record `p2-task-6.md` "Fix round 1"). Findings re-checked: `p2-task-6-{security,staff,product}.md`. Read-only: the committed tree was extracted with `git archive 545cb44` into the scratchpad and tested there (removed afterwards); the working tree (P2-7 in progress) was not read for code, the dev stack and dev DB were not touched, no `.env` was printed.
 
 ## Checks (extracted tree, from `control-plane-go/` unless noted)
 
@@ -11,7 +11,7 @@ Commit reviewed: `545cb44` (P2-6 squashed, fix round 1 included; Engineer record
 | `golangci-lint run` | `0 issues.` |
 | `gosec -quiet -exclude=G204 ./...` | no output, exit 0 |
 | `govulncheck ./...` (180 s alarm) | `No vulnerabilities found.` exit 0 |
-| `gitleaks detect --redact --no-banner --log-opts="545cb44^!"` (repo, read-only) | `1 commits scanned`, `no leaks found` |
+| `gitleaks detect --redact --no-banner --log-opts="545cb44^!"` (repo, read-only) | `1 commits scanned`, `no leaks found` | (Pre-squash commit ids; squashed into `45df7f3`.)
 | `cp-ui`: `npm run check:logic` | `ok: 118 checks passed` |
 | `cp-ui`: `tsc -b` | exit 0 |
 | `cp-ui`: `eslint src` | 0 errors, 3 warnings (the pre-existing exhaustive-deps ones) |

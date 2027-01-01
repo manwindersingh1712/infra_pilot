@@ -1,4 +1,4 @@
-# Plan 4 Task 4: Staff review (`d6aa401` fixtures + goldens, `c6e58a5` feat(go): build.Detect)
+# Plan 4 Task 4: Staff review (`d6aa401` (squashed into `746db18`) fixtures + goldens, `c6e58a5` (squashed into `746db18`) feat(go): build.Detect)
 
 **Verdict: APPROVE.** No critical or high findings. 4 medium findings, none of which blocks Task 4. STAFF-1 is a one-line JSON tag change that should land before Task 5 starts storing `buildInfo`: do it in a short fix round now or as Task 5's first step. STAFF-2, STAFF-3 and STAFF-4 are carry-forwards for Tasks 5, 6 and 11, with plan text below. There are also 10 low findings.
 

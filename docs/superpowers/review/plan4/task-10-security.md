@@ -1,6 +1,6 @@
 # Plan 4 Task 10: Security review
 
-Reviewer: Security (brief `docs/superpowers/agents/security.md`). Scope: commit `519eb9a` (HTTP health checks, restart policies, pre-deploy commands), with the Engineer record `task-10.md` (needs-CTO 1-6, look-hard list).
+Reviewer: Security (brief `docs/superpowers/agents/security.md`). Scope: commit `519eb9a` (squashed into `c1523ec`) (HTTP health checks, restart policies, pre-deploy commands), with the Engineer record `task-10.md` (needs-CTO 1-6, look-hard list).
 
 ## Tools
 

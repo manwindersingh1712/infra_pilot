@@ -1,6 +1,6 @@
 # Plan 4 Task 6: round 2, Staff + Verifier
 
-Scope: fix round 1 (`481b392`, `71c00c1`, `e5ee1e4`, `d70ef68`, `0f5ff9e`, `cae332e`, `1a0a765`; record `task-6.md` "Fix round 1") against the round-1 findings in `task-6-staff.md` and `task-6-verifier.md`. Railpack behaviour below was checked against the v0.46.2 source (tarball via `gh api`, read in the scratchpad and then deleted).
+Scope: fix round 1 (`481b392` (squashed into `e511293`), `71c00c1` (squashed into `e511293`), `e5ee1e4` (squashed into `e511293`), `d70ef68` (squashed into `e511293`), `0f5ff9e` (squashed into `e511293`), `cae332e` (squashed into `e511293`), `1a0a765` (squashed into `e511293`); record `task-6.md` "Fix round 1") against the round-1 findings in `task-6-staff.md` and `task-6-verifier.md`. Railpack behaviour below was checked against the v0.46.2 source (tarball via `gh api`, read in the scratchpad and then deleted).
 
 ## Staff
 
@@ -17,7 +17,7 @@ Scope: fix round 1 (`481b392`, `71c00c1`, `e5ee1e4`, `d70ef68`, `0f5ff9e`, `cae3
 | STAFF-7 (low) | **Backlogged** | Backlog entry with fix options, owner "next maintenance batch". Accepted. |
 | STAFF-8 (low, docs) | **Fixed** | Runbook: `ARG secrets-hash` was checked on BuildKit v0.35.2 (round-1 Verifier). The HMAC shows up in image history, and that is documented. |
 
-SEC-1 scrub (`d70ef68`), reviewed for design: one scrubber per build. `sc.err` drops the cause, which costs nothing because `b.fail` already flattened the error to `%s`. The `ErrWorkerMisconfigured` early return keeps it typed for `buildError`. `buildArgs`' `failDetect` is returned before the scrubbed path, so it stays typed and non-retryable. SEC-2 (`481b392`): `docker logs -f` gets `baseEnv`, and a test covers it.
+SEC-1 scrub (`d70ef68` (squashed into `e511293`)), reviewed for design: one scrubber per build. `sc.err` drops the cause, which costs nothing because `b.fail` already flattened the error to `%s`. The `ErrWorkerMisconfigured` early return keeps it typed for `buildError`. `buildArgs`' `failDetect` is returned before the scrubbed path, so it stays typed and non-retryable. SEC-2 (`481b392` (squashed into `e511293`)): `docker logs -f` gets `baseEnv`, and a test covers it.
 
 ### Faithfulness of the fakes
 

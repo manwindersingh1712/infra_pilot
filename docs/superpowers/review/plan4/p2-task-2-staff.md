@@ -1,8 +1,8 @@
 # Plan 4 P2-2 (system variables INFRAPILOT_*): Staff review
 
-Commit `facd064`. Engineer record: `p2-task-2.md`. Reviewer: Staff.
+Commit `4435f7b` (squashed; pre-squash `facd064`). Engineer record: `p2-task-2.md`. Reviewer: Staff.
 
-## Checks run (from `control-plane-go/`, at `facd064`, clean tree)
+## Checks run (from `control-plane-go/`, at `4435f7b` (squashed; pre-squash `facd064`), clean tree)
 
 - `go build ./... && go vet ./... && golangci-lint run ./...`: clean, `0 issues.`
 - `go test -p 2 -count=1 ./internal/workflows/ ./internal/worker/build/ ./internal/store/ ./internal/api/`: all ok. With `-v`: `TestSystemVars*`, `TestRunContainerSystemVars*`, `TestRunContainerManagedSystemVars`, `TestPreDeploySystemVars`, `TestBuildImageSystemVars`, `TestDeployWorkflowReplay`, `TestDetectWorkflowReplay`, `TestGetJobJoinsServiceAndProject` and `TestSystemVariablePrefixIsReserved` PASS. The store and API tests ran against the testcontainers Postgres; none were skipped.
@@ -115,7 +115,7 @@ RESULT: CHANGES REQUESTED (0 critical, 0 high, 1 medium, 3 low)
 
 ## Re-review (fix round 1)
 
-Commit `b6e2574` (P2-2 squashed, parent `17ff5ee`). Read-only.
+Commit `4435f7b` (squashed; pre-squash `b6e2574`) (P2-2 squashed, parent `17ff5ee`). Read-only.
 
 Checks: `go test -race -count=1 ./internal/workflows/` ok; `-run TestSystemVars -v`: `TestSystemVarsServiceNameControlChars`, `TestSystemVarsGitBranch`, `TestSystemVarsWinTheMerge` and the earlier `TestSystemVars*` PASS; `go vet ./internal/workflows/` clean.
 

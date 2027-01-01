@@ -1,6 +1,6 @@
 # Plan 4 Task 9 — Round 2 review (Security + Staff combined)
 
-Reviewer: Security + Staff (briefs `agents/security.md`, `agents/staff.md`), round 2. Fix commit `86466d0`; round-1 records `task-9-{security,staff,product,verifier}.md`; "Fix round 1" section of `task-9.md`.
+Reviewer: Security + Staff (briefs `agents/security.md`, `agents/staff.md`), round 2. Fix commit `86466d0` (squashed into `92c9811`); round-1 records `task-9-{security,staff,product,verifier}.md`; "Fix round 1" section of `task-9.md`.
 
 ## Checks run (from `control-plane-go/`, non-race, logs in the scratchpad, throwaway files deleted)
 

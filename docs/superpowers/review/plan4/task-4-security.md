@@ -2,7 +2,7 @@
 
 **Verdict: CHANGES REQUIRED.** One high finding (SEC-1): the CTO-7 symlink guard is bypassable, and the bypass was reproduced with the real Railpack 0.46.2 CLI. A repo can read another tenant's files, and so can `/proc/*/environ` on the Linux worker. The rest is sound: `os.Root` use, the argv, the `RAILPACK_VERBOSE` refusal, the caps, exit-code mapping and scrubbing. The four lows are carry-forwards, and none of them blocks this task once SEC-1 is fixed.
 
-Range: `97bdda3..c6e58a5` (d6aa401 fixtures and golden files, c6e58a5 `build.Detect`).
+Range: `97bdda3..c6e58a5` (squashed into 89d0642, 746db18) (d6aa401 (squashed into 746db18) fixtures and golden files, c6e58a5 (squashed into 746db18) `build.Detect`).
 Reviewed against: plan Task 4 (incl. Task 3 carry-forwards SEC-1/SEC-2/SEC-5/STAFF-7, step 7, Global Constraints, Review Focus 2/4), decisions 2026-12-29 (CTO-1, CTO-2, CTO-7).
 
 ## Tools

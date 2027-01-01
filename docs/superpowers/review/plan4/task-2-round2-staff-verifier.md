@@ -1,12 +1,12 @@
 # Plan 4 Task 2, fix round 1: Staff + Verifier re-check
 
-Range: `d228b5b..3dc70dd` (7 commits), `control-plane-go/internal/svcconfig` plus the Task 2 carry-forwards in `docs/superpowers/plans/2026-10-11-go-plan4-railway.md`.
+Range: `d228b5b..3dc70dd` (squashed into be1b7c6) (7 commits), `control-plane-go/internal/svcconfig` plus the Task 2 carry-forwards in `docs/superpowers/plans/2026-10-11-go-plan4-railway.md`.
 Roles: Staff engineer (`agents/staff.md`) and Verifier (`agents/verifier.md`), combined for a small fix round.
 Round-1 reports: `task-2-staff.md`, `task-2-verifier.md`.
 
 ## Suite (Verifier)
 
-HEAD was `3dc70dd`, and `git status --short control-plane-go` was empty before the run. The commands ran in the background, with output to a log:
+HEAD was `3dc70dd` (squashed into `be1b7c6`), and `git status --short control-plane-go` was empty before the run. The commands ran in the background, with output to a log:
 
 ```
 cd control-plane-go

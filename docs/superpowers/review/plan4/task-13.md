@@ -5,9 +5,9 @@
   - Security: GO WITH NOTES.
   - Staff: NO-GO on STAFF-1 (smoke-prod), fixed.
   - Product: GO WITH NOTES.
-  - Verifier: PASS. Full suite at 9e379c6, 8 fixtures, convert banner walk, and SMOKE_OK at 5896b6b with the one-line fix.
+  - Verifier: PASS. Full suite at 9e379c6 (squashed into aaebbf8), 8 fixtures, convert banner walk, and SMOKE_OK at 5896b6b (squashed into aaebbf8) with the one-line fix.
 - Accepted gaps:
-  - The full race suite and e2e ran at 9e379c6; the fix-round packages were race-tested again.
+  - The full race suite and e2e ran at 9e379c6 (squashed into aaebbf8); the fix-round packages were race-tested again.
   - The fix round's UI change (no Deploy button for legacy JS services) has not been walked in a browser. The first Part 2 Verifier walk does that.
   - Rolling back dev needs `~/cp-backups/pre-plan4-convert-20261231.dump`.
 
@@ -20,7 +20,7 @@
 - Fix round 1 covered every finding. It was not re-reviewed and not re-walked in a browser; the Engineer reports race tests, lint and check:logic clean.
 - Steps 2-5 (backup, migration 00005 on the dev DB, dry run, apply, generator removal) need the user's approval and have not started.
 
-Commit: `50cf67e` feat: Plan 4 Task 13 step 1, convert existing services (dry run, apply, convert route, UI banner) (27 files, one code commit, no attribution). This record and the plan tick are uncommitted. Steps 2-5 (backup, real dry run, apply, generator removal) were NOT started: they need the user's approval. Nothing ran against the dev DB.
+Commit: `50cf67e` (squashed into `aaebbf8`) feat: Plan 4 Task 13 step 1, convert existing services (dry run, apply, convert route, UI banner) (27 files, one code commit, no attribution). This record and the plan tick are uncommitted. Steps 2-5 (backup, real dry run, apply, generator removal) were NOT started: they need the user's approval. Nothing ran against the dev DB.
 
 ## Changes
 - `internal/convert` (new, pure logic + `Run`): `Propose` (the proposal table) and `Run` (inside `InTx`: `GetServiceForUpdate`, type gate under the lock, a `done` run of this service that finished < 1 h ago, the decrypted `PORT` checked with `runtime.ParsePort`, `Propose`, then with apply `UpdateServiceSettings` + `ConvertServiceType`). Shared by the CLI and the API.
@@ -169,7 +169,7 @@ dry run: 5 clean, 1 with problems: cmv33hhkg0008pu3n3tprzv2b; nothing converted.
 
 ## Step 5: remove the old JS Dockerfile generators (2026-12-31, user-approved)
 
-Commit `9e379c6` `refactor(go): remove the old JS Dockerfile generators` (one commit, Go + UI + CLAUDE.md; no attribution; not pushed). The dev API/worker binaries in `~/cp-logs/bin`, the dev DB, the `cp_*` containers and `cp-builder` were not touched.
+Commit `9e379c6` (squashed into `aaebbf8`) `refactor(go): remove the old JS Dockerfile generators` (one commit, Go + UI + CLAUDE.md; no attribution; not pushed). The dev API/worker binaries in `~/cp-logs/bin`, the dev DB, the `cp_*` containers and `cp-builder` were not touched.
 
 ### Changes
 - Deleted `internal/worker/build/dockerfile.go` (NodejsDockerfile, NextjsDockerfile, ReactDockerfile, ReactOutputDir, GenerateDockerfile, ReadPackageJSON, baseImage, cmdString) and `dockerfile_test.go`. The package doc comment moved to `builder.go`.
@@ -202,7 +202,7 @@ Commit `9e379c6` `refactor(go): remove the old JS Dockerfile generators` (one co
 
 ## Part 1 gate fix round (2026-12-31)
 
-Commit `5896b6b` `fix: Plan 4 Part 1 gate fix round (STAFF-1..4, STAFF-6, STAFF-8, SEC-G1, PROD-G1, PROD-G2, PROD-G3, PROD-G6)` (explicit paths, no attribution, not pushed). Inputs: `part1-gate-{staff,security,product}.md`.
+Commit `5896b6b` (squashed into `aaebbf8`) `fix: Plan 4 Part 1 gate fix round (STAFF-1..4, STAFF-6, STAFF-8, SEC-G1, PROD-G1, PROD-G2, PROD-G3, PROD-G6)` (explicit paths, no attribution, not pushed). Inputs: `part1-gate-{staff,security,product}.md`.
 
 ### Changes
 - **STAFF-1 (`scripts/smoke-prod.sh`).** Default repo `https://github.com/manwindersingh1712/infra-pilot-fixtures` @ `main`, root directory `express` (`SMOKE_ROOT_DIR`, `SMOKE_EXPECT` "express ok"), deadline 900 s, input shape checks on the SMOKE_* overrides. New checks, in order after the hardening flags:

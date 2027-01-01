@@ -1,6 +1,6 @@
 # Plan 4 Task 7 (Live build logs): Security review
 
-Reviewer: Security. Scope: `c35b455`, `3bf0b49`, `3df47e5`, `ea29f25` (records `5c83a33`, `886120e`). Brief: `docs/superpowers/agents/security.md`.
+Reviewer: Security. Scope: `c35b455` (squashed into `46d7bad`), `3bf0b49` (squashed into `46d7bad`), `3df47e5` (squashed into `46d7bad`), `ea29f25` (squashed into `46d7bad`) (records `5c83a33` (squashed into `46d7bad`), `886120e` (squashed into `46d7bad`)). Brief: `docs/superpowers/agents/security.md`.
 
 ## Tools
 
@@ -8,7 +8,7 @@ Reviewer: Security. Scope: `c35b455`, `3bf0b49`, `3df47e5`, `ea29f25` (records `
 - `gosec -quiet` on the touched packages (`internal/worker/build`, `internal/runtime`, `internal/workflows`, `internal/config`, `internal/api`, `cmd/worker`, `internal/gitsrc`): 5 issues, none new in kind:
   - G204 `internal/runtime/exec.go:95`, `:123`, `:166` (new: `RunStream`), `internal/runtime/logstream.go:65`: the runner package is the one allowed place to exec (CLAUDE.md conventions); argv lists, no shell; `name` is always a constant from callers. False positive by design.
   - G101 `internal/worker/build/buildsecrets.go:23`: the `CP_BUILD_SECRET_` env-name prefix, not a credential; pre-existing.
-- `gitleaks detect --log-opts="c35b455^..886120e"`: 1 hit, `generic-api-key` at `internal/worker/build/scrub_test.go:123` (`3bf0b49`): the fake test values `tok-123456789` / `qtok-98765432` in `TestURLSecretsFromGitsrc`. False positive (test fixture, not a real token).
+- `gitleaks detect --log-opts="c35b455^..886120e"` (squashed into 46d7bad): 1 hit, `generic-api-key` at `internal/worker/build/scrub_test.go:123` (`3bf0b49` (squashed into `46d7bad`)): the fake test values `tok-123456789` / `qtok-98765432` in `TestURLSecretsFromGitsrc`. False positive (test fixture, not a real token).
 - `cp-ui/package.json` unchanged: no `npm audit` needed.
 
 Throwaway probe tests (written into `internal/worker/build/`, run with `-run`, deleted straight after; none committed) confirmed SEC-1, SEC-2 and SEC-3 below.

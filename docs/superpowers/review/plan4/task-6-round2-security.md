@@ -1,6 +1,6 @@
 # Plan 4 Task 6: Security review, round 2
 
-Scope: fix round 1, commits `481b392`, `71c00c1`, `e5ee1e4`, `d70ef68`, `0f5ff9e`, `cae332e`, `1a0a765` (record: "Fix round 1" in `task-6.md`). Inputs: `task-6-security.md`, `task-6-staff.md`, `task-6-verifier.md`. Reviewer: Security, 2026-12-30.
+Scope: fix round 1, commits `481b392` (squashed into `e511293`), `71c00c1` (squashed into `e511293`), `e5ee1e4` (squashed into `e511293`), `d70ef68` (squashed into `e511293`), `0f5ff9e` (squashed into `e511293`), `cae332e` (squashed into `e511293`), `1a0a765` (squashed into `e511293`) (record: "Fix round 1" in `task-6.md`). Inputs: `task-6-security.md`, `task-6-staff.md`, `task-6-verifier.md`. Reviewer: Security, 2026-12-30.
 
 ## What was run
 

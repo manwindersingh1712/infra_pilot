@@ -1,6 +1,6 @@
-# Plan 4 Task 11: Security + Staff review, round 2 (fix commit 3beb675)
+# Plan 4 Task 11: Security + Staff review, round 2 (fix commit 3beb675 (squashed into 8e5d8d4))
 
-Reviewer: combined Security and Staff (briefs `agents/security.md`, `agents/staff.md`). Scope: `3beb675` against the round-1 records `task-11-{security,staff,product,verifier}.md` and the Engineer's "Fix round 1" section in `task-11.md`. The reviewer did not edit any code. This file is uncommitted.
+Reviewer: combined Security and Staff (briefs `agents/security.md`, `agents/staff.md`). Scope: `3beb675` (squashed into `8e5d8d4`) against the round-1 records `task-11-{security,staff,product,verifier}.md` and the Engineer's "Fix round 1" section in `task-11.md`. The reviewer did not edit any code. This file is uncommitted.
 
 ## Checks run (from `control-plane-go/`)
 

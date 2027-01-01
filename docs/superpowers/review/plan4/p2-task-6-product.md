@@ -1,6 +1,6 @@
 # Plan 4 P2-6 (reference and shared variables): Product walk
 
-Commit `51a46a7`. I walked it in the browser at http://localhost:5173 (project `test`, dev API and worker rebuilt at HEAD). The steps and evidence are in `p2-task-6-verifier.md` § Feature.
+Commit `45df7f3` (squashed; pre-squash `51a46a7`). I walked it in the browser at http://localhost:5173 (project `test`, dev API and worker rebuilt at HEAD). The steps and evidence are in `p2-task-6-verifier.md` § Feature.
 
 ## UI contract
 - `POST /services/connections` still returns the connection object. It now also carries `suggestions`, an added field. `cp-ui` reads it in `ProjectCanvasPage.tsx`.

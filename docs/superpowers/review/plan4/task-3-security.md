@@ -1,8 +1,8 @@
-# Plan 4 Task 3: Security review (commit d8156c7)
+# Plan 4 Task 3: Security review (commit d8156c7 (squashed into 89d0642))
 
 **Verdict: PASS WITH FIXES.** No critical, high or medium finding. Before Task 4 starts, fix SEC-3 and SEC-4. Each is a few lines. SEC-1 and SEC-2 are obligations for Tasks 4 and 6, which pass the token to `railpack prepare` and add the base env. SEC-5 through SEC-8 are hardening and documentation.
 
-Scope: `git show d8156c7` against plan Task 3 (`plans/2026-10-11-go-plan4-railway.md`) and the CTO-1 ruling (`review/decisions.md`, 2026-12-29). Railpack v0.46.2 source read: `core/mise/mise.go`, `core/mise/install.go`, `core/generate/mise_step_builder.go`.
+Scope: `git show d8156c7` (squashed into 89d0642) against plan Task 3 (`plans/2026-10-11-go-plan4-railway.md`) and the CTO-1 ruling (`review/decisions.md`, 2026-12-29). Railpack v0.46.2 source read: `core/mise/mise.go`, `core/mise/install.go`, `core/generate/mise_step_builder.go`.
 
 ## Tools
 

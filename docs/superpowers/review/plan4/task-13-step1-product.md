@@ -1,6 +1,6 @@
 # Plan 4 Task 13 Step 1: Product review (convert existing services)
 
-Reviewer: Product. Commit `50cf67e`. I made no code changes. Inputs:
+Reviewer: Product. Commit `50cf67e` (squashed into `aaebbf8`). I made no code changes. Inputs:
 - the plan's "### Task 13" and its Task 8/11/12 carry-forwards;
 - my `task-12-product.md` ("What Task 13 must carry");
 - the Engineer record `task-13.md` (uncommitted), including the CLI dry-run output;

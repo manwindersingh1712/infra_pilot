@@ -1,6 +1,6 @@
 # Plan 4 P2-3 (private networking, `<slug>.internal`): Product review
 
-Commit: `45a198a`. Reviewer: Product (code review; the browser walk is the Verifier's). Read-only.
+Commit: `55d27f5` (squashed; pre-squash `45a198a`). Reviewer: Product (code review; the browser walk is the Verifier's). Read-only.
 
 Scope: `cp-ui/src/components/ServiceSettingsTab.tsx` (Networking row), `cp-ui/src/lib/serviceName.ts` (`renameNote` idle text), `scripts/check-api-logic.ts`, the Engineer record (`p2-task-3.md`, open question 2), consistency with "2026-12-31 Plan 4 P2-1 rulings (CTO)".
 

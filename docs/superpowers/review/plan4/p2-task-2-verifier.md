@@ -1,6 +1,6 @@
 # Plan 4 P2-2 (system variables, INFRAPILOT_*) — Verifier report
 
-Commit: `facd064` (branch go-migration; P2-1 is `17ff5ee`). Date: 2027-01-01.
+Commit: `4435f7b` (squashed; pre-squash `facd064`) (branch go-migration; P2-1 is `17ff5ee`). Date: 2027-01-01.
 Tree: clean apart from the known untracked files (and the untracked review note `p2-task-2.md`).
 
 ```

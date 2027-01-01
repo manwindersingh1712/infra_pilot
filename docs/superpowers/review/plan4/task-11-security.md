@@ -1,6 +1,6 @@
 # Plan 4 Task 11 — Security review (create by repo, settings, detect preview, build info)
 
-Scope: commit `4b05618`. Inputs: plan Task 11 (with carry-forwards), Engineer record `review/plan4/task-11.md`, decisions CTO-3 and Task 7 rulings 2/3/4. Reviewer did not edit code. This file is uncommitted.
+Scope: commit `4b05618` (squashed into `8e5d8d4`). Inputs: plan Task 11 (with carry-forwards), Engineer record `review/plan4/task-11.md`, decisions CTO-3 and Task 7 rulings 2/3/4. Reviewer did not edit code. This file is uncommitted.
 
 ## Tools
 
@@ -8,7 +8,7 @@ Run from `control-plane-go/`:
 
 - `govulncheck ./...` (perl alarm 180): `No vulnerabilities found.` exit 0.
 - `gosec -quiet ./...`: exit 1, 5 issues, all in files this commit does not touch and all known: G204 x4 (`internal/runtime/exec.go:95,123,166`, `internal/runtime/logstream.go:65`; the one `Runner`, argv only, never a shell, by design) and G101 (`internal/worker/build/buildsecrets.go:23`, the constant `CP_BUILD_SECRET_` prefix, not a credential). gosec printed "could not import ... export data version 5 is greater than maximum supported version 4" type-check errors: the installed gosec was built with an older Go than the toolchain, so its type-aware rules are degraded (same as earlier reviews). The new files were read by hand in full instead.
-- `gitleaks detect --no-banner --log-opts="4b05618^!"`: 1 commit scanned, `no leaks found`, exit 0.
+- `gitleaks detect --no-banner --log-opts="4b05618^!"` (squashed into 8e5d8d4): 1 commit scanned, `no leaks found`, exit 0.
 - `cp-ui/package.json` unchanged: no npm audit.
 - Focused tests: `go test -p 2 -count=1 ./internal/api/ -run 'Detect|Settings|CreateService|Env|Port'` ok; `go test -p 2 -count=1 -short ./internal/workflows/ ./internal/worker/build/` ok.
 - `testdata/detect_history.json` decoded: payloads are the run ID `recordeddetect000001` and `{"builder":"railpack","providers":["node"]}`; no repo URL, path, token or host name.

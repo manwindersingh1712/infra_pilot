@@ -1,6 +1,6 @@
 # Plan 4 P2-4 (managed Postgres and MySQL): Verifier record
 
-Commit: `b161c7e` (branch `go-migration`). Tree clean apart from the known untracked files (and the Engineer record `p2-task-4.md`).
+Commit: `02a160d` (squashed; pre-squash `b161c7e`) (branch `go-migration`). Tree clean apart from the known untracked files (and the Engineer record `p2-task-4.md`).
 
 ```
 RESULT: FAIL (one item, VER-1, UI Connect tab; every backend check passes)
@@ -30,7 +30,7 @@ RESULT: FAIL (one item, VER-1, UI Connect tab; every backend check passes)
 | Deploy path (skips build, managed flow) | `TestDeployPostgresMySQLManagedPath` |
 
 ## End to end on the running dev stack
-Rebuilt `~/cp-logs/bin/api` and `~/cp-logs/bin/worker` at `b161c7e`, restarted from `control-plane-go/` with the same log files (worker with `RAILPACK_BIN=$HOME/bin/railpack`), pids rewritten to `~/cp-logs/go-{api,worker}.pid`. `/readyz` → `{"ok":true}`; worker: `reconciled nginx project networks attached=6 failed=0`.
+Rebuilt `~/cp-logs/bin/api` and `~/cp-logs/bin/worker` at `02a160d` (squashed; pre-squash `b161c7e`), restarted from `control-plane-go/` with the same log files (worker with `RAILPACK_BIN=$HOME/bin/railpack`), pids rewritten to `~/cp-logs/go-{api,worker}.pid`. `/readyz` → `{"ok":true}`; worker: `reconciled nginx project networks attached=6 failed=0`.
 
 | Check | Result |
 |---|---|
@@ -55,4 +55,4 @@ CLI    redis-cli -u 'redis://default:••••••••••@localhost:20
 Cause: `cp-ui/src/lib/serviceActions.ts` treats every non-mongodb managed type as Redis (`REDIS_PORT = 6379`, `buildConnectionUrl` returns `redis://default:…` for anything but `mongodb`, CLI tool `redis-cli -u`). MySQL goes through the same code path. The Engineer record lists this as the PROD-2 carry-forward for P2-5, but P2-4 makes both types creatable, so a user now sees a wrong port, URL scheme and CLI. HOST and the revealed password are right (`passwordEnvKey` was fixed). Fix options: per-type port/URL/CLI in `serviceActions.ts` (`postgresql://postgres:<pw>@host:5432/app` + `psql`, `mysql://root:<pw>@host:3306/app` + `mysql`) with `check:logic` cases now, or a CTO ruling to accept it until P2-5.
 
 ## Stack state
-API and worker running at `b161c7e` from `~/cp-logs/bin` (pids in `~/cp-logs/go-{api,worker}.pid`); UI dev server untouched. Throwaway services soft-deleted, their containers and volumes removed; no other service touched; no migrations; `/tmp/verify-p24` removed.
+API and worker running at `02a160d` (squashed; pre-squash `b161c7e`) from `~/cp-logs/bin` (pids in `~/cp-logs/go-{api,worker}.pid`); UI dev server untouched. Throwaway services soft-deleted, their containers and volumes removed; no other service touched; no migrations; `/tmp/verify-p24` removed.

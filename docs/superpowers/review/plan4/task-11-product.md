@@ -1,6 +1,6 @@
 # Plan 4 Task 11 Product review: create by repo, settings, detect preview, build info
 
-Reviewer: Product. Commit `4b05618`. Read-only: the plan's "### Task 11" and "### Task 12", the Engineer record `task-11.md` (deviations 1-7, needs-CTO), `.claude/CLAUDE.md` API Endpoints, `internal/api/{services,settings,detect,ratelimit}.go`, `internal/svcconfig/settings.go`, `internal/worker/build/{detect,builder}.go` (invalid root, git stderr classes), `internal/workflows/activities.go` (`failureLines`, the Task 7 sentences), `cp-ui/src/lib/errors.ts`, `cp-ui/src/components/CreateServiceModal.tsx`.
+Reviewer: Product. Commit `4b05618` (squashed into `8e5d8d4`). Read-only: the plan's "### Task 11" and "### Task 12", the Engineer record `task-11.md` (deviations 1-7, needs-CTO), `.claude/CLAUDE.md` API Endpoints, `internal/api/{services,settings,detect,ratelimit}.go`, `internal/svcconfig/settings.go`, `internal/worker/build/{detect,builder}.go` (invalid root, git stderr classes), `internal/workflows/activities.go` (`failureLines`, the Task 7 sentences), `cp-ui/src/lib/errors.ts`, `cp-ui/src/components/CreateServiceModal.tsx`.
 
 No UI file changes in this task. The current UI cannot create app services once this API runs (`service_type_retired`); Tasks 11 and 12 reach the dev stack together (Task 0 note), so that is expected, not a finding.
 

@@ -18,7 +18,7 @@
 
 Engineer record. Review gate: Security (tenant commands run by the worker, commands in history, output in the log), Staff (workflow version, options, staleness), Verifier, Product (sentences, restart behaviour change).
 
-One code commit (user rule): `519eb9a` `feat(go): Plan 4 Task 10, HTTP health checks, restart policies and pre-deploy commands`. This record and the plan's as-built note are left uncommitted.
+One code commit (user rule): `519eb9a` (squashed into `c1523ec`) `feat(go): Plan 4 Task 10, HTTP health checks, restart policies and pre-deploy commands`. This record and the plan's as-built note are left uncommitted.
 
 ## What was built
 
@@ -124,7 +124,7 @@ Mutations (applied and reverted): PreDeploy call disabled in `deploy.go` → `Te
 
 ## Fix round 1
 
-Commit `98e4bf0`. Reviews: Security (`task-10-security.md`: SEC-1, SEC-2 medium; SEC-3, SEC-4 low), Staff (`task-10-staff.md`: STAFF-1 high, STAFF-2 medium, STAFF-3..6 low), Product (`task-10-product.md`: PROD-1 medium, PROD-2/3 low, PROD-4 release note + backlog, PROD-5 to Task 12), Verifier (`task-10-verifier.md`, PASS: VER-1 test gap, VER-2 confirms STAFF-2/SEC-3, OBS-1 cancel latency). One commit (SHA below); this record, the plan carry-forwards and the backlog entries are left uncommitted.
+Commit `98e4bf0` (squashed into `c1523ec`). Reviews: Security (`task-10-security.md`: SEC-1, SEC-2 medium; SEC-3, SEC-4 low), Staff (`task-10-staff.md`: STAFF-1 high, STAFF-2 medium, STAFF-3..6 low), Product (`task-10-product.md`: PROD-1 medium, PROD-2/3 low, PROD-4 release note + backlog, PROD-5 to Task 12), Verifier (`task-10-verifier.md`, PASS: VER-1 test gap, VER-2 confirms STAFF-2/SEC-3, OBS-1 cancel latency). One commit (SHA below); this record, the plan carry-forwards and the backlog entries are left uncommitted.
 
 | Finding | Change |
 |---|---|
@@ -153,7 +153,7 @@ Fix round 1 checks (from `control-plane-go/`, background, one package at a time)
 
 ## Fix round 2
 
-Commit `dbfee04`. Review: `task-10-round2.md` (Security + Staff, CHANGES REQUESTED: R2-1, R2-2 medium; R2-3..R2-5 low). One commit; this section is left uncommitted.
+Commit `dbfee04` (squashed into `c1523ec`). Review: `task-10-round2.md` (Security + Staff, CHANGES REQUESTED: R2-1, R2-2 medium; R2-3..R2-5 low). One commit; this section is left uncommitted.
 
 | Finding | Change |
 |---|---|

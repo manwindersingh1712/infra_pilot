@@ -1,4 +1,4 @@
-# Plan 4 P2-1 Product review (commit a55fc50)
+# Plan 4 P2-1 Product review (commit a55fc50 (squashed into 17ff5ee))
 
 Reviewer: Product. Scope: Settings tab "Service" section (Name + Rename), the private-domain help text, `name_taken` copy, the canvas update after a rename, `PATCH /services/:id` and the new 409 on `POST /services`. Read-only code review; `cp-ui` `npm run build` OK, `npm run check:logic` 99 passed. No browser walk (Verifier).
 
@@ -62,7 +62,7 @@ RESULT: CHANGES REQUESTED (PROD-1, PROD-2, PROD-3)
 
 ## Re-review (fix round 1)
 
-Scope: `git diff a55fc50 04c8986 -- cp-ui .claude/CLAUDE.md control-plane-go/internal/api`, against the "2026-12-31 Plan 4 P2-1 rulings (CTO)" and `p2-task-1-round2.md`. Code review only: cp-ui `npm run build` OK, `npm run check:logic` 99 passed. No browser walk (Verifier).
+Scope: `git diff a55fc50 04c8986 -- cp-ui .claude/CLAUDE.md control-plane-go/internal/api` (pre-squash ids; squashed into `17ff5ee`), against the "2026-12-31 Plan 4 P2-1 rulings (CTO)" and `p2-task-1-round2.md`. Code review only: cp-ui `npm run build` OK, `npm run check:logic` 99 passed. No browser walk (Verifier).
 
 ### Texts against the rulings (word for word)
 - Ruling 4, typed-name 409 (`nameTakenMessage`, used by the Settings Name section and both New menu forms when the code is `name_taken` and a name was typed): "Another service in this project already uses the private domain `<slug>.internal`. Choose a name with different letters or numbers." Matches; `<slug>` = `slugify(draft.trim())`, which is right because a 409 only happens when the slug was not kept.

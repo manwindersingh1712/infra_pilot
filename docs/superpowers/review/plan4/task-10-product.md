@@ -1,6 +1,6 @@
 # Plan 4 Task 10 Product review: HTTP health check, restart policy, pre-deploy command
 
-Reviewer: Product. Commit `519eb9a`. Read-only: the task text (plan "### Task 10"), the Engineer record `task-10.md` (needs-CTO 1-6, release note), `internal/workflows/predeploy.go`, `activities.go` (`RunContainer`, `restartPolicy`, `WaitHealthy`, `healthError`, the Task 7 sentence block), `internal/api/logs.go` (sources, summary filter), `internal/svcconfig` (ranges), `cp-ui/src/components/LogViewer.tsx`, the Task 7/8/9 Product reviews and the Task 7 CTO rulings.
+Reviewer: Product. Commit `519eb9a` (squashed into `c1523ec`). Read-only: the task text (plan "### Task 10"), the Engineer record `task-10.md` (needs-CTO 1-6, release note), `internal/workflows/predeploy.go`, `activities.go` (`RunContainer`, `restartPolicy`, `WaitHealthy`, `healthError`, the Task 7 sentence block), `internal/api/logs.go` (sources, summary filter), `internal/svcconfig` (ranges), `cp-ui/src/components/LogViewer.tsx`, the Task 7/8/9 Product reviews and the Task 7 CTO rulings.
 
 No API response shape, status code or UI file changes. Users notice: the restart-policy change on the next deploy, new `[error]` lines in a failed deployment's log, the `predeploy` log source, and the health check path/timeout.
 

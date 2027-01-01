@@ -1,6 +1,6 @@
 # Plan 4 P2-6 (reference and shared variables): Verifier
 
-Commit `51a46a7` on `go-migration`. Tree clean apart from the known untracked files and the Engineer record `p2-task-6.md`.
+Commit `45df7f3` (squashed; pre-squash `51a46a7`) on `go-migration`. Tree clean apart from the known untracked files and the Engineer record `p2-task-6.md`.
 
 RESULT: PASS
 
@@ -40,7 +40,7 @@ Not covered by a test, by design: the plan's "`ReservedEnvKey` on shared keys" (
 
 ## Feature, on the running dev stack
 
-API and worker rebuilt at `51a46a7` into `~/cp-logs/bin/{api,worker}`, restarted from `control-plane-go/` with logs appended to `~/cp-logs/go-{api,worker}.log` (worker with `RAILPACK_BIN=$HOME/bin/railpack`). New pids: API 60328, worker 60329. `/readyz` → `{"ok":true}`; worker: `reconciled nginx project networks attached=6 skipped=0 failed=0`.
+API and worker rebuilt at `45df7f3` (squashed; pre-squash `51a46a7`) into `~/cp-logs/bin/{api,worker}`, restarted from `control-plane-go/` with logs appended to `~/cp-logs/go-{api,worker}.log` (worker with `RAILPACK_BIN=$HOME/bin/railpack`). New pids: API 60328, worker 60329. `/readyz` → `{"ok":true}`; worker: `reconciled nginx project networks attached=6 skipped=0 failed=0`.
 
 Walk in project `test` (UI at http://localhost:5173, then the API):
 
@@ -73,4 +73,4 @@ None.
 
 ## Stack state
 
-API pid 60328 and worker pid 60329 at `51a46a7` (pids in `~/cp-logs/go-{api,worker}.pid`), UI dev server on :5173 not restarted. Browser tab closed.
+API pid 60328 and worker pid 60329 at `45df7f3` (squashed; pre-squash `51a46a7`) (pids in `~/cp-logs/go-{api,worker}.pid`), UI dev server on :5173 not restarted. Browser tab closed.

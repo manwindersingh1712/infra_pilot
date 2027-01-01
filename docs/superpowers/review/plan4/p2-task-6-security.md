@@ -1,11 +1,11 @@
 # Plan 4 P2-6 (reference and shared variables): Security review
 
-Commit reviewed: `51a46a7` "feat(go): Plan 4 P2-6, reference and shared variables". Engineer record: `p2-task-6.md`. Reviewer: Security. Read-only; no dev stack or dev DB touched.
+Commit reviewed: `45df7f3` (squashed; pre-squash `51a46a7`) "feat(go): Plan 4 P2-6, reference and shared variables". Engineer record: `p2-task-6.md`. Reviewer: Security. Read-only; no dev stack or dev DB touched.
 
 ## Tools (from `control-plane-go/`)
 - `govulncheck ./...` (180 s alarm): `No vulnerabilities found.`, exit 0
 - `gosec -quiet -exclude=G204 ./...`: no output, exit 0 (G204 excluded as in every task: only `internal/runtime` execs, argv lists)
-- `gitleaks detect --redact --no-banner --log-opts="51a46a7^!"`: `1 commits scanned`, `no leaks found`
+- `gitleaks detect --redact --no-banner --log-opts="51a46a7^!"`: `1 commits scanned`, `no leaks found` (Pre-squash commit ids; squashed into `45df7f3`.)
 - `cp-ui/package.json` unchanged: no `npm audit`.
 - Targeted tests: `go test -p 2 ./internal/refs/ ./internal/workflows/ ./internal/worker/build/` ok; `./internal/api/ -run 'ProjectVar|Reference|Suggest|ManagedSetup'` ok (TestProjectVariablesRoundTrip/Validation/Ownership, TestProjectReferences, TestConnectionSuggestions, TestManagedSetupKeysAreReserved all PASS); `./internal/store/ -run 'ProjectVar|Reserved|ManagedSetup'` ok.
 

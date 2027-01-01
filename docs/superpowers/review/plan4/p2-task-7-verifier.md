@@ -1,6 +1,6 @@
 # Plan 4 P2-7 (image services, Empty service, GET /services/:id): Verifier
 
-Commit `5661bcf` on `go-migration`. Tree clean apart from the known untracked files, the modified `backlog.md` (RR-1 review record) and the Engineer record `p2-task-7.md`.
+Commit `59ed08d` (squashed; pre-squash `5661bcf`) on `go-migration`. Tree clean apart from the known untracked files, the modified `backlog.md` (RR-1 review record) and the Engineer record `p2-task-7.md`.
 
 RESULT: PASS
 
@@ -39,7 +39,7 @@ Not re-run: `scripts/e2e-temporal.sh` (the Engineer ran it with `RECORD_IMAGE_HI
 
 ## Feature, on the running dev stack
 
-API and worker rebuilt at `5661bcf` into `~/cp-logs/bin/{api,worker}`, restarted from `control-plane-go/` with logs appended to `~/cp-logs/go-{api,worker}.log` (worker with `RAILPACK_BIN=$HOME/bin/railpack`). New pids: API 74086, worker 74087. `/readyz` → `{"ok":true}`; worker: `reconciled nginx project networks attached=6 skipped=0 failed=0`, `resumed log streams count=0`. No WARN/ERROR lines in either log during the walk.
+API and worker rebuilt at `59ed08d` (squashed; pre-squash `5661bcf`) into `~/cp-logs/bin/{api,worker}`, restarted from `control-plane-go/` with logs appended to `~/cp-logs/go-{api,worker}.log` (worker with `RAILPACK_BIN=$HOME/bin/railpack`). New pids: API 74086, worker 74087. `/readyz` → `{"ok":true}`; worker: `reconciled nginx project networks attached=6 skipped=0 failed=0`, `resumed log streams count=0`. No WARN/ERROR lines in either log during the walk.
 
 Walk in project `test`:
 

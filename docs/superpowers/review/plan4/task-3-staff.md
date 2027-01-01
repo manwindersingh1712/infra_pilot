@@ -1,4 +1,4 @@
-# Plan 4 Task 3: Staff review (`d8156c7` feat(go): pinned railpack CLI and frontend)
+# Plan 4 Task 3: Staff review (`d8156c7` (squashed into `89d0642`) feat(go): pinned railpack CLI and frontend)
 
 **Verdict: APPROVE.** No critical, high or medium findings against this commit. 6 low (fix now or batch them with Task 4), plus 1 medium forward item for the Task 4/5/6 plan text (STAFF-7), which does not block Task 3.
 

@@ -1,6 +1,6 @@
 # Plan 4 Task 7: Live build logs — Staff review
 
-Reviewer: Staff. Scope: `c35b455` (A), `3bf0b49` (B), `3df47e5` (C), `ea29f25` (D), records `5c83a33`, `886120e`. Task text: plan "### Task 7" with every carry-forward; Engineer record `review/plan4/task-7.md`.
+Reviewer: Staff. Scope: `c35b455` (squashed into `46d7bad`) (A), `3bf0b49` (squashed into `46d7bad`) (B), `3df47e5` (squashed into `46d7bad`) (C), `ea29f25` (squashed into `46d7bad`) (D), records `5c83a33` (squashed into `46d7bad`), `886120e` (squashed into `46d7bad`). Task text: plan "### Task 7" with every carry-forward; Engineer record `review/plan4/task-7.md`.
 
 ## Checks run (this review)
 

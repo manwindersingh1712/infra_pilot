@@ -1,6 +1,6 @@
 # Plan 4 Task 6 Verifier
 
-Scope: `bce105d` (Part A: base env, `RunEnv`), `5f8c9b0` (Part B: build secrets), `a9bc6d5` (docs). Verified at `ab05fe7` on `go-migration`; tree clean apart from the known untracked files. Disk before: 30 GiB free.
+Scope: `bce105d` (squashed into `e511293`) (Part A: base env, `RunEnv`), `5f8c9b0` (squashed into `e511293`) (Part B: build secrets), `a9bc6d5` (squashed into `e511293`) (docs). Verified at `ab05fe7` (squashed into `e511293`) on `go-migration`; tree clean apart from the known untracked files. Disk before: 30 GiB free.
 
 ## 1. Per-package race suite
 

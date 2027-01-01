@@ -1,6 +1,6 @@
 # Plan 4 P2-5: published database variables and the Connect tab, Engineer record
 
-Base: `31758b0`. Commit: `57c8eca` "feat(go): Plan 4 P2-5, Connect tab and published variables".
+Base: `02a160d` (squashed; pre-squash `31758b0`). Commit: `7310a3d` (squashed; pre-squash `57c8eca`) "feat(go): Plan 4 P2-5, Connect tab and published variables".
 
 ## What changed
 - New package `internal/published` (depends only on `store`): `Vars(type, slug, password)`, `Masked(type, slug, hasPassword)`, `URL`/`MaskedURL`, `PrivateDomain`, `Port`/`PortNumber`/`User`/`Database`, `LocalHost = "127.0.0.1"`. Ordered `[]Var{Key, Value, Secret}`; passwords percent-escaped in URLs (every byte outside `A-Za-z0-9-._~`); without a password the URL and password variables are absent.
@@ -37,7 +37,7 @@ Base: `31758b0`. Commit: `57c8eca` "feat(go): Plan 4 P2-5, Connect tab and publi
 - Should `connect_not_applicable` be a 404 instead of 400 for non-managed services? Chose 400 to match `detect_not_applicable`.
 - P2-6 will need `PublishedVars` for a target service with its decrypted password inside the activity; the map form is ready for that.
 
-## Fix round 1 (commit `918d3ee`, 2027-01-01)
+## Fix round 1 (commit `7310a3d` (squashed; pre-squash `918d3ee`), 2027-01-01)
 
 Findings addressed: STAFF-1, STAFF-2, STAFF-3, PROD-1, PROD-2, PROD-3, PROD-4, PROD-5. (STAFF-4 info, not in scope.)
 

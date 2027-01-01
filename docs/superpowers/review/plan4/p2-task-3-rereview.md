@@ -1,6 +1,6 @@
 # Plan 4 P2-3 fix round: Staff + Security re-review
 
-Commit: `082d624` (parent `4435f7b`), squashed P2-3 with the fix round for SEC-1, SEC-2, STAFF-1..5, PROD-1, PROD-2 (`p2-task-3-{security,staff,product}.md`).
+Commit: `55d27f5` (squashed; pre-squash `082d624`) (parent `4435f7b`), squashed P2-3 with the fix round for SEC-1, SEC-2, STAFF-1..5, PROD-1, PROD-2 (`p2-task-3-{security,staff,product}.md`).
 
 ## Checks run (from `control-plane-go/`)
 - `go test -race -count=1 ./internal/workflows/`: ok (10.0 s)

@@ -1,6 +1,6 @@
 # Plan 4 P2-5 (Connect tab + published variables): Security review
 
-Reviewer: Security (brief `docs/superpowers/agents/security.md`). Commit `57c8eca` (also carries P2-3 RR-1/RR-2 in `internal/runtime/privnet.go` and the P2-4 re-review carry-ins). Read-only review; no edits, no dev stack.
+Reviewer: Security (brief `docs/superpowers/agents/security.md`). Commit `7310a3d` (squashed; pre-squash `57c8eca`) (also carries P2-3 RR-1/RR-2 in `internal/runtime/privnet.go` and the P2-4 re-review carry-ins). Read-only review; no edits, no dev stack.
 
 ## Tools
 
@@ -8,7 +8,7 @@ Run from `control-plane-go/`:
 
 - `govulncheck ./...` (180 s alarm): `No vulnerabilities found.` exit 0.
 - `gosec -quiet ./internal/api/ ./internal/published/ ./internal/runtime/ ./internal/workflows/`: 4 issues, all G204 in `internal/runtime/exec.go:95,123,166` and `internal/runtime/logstream.go:65`. Pre-existing and not touched by this commit: the runner is the one place that execs, argv-only by design (CLAUDE.md conventions). False positives for this diff.
-- `gitleaks detect --no-banner --log-opts="57c8eca^!"`: `no leaks found` (the test password `p@ss:w/rd?#x` carries `gitleaks:allow`).
+- `gitleaks detect --no-banner --log-opts="57c8eca^!"`: `no leaks found` (the test password `p@ss:w/rd?#x` carries `gitleaks:allow`). (Pre-squash commit ids; squashed into `7310a3d`.)
 - `cp-ui/package.json` unchanged: no `npm audit` needed.
 
 Targeted tests (all `ok`):

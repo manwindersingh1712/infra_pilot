@@ -45,7 +45,7 @@ Method: `docker run` with the worker's flags (`--cap-drop ALL`, `no-new-privileg
 
 ## Fix round 1
 
-Folded into `31758b0` (was a separate "fix(go): Plan 4 P2-4 review round 1 (SEC-1, SEC-2, STAFF-1, STAFF-2, STAFF-4, STAFF-5, VER-1)" commit before the squash).
+Folded into `02a160d` (squashed; pre-squash `31758b0`) (was a separate "fix(go): Plan 4 P2-4 review round 1 (SEC-1, SEC-2, STAFF-1, STAFF-2, STAFF-4, STAFF-5, VER-1)" commit before the squash).
 
 - **SEC-1:** MySQL `ReadyCmd` is now `["mysqladmin","ping","-h","127.0.0.1","--silent"]` (no shell, no password). Proven against `mysql:8.4` (and `postgres:16`) by `TestP24ManagedSQLPersistsAndRequiresPassword`, which now also asserts the ready command exits non-zero right after the first start (still initialising) and 0 once the server is up (PASS, 26.3 s; containers, volumes and networks removed). Unit: `TestMySQLReadyCmdHasNoPassword`; the old sh/-p assertion in `TestManagedPostgresMySQLEntries` was removed (it asserted the replaced behaviour).
 - **SEC-2:** `store.AuthDisablingEnvKey` (postgres: `POSTGRES_HOST_AUTH_METHOD`; mysql: `MYSQL_ALLOW_EMPTY_PASSWORD`, `MYSQL_RANDOM_ROOT_PASSWORD`); `ReservedEnvKey` = `ManagedPasswordKey` || `AuthDisablingEnvKey`, so setting one is 400 `reserved_env_var`. Deviation: the delete path and `ScrubDeletedService` use `ManagedPasswordKey` only, so an auth-disabling row written before this round can still be deleted (and is scrubbed on delete). `RunContainer` uses `managedEnvFor`, which drops such a row with a WARN naming the key and type, never the value (owner map not mutated). Tests: `TestReservedEnvKeyManagedTypes` cases, `TestManagedEnvDropsAuthDisablingVars`, API set-refused/delete-allowed in `TestCreateServicePostgresMySQL`.

@@ -1,6 +1,6 @@
 # Plan 4 Task 10: Security + Staff review, round 2
 
-Reviewer: combined Security + Staff (briefs `docs/superpowers/agents/security.md`, `staff.md`). Scope: fix commit `98e4bf0` against the round-1 records (`task-10-security.md`, `task-10-staff.md`, `task-10-product.md`, `task-10-verifier.md`) and the "Fix round 1" table in `task-10.md`. Read-only review; nothing committed.
+Reviewer: combined Security + Staff (briefs `docs/superpowers/agents/security.md`, `staff.md`). Scope: fix commit `98e4bf0` (squashed into `c1523ec`) against the round-1 records (`task-10-security.md`, `task-10-staff.md`, `task-10-product.md`, `task-10-verifier.md`) and the "Fix round 1" table in `task-10.md`. Read-only review; nothing committed.
 
 ## Checks run
 

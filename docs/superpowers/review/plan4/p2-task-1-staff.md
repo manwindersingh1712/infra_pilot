@@ -1,4 +1,4 @@
-# Plan 4 P2-1 Staff review (commit a55fc50)
+# Plan 4 P2-1 Staff review (commit a55fc50 (squashed into 17ff5ee))
 
 Reviewer: Staff. Scope: `git show a55fc50` (migration 00006, store slug/rename/project variables, `PATCH /services/{id}`, `ListCanvasServices` order, tests, cp-ui Name field and `lib/serviceName.ts`, CLAUDE.md), the task text "Task 1 (P2-1)" and the Self-review notes, and the Engineer record `p2-task-1.md`.
 
@@ -87,7 +87,7 @@ RESULT: CHANGES REQUESTED (medium: 3, low: 3)
 
 ## Re-review (fix round 1)
 
-Scope: `git diff a55fc50 04c8986` (fix round 1, squashed into `04c8986`), checked against decisions.md "2026-12-31 Plan 4 P2-1 rulings (CTO)" and the record `p2-task-1-round2.md`.
+Scope: `git diff a55fc50 04c8986` (pre-squash ids; squashed into `17ff5ee`) (fix round 1, pre-squash `04c8986`, now in `17ff5ee`), checked against decisions.md "2026-12-31 Plan 4 P2-1 rulings (CTO)" and the record `p2-task-1-round2.md`.
 
 ### What I ran
 

@@ -1,6 +1,6 @@
 # Plan 4 Task 10 — Verifier report (HTTP health check, restart policy, pre-deploy command)
 
-Commit `519eb9a`. Everything ran in detached worktrees in the session scratchpad: `v10suite` (`519eb9a`: suite, e2e, real-check "new" worker), `v10mut` (`519eb9a`: mutations), `v10old` (`92c9811` = `519eb9a^`: the pre-Task 10 "old" worker). Other agents share the main tree; it was not used.
+Commit `519eb9a` (squashed into `c1523ec`). Everything ran in detached worktrees in the session scratchpad: `v10suite` (`519eb9a` (squashed into `c1523ec`): suite, e2e, real-check "new" worker), `v10mut` (`519eb9a` (squashed into `c1523ec`): mutations), `v10old` (`92c9811` = `519eb9a^` (squashed into c1523ec): the pre-Task 10 "old" worker). Other agents share the main tree; it was not used.
 
 ## 1. Suite
 
@@ -40,7 +40,7 @@ Run: `go test -count=1 ./internal/workflows/` (whole package) per mutation.
 
 Different from the Engineer's P1–P5: a **mixed-version rollout** across `GetVersion("predeploy")`, a **teardown** and a **direct workflow cancel** while a pre-deploy command runs, and a **worker SIGKILL** during a pre-deploy.
 
-Setup (scratch `v10real.sh`, the Task 9 Verifier pattern): compose project `v10pd` (postgres:16, redis:7-alpine, clickhouse, nginx:alpine, temporal dev server, registry:2), loopback ports 48001–48432 (registry 48001, nginx 48080, Temporal 48234), tmpfs data, scratch `.env` (`APP_ENV=development`, `BUILDER_NAME=v10pdbuilder` (never created), `REGISTRY_HOST=localhost:48001`, `HEALTH_TIMEOUT_SECONDS=40`, `LEGACY_VOLUME_ROOT=off`), `migrate up` on the throwaway Postgres only (no migration changed between the commits). Workers under `env -i`: **old** from `92c9811` (no `predeploy` change; it does record `port-discovery`), **new** from `519eb9a`. Fixture: busybox image (`httpd -f -p "$PORT"` serving `/health`, `/migrate.sh` printing `PORT`), built with `docker buildx --builder desktop-linux` (never `cp-builder`), pushed to the throwaway registry, local tag removed; `app` services seeded by SQL with `Deployment.image` set (no build).
+Setup (scratch `v10real.sh`, the Task 9 Verifier pattern): compose project `v10pd` (postgres:16, redis:7-alpine, clickhouse, nginx:alpine, temporal dev server, registry:2), loopback ports 48001–48432 (registry 48001, nginx 48080, Temporal 48234), tmpfs data, scratch `.env` (`APP_ENV=development`, `BUILDER_NAME=v10pdbuilder` (never created), `REGISTRY_HOST=localhost:48001`, `HEALTH_TIMEOUT_SECONDS=40`, `LEGACY_VOLUME_ROOT=off`), `migrate up` on the throwaway Postgres only (no migration changed between the commits). Workers under `env -i`: **old** from `92c9811` (no `predeploy` change; it does record `port-discovery`), **new** from `519eb9a` (squashed into `c1523ec`). Fixture: busybox image (`httpd -f -p "$PORT"` serving `/health`, `/migrate.sh` printing `PORT`), built with `docker buildx --builder desktop-linux` (never `cp-builder`), pushed to the throwaway registry, local tag removed; `app` services seeded by SQL with `Deployment.image` set (no build).
 
 ### R1 mixed-version rollout (old → new), no non-determinism — PASS
 

@@ -1,6 +1,6 @@
 # Plan 4 P2-5: combined re-review of fix round 1 (Security + Staff + Product)
 
-Reviewed commit `1d9e1a6`, which contains the squashed P2-5 work and fix round 1. I read the committed files (`git show 1d9e1a6:<path>`), not the working tree, because the P2-6 Engineer is editing it. Role briefs: `docs/superpowers/agents/{security,staff,product}.md`. Findings under review: `p2-task-5-{staff,product,security,verifier}.md`. The fix list is in the "Fix round 1" section of `p2-task-5.md`.
+Reviewed commit `7310a3d` (squashed; pre-squash `1d9e1a6`), which contains the squashed P2-5 work and fix round 1. I read the committed files (`git show 1d9e1a6:<path>` (pre-squash ids; squashed into `7310a3d`)), not the working tree, because the P2-6 Engineer is editing it. Role briefs: `docs/superpowers/agents/{security,staff,product}.md`. Findings under review: `p2-task-5-{staff,product,security,verifier}.md`. The fix list is in the "Fix round 1" section of `p2-task-5.md`.
 
 ## Commands (on `git archive 1d9e1a6` extracted to a scratch dir)
 - `go test -race -count=1 -p 2 ./internal/store/ ./internal/workflows/ ./internal/api/ ./internal/published/`: all `ok` (store 5.7s, workflows 11.8s, api 73.9s, published 1.3s). The api tests use testcontainers Postgres, not the dev DB.

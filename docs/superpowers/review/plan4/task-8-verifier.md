@@ -1,6 +1,6 @@
 # Plan 4 Task 8 — Verifier report (`PORT` injection and target port)
 
-Commits: `408200a` (warning cap), `a1d4113` (PORT / target port); records `4c85424`, `2ac4f43`. Branch `go-migration` at `2ac4f43`. Everything ran in detached worktrees of `2ac4f43` (suite, mutations) and `4c85424` (the "before" worker binary) in the session scratchpad; other agents share the main tree.
+Commits: `408200a` (squashed into `9b081a0`) (warning cap), `a1d4113` (squashed into `9b081a0`) (PORT / target port); records `4c85424` (squashed into `9b081a0`), `2ac4f43` (squashed into `9b081a0`). Branch `go-migration` at `2ac4f43` (squashed into `9b081a0`). Everything ran in detached worktrees of `2ac4f43` (squashed into `9b081a0`) (suite, mutations) and `4c85424` (squashed into `9b081a0`) (the "before" worker binary) in the session scratchpad; other agents share the main tree.
 
 ```
 RESULT: PASS (suite, 7/7 mutations, real before/after legacy + PORT=9000 + PORT=abc run)
@@ -20,7 +20,7 @@ From the worktree's `control-plane-go/`, in the background, one package at a tim
 | `go vet ./...` | exit 0, no output |
 | `go test -count=1 -run Replay -v ./internal/workflows/` | `--- PASS: TestDeployWorkflowReplay (0.08s)`, `ok infrapilot/internal/workflows 1.950s` |
 
-No workflow code changed in `a1d4113` (only the `RunContainer` activity, `runtime.ExposedPorts`, tests), so no new history file is needed; both recorded histories replay.
+No workflow code changed in `a1d4113` (squashed into `9b081a0`) (only the `RunContainer` activity, `runtime.ExposedPorts`, tests), so no new history file is needed; both recorded histories replay.
 
 **Suite: PASS.**
 
@@ -44,7 +44,7 @@ Targeted run: `go test -count=1 -run 'TestRunContainerPort|TestRunContainerPortW
 
 Different from the Engineer's D1–D3 (default 8080, target port 3000): a legacy service deployed **before and after** the change on one database, an owner `PORT=9000`, and an owner `PORT=abc`.
 
-Setup (scratch `e2e.sh`, smoke-worker pattern): compose project `v8pt` (postgres:16, redis:7-alpine, clickhouse, nginx:alpine, temporal dev server, registry:2), loopback ports 44001–44510 (registry `127.0.0.1:44001`, nginx `44080`), tmpfs data, scratch `.env` (`APP_ENV=development`, `BUILDER_NAME=v8ptbuilder` (new), `REGISTRY_HOST=localhost:44001`, `HEALTH_TIMEOUT_SECONDS=60`, `LEGACY_VOLUME_ROOT=off`), `migrate up` on the throwaway Postgres only. Two worker binaries under `env -i`: **old** from `4c85424` (warning cap, no PORT code), **new** from `2ac4f43`. No migration changed between them. Services seeded by SQL, repo `docker/welcome-to-docker` @ `68c1b9f8` (Dockerfile, `EXPOSE 3000`, `serve -s build`, which honours `PORT`, so a wrongly injected `PORT` would move the listener and fail the probe). Owner env rows inserted as legacy plain text (`EnvVar`).
+Setup (scratch `e2e.sh`, smoke-worker pattern): compose project `v8pt` (postgres:16, redis:7-alpine, clickhouse, nginx:alpine, temporal dev server, registry:2), loopback ports 44001–44510 (registry `127.0.0.1:44001`, nginx `44080`), tmpfs data, scratch `.env` (`APP_ENV=development`, `BUILDER_NAME=v8ptbuilder` (new), `REGISTRY_HOST=localhost:44001`, `HEALTH_TIMEOUT_SECONDS=60`, `LEGACY_VOLUME_ROOT=off`), `migrate up` on the throwaway Postgres only. Two worker binaries under `env -i`: **old** from `4c85424` (squashed into `9b081a0`) (warning cap, no PORT code), **new** from `2ac4f43` (squashed into `9b081a0`). No migration changed between them. Services seeded by SQL, repo `docker/welcome-to-docker` @ `68c1b9f8` (Dockerfile, `EXPOSE 3000`, `serve -s build`, which honours `PORT`, so a wrongly injected `PORT` would move the listener and fail the probe). Owner env rows inserted as legacy plain text (`EnvVar`).
 
 | | Worker | Service | Result |
 |---|---|---|---|
@@ -62,8 +62,8 @@ Cleanup (trap): workers stopped, `cp-<id>` containers, compose project with volu
 ## Observations (no VER finding)
 
 - **OBS-1:** the `invalid_port_variable` reason is visible only in Temporal and the worker log; the deployment row just says `failed` (no error column, no warning). Owners will need Task 9/12 surfacing to know why.
-- **OBS-2:** the record says inspect errors in `warnExposedPort` are logged; in `a1d4113` an `ExposedPorts` error returns silently (only the store error is logged). Harmless (advice only), but the record overstates it.
-- **Scope:** this run verified `2ac4f43`. Fix-round commits landed meanwhile (`511cf88` rewords the exposed-port warning, `d3f1e59` filters EXPOSE keys; the working tree also has uncommitted edits to `activities.go`). They are not covered here; the D9 warning text above is the pre-fix wording.
+- **OBS-2:** the record says inspect errors in `warnExposedPort` are logged; in `a1d4113` (squashed into `9b081a0`) an `ExposedPorts` error returns silently (only the store error is logged). Harmless (advice only), but the record overstates it.
+- **Scope:** this run verified `2ac4f43` (squashed into `9b081a0`). Fix-round commits landed meanwhile (`511cf88` (squashed into `9b081a0`) rewords the exposed-port warning, `d3f1e59` (squashed into `9b081a0`) filters EXPOSE keys; the working tree also has uncommitted edits to `activities.go`). They are not covered here; the D9 warning text above is the pre-fix wording.
 
 ```
 RESULT: PASS — suite (5 packages, vet, replay), mutations 7/7 caught, real check L1/L2/D9/DX as specified.

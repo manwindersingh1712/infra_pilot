@@ -1,6 +1,6 @@
 # Plan 4 Task 12: Product review (New menu, detect card, Settings tab, build logs)
 
-Reviewer: Product. Commit `aaafcd6`. I made no code changes. Inputs:
+Reviewer: Product. Commit `aaafcd6` (squashed into `695e935`). I made no code changes. Inputs:
 - the plan's "### Task 12" and "### Task 13";
 - my Task 6-11 reviews (`task-{6,7,8,9,10,11}-product.md`) and the Task 7 CTO rulings in `decisions.md`;
 - the Engineer record `task-12.md` (uncommitted);
@@ -12,7 +12,7 @@ I did not do my own browser walk. The Engineer's throwaway-stack walk and screen
 
 ## Railway comparison
 
-| | Railway | Infra Pilot (aaafcd6) |
+| | Railway | Infra Pilot (aaafcd6 (squashed into 695e935)) |
 |---|---|---|
 | New | New → GitHub repo / Database / Docker image / Empty service | Same menu. Docker image, Postgres, MySQL and Empty service are greyed out and say "Coming soon" (01, 14). |
 | After picking a repo | Builds at once; the plan shows up in the build log | Detect card first (~2 s): builder, versions, commands, hints, then **Deploy** / **Settings** / *Deploy later* (03). Better than Railway for a first deploy. |

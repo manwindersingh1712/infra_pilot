@@ -1,6 +1,6 @@
 # Plan 4 Part 2 Task 1 (P2-1): Security review
 
-Commit: `a55fc50` (feat(go): Plan 4 P2-1, shared project variables and unique service slugs (migration 00006)).
+Commit: `17ff5ee` (squashed; pre-squash `a55fc50`) (feat(go): Plan 4 P2-1, shared project variables and unique service slugs (migration 00006)).
 Reviewer: Security. This was a read-only review. No code was edited, and no migration was run against the dev DB.
 
 ## Tools
@@ -9,7 +9,7 @@ Run from `control-plane-go/`:
 
 - `govulncheck ./...` (with `alarm 180`): `No vulnerabilities found.` (exit 0)
 - `gosec -quiet ./...`: 4 issues, all G204 in `internal/runtime/exec.go:95,123,166` and `internal/runtime/logstream.go:65`. They are pre-existing and not in this diff. `internal/runtime` is the single shell-out point and passes argv lists, never a shell (the accepted G204 false positive). The diff adds no new findings.
-- `gitleaks detect --no-banner --log-opts="a55fc50^!"`: `1 commits scanned … no leaks found`.
+- `gitleaks detect --no-banner --log-opts="a55fc50^!"`: `1 commits scanned … no leaks found`. (Pre-squash commit ids; squashed into `17ff5ee`.)
 - `npm audit`: not run, because `cp-ui/package.json` is unchanged.
 - Tests (testcontainers):
   - `go test ./internal/db/ -run TestMigration00006` → ok
@@ -152,11 +152,11 @@ Verdict: **GO WITH NOTES**. SEC-1 is best fixed before 00006 reaches the dev DB.
 
 ## Re-review (fix round 1)
 
-Range: `git diff a55fc50 04c8986`. Scope per the CTO's 2026-12-31 P2-1 rulings: SEC-1 (reserved slug `shared`) only, plus the new `RenameService` transaction, the `AutoName` loop and the `name_reserved` response.
+Range: `git diff a55fc50 04c8986` (pre-squash ids; squashed into `17ff5ee`). Scope per the CTO's 2026-12-31 P2-1 rulings: SEC-1 (reserved slug `shared`) only, plus the new `RenameService` transaction, the `AutoName` loop and the `name_reserved` response.
 
 Tools (from `control-plane-go/`):
 - `gosec -quiet ./internal/store/... ./internal/api/...`: no issues, exit 0.
-- `gitleaks detect --log-opts="a55fc50..04c8986"`: 1 commit scanned, no leaks found.
+- `gitleaks detect --log-opts="a55fc50..04c8986"`: 1 commit scanned, no leaks found. (Pre-squash commit ids; squashed into `17ff5ee`.)
 - govulncheck / npm audit: not rerun; `go.mod` and `cp-ui/package.json` are unchanged in the range.
 - Tests (throwaway testcontainers DB, never the dev DB): `TestSlugify`, `TestSlugCandidate`, `TestCreateServiceAutoName`, `TestCreateServiceAutoNameConcurrent`, `TestRenameServiceKeepsCandidateSlug` (store), the `Rename` API tests and `TestMigration00006RailwayData`: all PASS.
 

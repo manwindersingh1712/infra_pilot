@@ -1,6 +1,6 @@
 # Plan 4 Part 2 Task 2 (P2-2): system variables (INFRAPILOT_*)
 
-Engineer record. Commit: see the report (`feat(go): Plan 4 P2-2, system variables (INFRAPILOT_*)`). Base: `04c8986` (P2-1).
+Engineer record. Commit: see the report (`feat(go): Plan 4 P2-2, system variables (INFRAPILOT_*)`). Base: `17ff5ee` (squashed; pre-squash `04c8986`) (P2-1).
 
 ## What changed
 
@@ -70,4 +70,4 @@ No real-Docker test: the injection is pure env assembly, covered at the `RunSpec
 - **STAFF-4:** the managed-DB merge moved into `managedEnv(m, env, sys)`; `TestSystemVarsWinTheMerge` calls `appEnv` (run container and pre-deploy) and `managedEnv` directly with an owner `INFRAPILOT_SERVICE_ID` and fails if either merge order is reversed.
 - **SEC-1:** inline `// gitleaks:allow` on every fake 40/41-hex sha line in `vars_test.go` (no `.gitleaksignore` entry, so a rebase does not invalidate it).
 - STAFF-3 left for P2-3 as ruled.
-- SEC-1 follow-up: after the commit, gitleaks over `d4d6a8a..HEAD` still reported facd064 line 25 (an inline allow in a later commit does not cover the historical commit). The `.gitleaksignore` entry for `facd064…:vars_test.go:generic-api-key:25` is added in the working tree (uncommitted, one-commit rule); with it, "no leaks found".
+- SEC-1 follow-up: after the commit, gitleaks over `d4d6a8a..HEAD` still reported facd064 (squashed into 4435f7b) line 25 (an inline allow in a later commit does not cover the historical commit). The `.gitleaksignore` entry for `facd064…:vars_test.go:generic-api-key:25` is added in the working tree (uncommitted, one-commit rule); with it, "no leaks found".

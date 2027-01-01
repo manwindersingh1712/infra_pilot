@@ -1,6 +1,6 @@
-# Plan 4 Task 4, round 2: Staff + Verifier (fix commits `c6e58a5..a2abb68`)
+# Plan 4 Task 4, round 2: Staff + Verifier (fix commits `c6e58a5..a2abb68` (squashed into 746db18))
 
-Fix commits: `b2da882` (SEC-1/VER-1), `f0c8ac1` (STAFF-1), `315ce26` (STAFF-2), `817fda8` (STAFF-5, SEC-3), `8df4cb8` (SEC-4), `6a8cb2b` (VER-2), `3ce751f` (STAFF-8, 13, 14), `a2abb68` (STAFF-9). Also reviewed: the uncommitted plan and `decisions.md` carry-forwards.
+Fix commits: `b2da882` (squashed into `746db18`) (SEC-1/VER-1), `f0c8ac1` (squashed into `746db18`) (STAFF-1), `315ce26` (squashed into `746db18`) (STAFF-2), `817fda8` (squashed into `746db18`) (STAFF-5, SEC-3), `8df4cb8` (squashed into `746db18`) (SEC-4), `6a8cb2b` (squashed into `746db18`) (VER-2), `3ce751f` (squashed into `746db18`) (STAFF-8, 13, 14), `a2abb68` (squashed into `746db18`) (STAFF-9). Also reviewed: the uncommitted plan and `decisions.md` carry-forwards.
 
 ```
 RESULT: PASS / APPROVE (0 critical, 0 high, 0 medium; 1 new low (R2-1) and 3 doc nits, none blocking)

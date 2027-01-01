@@ -1,6 +1,6 @@
 # Plan 4 Task 2: Security review
 
-Commit: `d228b5b` (feat(go): service settings validation and railway.json/railway.toml/infrapilot.json config)
+Commit: `d228b5b` (squashed into `be1b7c6`) (feat(go): service settings validation and railway.json/railway.toml/infrapilot.json config)
 Reviewer: Security (role brief `docs/superpowers/agents/security.md`)
 Date: 2026-12-29
 
@@ -10,7 +10,7 @@ Date: 2026-12-29
 |---|---|---|
 | govulncheck | `perl -e 'alarm 180; exec @ARGV or exit 127' "$(go env GOPATH)/bin/govulncheck" ./...` (control-plane-go) | `No vulnerabilities found.` exit 0 |
 | gosec | `"$(go env GOPATH)/bin/gosec" -quiet -exclude=G204 ./...` (control-plane-go) | no output, exit 0 |
-| gitleaks | `gitleaks git --redact --log-opts=d228b5b^!` (repo root) | `1 commits scanned ... no leaks found` |
+| gitleaks | `gitleaks git --redact --log-opts=d228b5b^!` (squashed into be1b7c6) (repo root) | `1 commits scanned ... no leaks found` |
 | npm audit | not run | `cp-ui/package.json` not changed |
 
 Probes: throwaway `zz_secprobe_test.go` / `zz_secfuzz_test.go` in `internal/svcconfig`, run with `go test -run` and a 90 s `go test -fuzz` over `decode`+`fromMap` (11.9 M execs, no panic, no multi-line error, `Ignored` bounds held). Both files were deleted afterwards. `git status` for `control-plane-go` is clean.

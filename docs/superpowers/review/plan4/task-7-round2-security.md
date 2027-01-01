@@ -1,12 +1,12 @@
 # Plan 4 Task 7 (Live build logs): Security review, round 2
 
-Reviewer: Security. Scope: fix round 1, `c3795ac`, `40b04ba`, `605b972`, `1bb491e`, `194dcd6`, `33c295e` (docs `b8a80b9`, `6a506be`), against the CTO rulings "2026-12-30 Plan 4 Task 7 rulings (CTO)" in `decisions.md` and round 1 (`task-7-security.md`). Brief: `docs/superpowers/agents/security.md`.
+Reviewer: Security. Scope: fix round 1, `c3795ac` (squashed into `46d7bad`), `40b04ba` (squashed into `46d7bad`), `605b972` (squashed into `46d7bad`), `1bb491e` (squashed into `46d7bad`), `194dcd6` (squashed into `46d7bad`), `33c295e` (squashed into `46d7bad`) (docs `b8a80b9` (squashed into `46d7bad`), `6a506be` (squashed into `46d7bad`)), against the CTO rulings "2026-12-30 Plan 4 Task 7 rulings (CTO)" in `decisions.md` and round 1 (`task-7-security.md`). Brief: `docs/superpowers/agents/security.md`.
 
 ## Tools
 
 - `govulncheck ./...` (180 s limit): `No vulnerabilities found.` exit 0.
 - `gosec -quiet` on `internal/worker/build`, `internal/api`, `internal/workflows`, `internal/logs`, `cmd/worker`, `cmd/api`: 1 issue, G101 `internal/worker/build/buildsecrets.go:23` (the `CP_BUILD_SECRET_` env-name prefix, not a credential; pre-existing, explained in round 1). `internal/runtime` changed only in tests this round.
-- `gitleaks detect --log-opts="c3795ac^..6a506be"`: 8 commits, no leaks found.
+- `gitleaks detect --log-opts="c3795ac^..6a506be"` (squashed into 46d7bad): 8 commits, no leaks found.
 - `cp-ui/package.json` unchanged: no `npm audit`.
 - Focused tests, `-short`, no Docker: `internal/worker/build` (Scrubber, Hint, RedisSink, SummarySink, PrepareDenied, PrepareValueOK, PrepareEnvValueHints, BuildStep), `internal/workflows` (`TestBuildImageWritesBuildLog`, `TestBuildErrorBuildStepFailed`, AttemptLine), `internal/logs` (`TestQueryRedisFiltersSources`): all ok. `TestGetLogsBuildLineGate`, `TestStreamBuildLineGate` and `TestBuildImageRawHintsOnlyInFullMode` skip under `-short` (they need Postgres); I relied on the Engineer's recorded `-race` run for them and read their code.
 - One throwaway probe test in `internal/worker/build` (run with `-run`, deleted straight after, nothing committed) confirmed SEC-R2-2.

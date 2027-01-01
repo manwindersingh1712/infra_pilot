@@ -1,6 +1,6 @@
 # Plan 4 P2-3 (private networking, `<slug>.internal`): Staff review
 
-Commit: `45a198a`. Engineer record: `p2-task-3.md`. Task: plan 4 "Task 3 (P2-3)" (SEC-2 alias release, digit-leading labels, PROD-5, STAFF-3 one slug source).
+Commit: `55d27f5` (squashed; pre-squash `45a198a`). Engineer record: `p2-task-3.md`. Task: plan 4 "Task 3 (P2-3)" (SEC-2 alias release, digit-leading labels, PROD-5, STAFF-3 one slug source).
 
 ## Checks run
 - `go build ./...`: ok. `go vet ./internal/runtime/ ./internal/workflows/`: ok. `golangci-lint run ./internal/runtime/... ./internal/workflows/...`: 0 issues.

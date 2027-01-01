@@ -1,10 +1,10 @@
 # Plan 4 Task 6: Security review
 
-Scope: `bce105d` (base env, `RunEnv`), `5f8c9b0` (build secrets, `prepareDenied`, token, `secrets-hash`), `a9bc6d5` (docs). Reviewer: Security, 2026-12-30.
+Scope: `bce105d` (squashed into `e511293`) (base env, `RunEnv`), `5f8c9b0` (squashed into `e511293`) (build secrets, `prepareDenied`, token, `secrets-hash`), `a9bc6d5` (squashed into `e511293`) (docs). Reviewer: Security, 2026-12-30.
 
 ## Tools and what was run
 
-- `gitleaks detect --log-opts="bce105d^..a9bc6d5"`: 3 commits scanned, no leaks.
+- `gitleaks detect --log-opts="bce105d^..a9bc6d5"` (squashed into e511293): 3 commits scanned, no leaks.
 - `gosec -quiet ./internal/runtime/... ./internal/worker/build/...`: 4 issues, explained below.
   - G101 `buildsecrets.go:21` (`buildSecretEnvPrefix = "CP_BUILD_SECRET_"`): false positive. It is a variable-name prefix, not a credential.
   - G204 `exec.go:91`, `exec.go:122`: expected. This is the one runner, which takes argv lists and never uses a shell.
@@ -65,6 +65,6 @@ fix: No code change before the existing owner. Add this vector ("layer reuse of 
 - **`secrets-hash`**: HMAC-SHA256 keyed by `DeriveKey(ENV_ENCRYPTION_KEY, "build-secrets-hash")`, a separate label from `build-cache-key`. Input is the service ID plus `K`,`V` with 8-byte length prefixes, which gives an unambiguous encoding and different hashes for different services. A recorded hash cannot be brute-forced offline without the key. It shows only whether the same service's values are unchanged, and only its owner can see it: inside their own build at `/secrets-hash` (Railpack), or in `docker history` when their Dockerfile uses the ARG. Deviation 3 (also on Dockerfile builds) is acceptable from a security view. The cost is only the unused-build-arg warning.
 - **Fail closed**: `BuildAndPush` checks `envRunner()` before `EnsureBuilder` when values exist. `runBuild` uses `Run` only when there are no values. A key that is not 32 bytes, or a run-only runner, gives `ErrWorkerMisconfigured`, which maps to the fixed tenant-visible `worker_misconfigured`. `railpack()` checks `envRunner()` before prepare. There is no `os.Setenv`.
 - **Temporal, DB, logs**: the decrypted env stays inside `BuildImage`. `BuildInput` carries only the deployment ID. `BuildOutput` (Image, Builder, scrubbed `Info`, Providers, Settings) has no values. Log lines name keys only. The sentinel test covers argv, slog and build info on the success path. The failure path is SEC-1.
-- **Docs** (`a9bc6d5`): the token and base-env statements in the runbook and CLAUDE.md now match the code, except the SEC-4 wording.
+- **Docs** (`a9bc6d5` (squashed into `e511293`)): the token and base-env statements in the runbook and CLAUDE.md now match the code, except the SEC-4 wording.
 
 RESULT: FINDINGS (critical 0, high 0, medium 2 [SEC-1; SEC-5 tracked], low 3 [SEC-2, SEC-3, SEC-4]; 1 open question SEC-Q1 to verify)

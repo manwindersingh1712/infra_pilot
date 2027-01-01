@@ -1,6 +1,6 @@
 # Plan 4 P2-7: Staff review
 
-Commit `5661bcf` "feat(go): Plan 4 P2-7, image and empty services" (base `45df7f3`). Task text: plan 4 "Task 7 (P2-7)" with the Task 1 STAFF-2/PROD-1, Task 6a SEC-5 and Task 12 carry-forwards. Engineer record: `p2-task-7.md`.
+Commit `59ed08d` (squashed; pre-squash `5661bcf`) "feat(go): Plan 4 P2-7, image and empty services" (base `45df7f3`). Task text: plan 4 "Task 7 (P2-7)" with the Task 1 STAFF-2/PROD-1, Task 6a SEC-5 and Task 12 carry-forwards. Engineer record: `p2-task-7.md`.
 
 ## Checks run
 - `go build ./... && go vet ./... && golangci-lint run ./...`: ok, `0 issues.`

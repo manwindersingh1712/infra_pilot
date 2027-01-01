@@ -1,10 +1,10 @@
 # Plan 4 Task 6: service variables at build time (BuildKit secrets)
 
 **Gate: PASSED 2026-12-30.**
-- Code: `bce105d`, `5f8c9b0`, then fix round 1 (`481b392`..`453b247`) and fix round 2 (`a756615`..`4676a5f`).
+- Code: `bce105d` (squashed into `e511293`), `5f8c9b0` (squashed into `e511293`), then fix round 1 (`481b392` (squashed into `e511293`)..`453b247` (squashed into `e511293`)) and fix round 2 (`a756615` (squashed into `e511293`)..`4676a5f` (squashed into `e511293`)).
 - Reviews:
-  - Round 1: Security `090e7c6`, Staff `c4696cb`, Verifier `c52cd98`/`60c1496`, Product `ab05fe7`. The Verifier failed the task; its real builds confirmed STAFF-1, STAFF-2 and SEC-1.
-  - Round 2: Security `a7d8a53` clean; Staff APPROVE and Verifier PASS `feec823`.
+  - Round 1: Security `090e7c6` (squashed into `e511293`), Staff `c4696cb` (squashed into `e511293`), Verifier `c52cd98` (squashed into `e511293`)/`60c1496` (squashed into `e511293`), Product `ab05fe7` (squashed into `e511293`). The Verifier failed the task; its real builds confirmed STAFF-1, STAFF-2 and SEC-1.
+  - Round 2: Security `a7d8a53` (squashed into `e511293`) clean; Staff APPROVE and Verifier PASS `feec823` (squashed into `e511293`).
   - Round-2 lows (SEC-R2-1..3, STAFF-R2-1..3) were fixed in fix round 2. They are tests, comments, plan text and two defence-in-depth guards; the Engineer reports race tests passing and the M1/M2 mutations now caught, and no re-review was dispatched for them.
 - Open, carried forward:
   - SEC-5: Dockerfile secrets and the shared layer cache. Added to the backlog "builder isolation" item and the Task 13 gate.
@@ -31,7 +31,7 @@ Split into two parts after the first Engineer stalled three times on the 10-minu
 
 ## Part B: build secrets, `prepareDenied`, token, `secrets-hash`
 
-Code commit `5f8c9b0` (`feat(go): pass service variables to builds as BuildKit secrets`).
+Code commit `5f8c9b0` (squashed into `e511293`) (`feat(go): pass service variables to builds as BuildKit secrets`).
 
 ### Changes
 
@@ -124,13 +124,13 @@ Inputs: `task-6-staff.md`, `task-6-security.md`, `task-6-verifier.md`, `task-6-p
 
 | Finding | Commit | Change | Test (failed before the fix) |
 |---|---|---|---|
-| SEC-2 | `481b392` | `Streamer.newCmd` (`docker logs -f`) sets `cmd.Env = baseEnv(os.Environ())`. Plan Task 7 note: `RunStream` must do the same. | `TestStreamerDefaultCommandUsesBaseEnv` (failed: `cmd.Env is nil`) |
-| SEC-3, STAFF-4 | `71c00c1` | `prepareDeniedExact` += `GOGC`, `BASH_ENV`, `ENV`, `SHELLOPTS`, `BASHOPTS`, `PS4`, `PROMPT_COMMAND`, `IFS`; prefix `GIT_`. `GOOGLE_*`, `GITHUB_REPO`, `ENVIRONMENT`, `APP_ENV`, `GIT` still pass. | `TestPrepareDenied` rows (13 failed) |
-| STAFF-1, STAFF-2, STAFF-5 | `e5ee1e4` | See below. | `TestBuildAndPushRailpackPlanSecrets`, `TestBuildAndPushRailpackUnsuppliedPlanSecret`, `TestBuildAndPushRailpackSecrets` (updated) |
-| SEC-1 | `d70ef68` | `BuildAndPush` builds one scrubber per build (`detectScrubber` inputs: every `BuildEnv` value in all `secretForms`, the token, repo URL credentials, worker paths) and runs the builder-create, buildx and push errors through it (`scrubber.err`) before `fail`. Plan Task 7 note: the streamed log needs the same scrubber; residual: values under 8 bytes. | `TestBuildAndPushScrubsValuesFromBuildErrors` (railpack build, dockerfile build, push, create builder: all leaked the sentinel and the token before) |
-| STAFF-6 | `0f5ff9e` | `ErrWorkerMisconfigured` text: "build refused: worker misconfigured". | `TestBuildSecretsFailClosed` (Dockerfile rows named railpack) |
-| STAFF-3, SEC-4 | `cae332e` | WARN text, `prepareDenied` comment, `.claude/CLAUDE.md`, runbook, plan Tasks 6/12: a name withheld from prepare does NOT reach Railpack build steps; only a Dockerfile build and the running container get it (unless `railpack.json` lists it under `secrets`). | `TestBuildAndPushRailpackSecrets` wording assertion |
-| docs | `1a0a765` | Runbook (PROD-1 Railway difference + `env=` form first, VER-OBS-1 history line, PROD-3 answers, SEC-5 layer-reuse line, scrub residual, Railpack-bump checks); backlog (SEC-5 in "builder isolation", STAFF-7 env size, SEC-Q1, bump checklist); plan Task 7 (PROD-1 hint, PROD-2 with Security ruling, PROD-3 answered), Task 12 (PROD-4 help text), Task 13 gate (SEC-5, SEC-Q1). | n/a |
+| SEC-2 | `481b392` (squashed into `e511293`) | `Streamer.newCmd` (`docker logs -f`) sets `cmd.Env = baseEnv(os.Environ())`. Plan Task 7 note: `RunStream` must do the same. | `TestStreamerDefaultCommandUsesBaseEnv` (failed: `cmd.Env is nil`) |
+| SEC-3, STAFF-4 | `71c00c1` (squashed into `e511293`) | `prepareDeniedExact` += `GOGC`, `BASH_ENV`, `ENV`, `SHELLOPTS`, `BASHOPTS`, `PS4`, `PROMPT_COMMAND`, `IFS`; prefix `GIT_`. `GOOGLE_*`, `GITHUB_REPO`, `ENVIRONMENT`, `APP_ENV`, `GIT` still pass. | `TestPrepareDenied` rows (13 failed) |
+| STAFF-1, STAFF-2, STAFF-5 | `e5ee1e4` (squashed into `e511293`) | See below. | `TestBuildAndPushRailpackPlanSecrets`, `TestBuildAndPushRailpackUnsuppliedPlanSecret`, `TestBuildAndPushRailpackSecrets` (updated) |
+| SEC-1 | `d70ef68` (squashed into `e511293`) | `BuildAndPush` builds one scrubber per build (`detectScrubber` inputs: every `BuildEnv` value in all `secretForms`, the token, repo URL credentials, worker paths) and runs the builder-create, buildx and push errors through it (`scrubber.err`) before `fail`. Plan Task 7 note: the streamed log needs the same scrubber; residual: values under 8 bytes. | `TestBuildAndPushScrubsValuesFromBuildErrors` (railpack build, dockerfile build, push, create builder: all leaked the sentinel and the token before) |
+| STAFF-6 | `0f5ff9e` (squashed into `e511293`) | `ErrWorkerMisconfigured` text: "build refused: worker misconfigured". | `TestBuildSecretsFailClosed` (Dockerfile rows named railpack) |
+| STAFF-3, SEC-4 | `cae332e` (squashed into `e511293`) | WARN text, `prepareDenied` comment, `.claude/CLAUDE.md`, runbook, plan Tasks 6/12: a name withheld from prepare does NOT reach Railpack build steps; only a Dockerfile build and the running container get it (unless `railpack.json` lists it under `secrets`). | `TestBuildAndPushRailpackSecrets` wording assertion |
+| docs | `1a0a765` (squashed into `e511293`) | Runbook (PROD-1 Railway difference + `env=` form first, VER-OBS-1 history line, PROD-3 answers, SEC-5 layer-reuse line, scrub residual, Railpack-bump checks); backlog (SEC-5 in "builder isolation", STAFF-7 env size, SEC-Q1, bump checklist); plan Task 7 (PROD-1 hint, PROD-2 with Security ruling, PROD-3 answered), Task 12 (PROD-4 help text), Task 13 gate (SEC-5, SEC-Q1). | n/a |
 
 ### STAFF-1 / STAFF-2 / STAFF-5 design
 
@@ -168,11 +168,11 @@ Inputs: `task-6-round2-security.md`, `task-6-round2-staff-verifier.md` (all lows
 
 | Finding | Commit | Change | Test |
 |---|---|---|---|
-| SEC-R2-1 | `a756615` | `runtime.tail`: when the 2000-byte stderr window cuts, the partial first line is dropped and replaced by `[stderr truncated]` (only the note when the window has no newline). A value straddling the cut is now whole or gone. `TestExecRunnerKeepsStderrTail`'s fixture gained a newline before `LAST` (assertions unchanged). | `TestFirstArgAndTail` rows, `TestExecRunnerStderrTailDropsPartialFirstLine` (real `sh`; failed: fragment `6789` left) |
-| STAFF-R2-1 | `9bcb97e` | Test only: user variables `RAILPACK_START_CMD`/`RAILPACK_BUILD_CMD` + set commands → buildx gets the commands; the user values are in no env record. | `TestRailpackCommandSecretWinsOverUserVariable`; mutation M1 (key lookup before the command switch) → FAIL |
-| STAFF-R2-2, SEC-R2-2(b) | `25aeb88` | `secretValues`' backstop hint goes through a scrubber of the service's values. | `TestBuildArgsRefusesUnsuppliedPlanSecret` (direct `buildArgs`; failed: id equal to a value appeared raw); mutation M2 (backstop → `continue`) → FAIL |
+| SEC-R2-1 | `a756615` (squashed into `e511293`) | `runtime.tail`: when the 2000-byte stderr window cuts, the partial first line is dropped and replaced by `[stderr truncated]` (only the note when the window has no newline). A value straddling the cut is now whole or gone. `TestExecRunnerKeepsStderrTail`'s fixture gained a newline before `LAST` (assertions unchanged). | `TestFirstArgAndTail` rows, `TestExecRunnerStderrTailDropsPartialFirstLine` (real `sh`; failed: fragment `6789` left) |
+| STAFF-R2-1 | `9bcb97e` (squashed into `e511293`) | Test only: user variables `RAILPACK_START_CMD`/`RAILPACK_BUILD_CMD` + set commands → buildx gets the commands; the user values are in no env record. | `TestRailpackCommandSecretWinsOverUserVariable`; mutation M1 (key lookup before the command switch) → FAIL |
+| STAFF-R2-2, SEC-R2-2(b) | `25aeb88` (squashed into `e511293`) | `secretValues`' backstop hint goes through a scrubber of the service's values. | `TestBuildArgsRefusesUnsuppliedPlanSecret` (direct `buildArgs`; failed: id equal to a value appeared raw); mutation M2 (backstop → `continue`) → FAIL |
 | SEC-R2-2(a) | `5728053` | Detect formats at most 19 missing-secret hints, then one "and N more secrets the service has no variable for"; no formatting past the cap. | `TestDetectCapsMissingSecretHints` (25 ids → 20 hints, "and 6 more") |
-| SEC-R2-3 | `5b757fe` | Comments at the `sc.err` call site and on `scrubber.err`: test typed errors before scrubbing. | n/a |
-| STAFF-R2-3 | `18e0096` | Plan Task 6 "Build" and "Railpack prepare" bullets: plan-secret mapping, hash coverage (supplied ids and values, commands included), full deny list (`MISE_*`, `GIT_*`, `GOGC`, shell names), STAFF-2/5. | n/a |
+| SEC-R2-3 | `5b757fe` (squashed into `e511293`) | Comments at the `sc.err` call site and on `scrubber.err`: test typed errors before scrubbing. | n/a |
+| STAFF-R2-3 | `18e0096` (squashed into `e511293`) | Plan Task 6 "Build" and "Railpack prepare" bullets: plan-secret mapping, hash coverage (supplied ids and values, commands included), full deny list (`MISE_*`, `GIT_*`, `GOGC`, shell names), STAFF-2/5. | n/a |
 
 Evidence: `go vet ./internal/runtime/ ./internal/worker/build/` clean; `gofmt -l` empty; `golangci-lint run ./internal/worker/build/... ./internal/runtime/...` 0 issues; `go test -race -count=1 ./internal/worker/build/` ok (2.5 s); `go test -race -count=1 ./internal/runtime/` ok (65.6 s). Mutations M1 and M2 applied from backups, each caught, files restored (`git status` clean).

@@ -1,8 +1,8 @@
 # Plan 4 Task 8 Staff review: `PORT` injection and target port
 
-Reviewer: Staff. Scope: `408200a` (warning cap/truncate/dedupe), `a1d4113` (PORT injection, target port, `ExposedPorts`), records `4c85424`, `2ac4f43`. Read against the Task 8 text (incl. Task 5 carry-forwards), `task-8.md` and `task-8-product.md`.
+Reviewer: Staff. Scope: `408200a` (squashed into `9b081a0`) (warning cap/truncate/dedupe), `a1d4113` (squashed into `9b081a0`) (PORT injection, target port, `ExposedPorts`), records `4c85424` (squashed into `9b081a0`), `2ac4f43` (squashed into `9b081a0`). Read against the Task 8 text (incl. Task 5 carry-forwards), `task-8.md` and `task-8-product.md`.
 
-## Commands (from `control-plane-go/`, HEAD `2ac4f43`)
+## Commands (from `control-plane-go/`, HEAD `2ac4f43` (squashed into `9b081a0`))
 
 ```
 go build ./... && go vet ./...     ok

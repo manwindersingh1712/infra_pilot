@@ -1,11 +1,11 @@
 # Plan 4 P2-4 (managed Postgres and MySQL): Security review
 
-Commit: `b161c7e`. Engineer record: `p2-task-4.md`. Reviewer: Security. Read-only; nothing edited, committed or pushed.
+Commit: `02a160d` (squashed; pre-squash `b161c7e`). Engineer record: `p2-task-4.md`. Reviewer: Security. Read-only; nothing edited, committed or pushed.
 
 ## Tools
 - `govulncheck ./...`: No vulnerabilities found.
 - `gosec -quiet` (workflows, runtime, store, api): 4 issues, all G204 at the runner's pre-existing exec sites (`runtime/exec.go:95,123,166`, `runtime/logstream.go:65`); none in this commit. `Docker.Exec` goes through `d.R.Run` with an argv list.
-- `gitleaks detect --log-opts="b161c7e^!"`: no leaks found.
+- `gitleaks detect --log-opts="b161c7e^!"`: no leaks found. (Pre-squash commit ids; squashed into `02a160d`.)
 - `go test -short ./internal/store/ ./internal/workflows/ ./internal/runtime/ ./internal/api/`: all ok.
 - The real-Docker test `TestP24ManagedSQLPersistsAndRequiresPassword` was not re-run by this reviewer (reviewer context budget); the Verifier should run it and clean up its containers and volumes.
 

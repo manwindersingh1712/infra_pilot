@@ -1,6 +1,6 @@
 # Plan 4 P2-3: private networking (`<slug>.internal`), Engineer record
 
-Base: `b6e2574` (P2-2). Commit: see the report / `git log` ("feat(go): Plan 4 P2-3, private networking (<slug>.internal)").
+Base: `4435f7b` (squashed; pre-squash `b6e2574`) (P2-2). Commit: see the report / `git log` ("feat(go): Plan 4 P2-3, private networking (<slug>.internal)").
 
 ## What changed
 - `internal/workflows/activities.go` `runContainer`: the spec's aliases are `svc-<id>` plus `PrivateDomain(job.Slug)` (`<slug>.internal`) for every service, managed databases included; never the bare slug; nothing when the job has no slug. Before `docker run` it calls `Docker.ReleaseAlias(network, domain, serviceID)` (SEC-2); a release error fails the attempt (retryable) before the container starts; each released container is logged at INFO (service id, deployment id, domain, container id; no values).

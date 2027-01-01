@@ -1,6 +1,6 @@
 # Plan 4 P2-6 (reference and shared variables): Staff review
 
-Commit `51a46a7`. Inputs: plan "Task 6 (P2-6)" with the P2-5 STAFF-2 (a)/(b)/(c) carry-forwards, CTO P2-1 ruling 5 (decisions.md), Engineer record `p2-task-6.md`.
+Commit `45df7f3` (squashed; pre-squash `51a46a7`). Inputs: plan "Task 6 (P2-6)" with the P2-5 STAFF-2 (a)/(b)/(c) carry-forwards, CTO P2-1 ruling 5 (decisions.md), Engineer record `p2-task-6.md`.
 
 ## Checks run (from `control-plane-go/` unless noted)
 - `go build ./... && go vet ./...`: OK. `golangci-lint run`: `0 issues.`

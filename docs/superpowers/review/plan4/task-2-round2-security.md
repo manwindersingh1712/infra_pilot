@@ -1,6 +1,6 @@
 # Plan 4 Task 2: Security re-review, fix round 1
 
-Range: `d228b5b..3dc70dd` (SEC-1 `08a3b5c`, SEC-2 `20ec9fc`, SEC-3/STAFF-1 `d927dcc`, STAFF-2 `a70e614`, `9f235ae`, `60fbba6`, tests `02b53f2`, plan `3dc70dd`)
+Range: `d228b5b..3dc70dd` (squashed into be1b7c6) (SEC-1 `08a3b5c` (squashed into `be1b7c6`), SEC-2 `20ec9fc` (squashed into `be1b7c6`), SEC-3/STAFF-1 `d927dcc` (squashed into `be1b7c6`), STAFF-2 `a70e614` (squashed into `be1b7c6`), `9f235ae` (squashed into `be1b7c6`), `60fbba6` (squashed into `be1b7c6`), tests `02b53f2` (squashed into `be1b7c6`), plan `3dc70dd` (squashed into `be1b7c6`))
 Reviewer: Security (role brief `docs/superpowers/agents/security.md`)
 Round-1 report: `docs/superpowers/review/plan4/task-2-security.md`
 Date: 2026-12-29
@@ -12,7 +12,7 @@ Date: 2026-12-29
 | govulncheck | `perl -e 'alarm 180; exec @ARGV or exit 127' "$(go env GOPATH)/bin/govulncheck" ./...` (control-plane-go) | `No vulnerabilities found.` exit 0 |
 | gosec (installed binary) | `"$(go env GOPATH)/bin/gosec" -quiet ./...` | Not usable: every file gives `could not import ... export data version 5 is greater than maximum supported version 4`. The binary is older than the go1.27 toolchain, so it ran without type information. The round-1 "clean" gosec result probably had the same problem. |
 | gosec (current) | `go run github.com/securego/gosec/v2/cmd/gosec@latest -quiet -no-fail ./...` | No type errors. 4 issues, all in `internal/runtime` (not touched in this range): G204 `logstream.go:61` and `exec.go:64` (the argv runner, no shell, known false positive), G104 `docker.go:296,300` (`os.Remove` cleanup on an error path). Nothing in `internal/svcconfig`. |
-| gitleaks | `gitleaks git --redact --log-opts=d228b5b..3dc70dd` (repo root) | `8 commits scanned ... no leaks found` |
+| gitleaks | `gitleaks git --redact --log-opts=d228b5b..3dc70dd` (squashed into be1b7c6) (repo root) | `8 commits scanned ... no leaks found` |
 | npm audit | not run | `cp-ui/package.json` not changed |
 
 Probes: a throwaway `internal/svcconfig/zz_secprobe2_test.go` calling `decode` and then `fromMap`. Each case was timed, `TotalAlloc` was measured as a delta, and live heap was sampled every 5 ms. The file was deleted afterwards. `git status --short control-plane-go` is clean, and `go test ./internal/svcconfig` passes. Machine: Apple M-series, go1.27.5, no `-race`.

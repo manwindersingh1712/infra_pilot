@@ -1,6 +1,6 @@
 # Plan 4 Task 13 Step 1: Staff review
 
-Scope: `50cf67e` (convert existing services: `internal/convert`, `cmd/migrate convert-services`, `POST /services/:id/convert`, the Detect activity's `legacyImagePorts`, UI `ConvertBanner`, `.claude/CLAUDE.md`). Record read: `review/plan4/task-13.md` (deviations 1-10, Needs CTO, look-hard list). Plan text: Task 13 with the Task 4, 5, 8, 11 and 12 carry-forwards.
+Scope: `50cf67e` (squashed into `aaebbf8`) (convert existing services: `internal/convert`, `cmd/migrate convert-services`, `POST /services/:id/convert`, the Detect activity's `legacyImagePorts`, UI `ConvertBanner`, `.claude/CLAUDE.md`). Record read: `review/plan4/task-13.md` (deviations 1-10, Needs CTO, look-hard list). Plan text: Task 13 with the Task 4, 5, 8, 11 and 12 carry-forwards.
 
 ## Checks run (non-race, focused; logs in the session scratchpad `t13s1-staff-*.log`)
 - `go build ./...` ok; `go vet` on convert, cmd/migrate, api, workflows, store: clean.

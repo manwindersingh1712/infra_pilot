@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type Ref } from "react";
 import { AnimatePresence, motion as m } from "motion/react";
 import { StatusBadge } from "./StatusBadge";
 import { DeleteServiceDialog } from "./DeleteServiceDialog";
@@ -52,6 +52,9 @@ interface ServiceDetailsPanelProps {
   // A click on the backdrop over another canvas node opens that node's
   // panel instead of only closing this one (Part 2 gate PROD-6).
   onSwitchService?: (serviceId: string) => void;
+  // Gives the page the "Discard changes?" guard, for what leaves the open
+  // service from outside the panel (the command palette).
+  leaveRef?: Ref<(go: () => void) => void>;
   // Called after the API accepted the delete of service `id`; the page refreshes the canvas.
   onDeleted?: (id: string) => void;
   // A delete failed after its dialog was gone; the page shows the message.
@@ -73,7 +76,7 @@ interface ServiceDetailsPanelProps {
   onRenamed?: (id: string, name: string) => void;
 }
 
-export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService, onDeleted, onDeleteFailed, connectedNames = [], projectId, initialTab, presetDetect, onDeploymentsChanged, onConverted, onRenamed }: ServiceDetailsPanelProps) {
+export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService, leaveRef, onDeleted, onDeleteFailed, connectedNames = [], projectId, initialTab, presetDetect, onDeploymentsChanged, onConverted, onRenamed }: ServiceDetailsPanelProps) {
   // The service converted in this panel: its banner stays to offer Deploy.
   const [convertedId, setConvertedId] = useState<string | null>(null);
   // PROD-G3: no Deploy for a nodejs/nextjs/react service until it is
@@ -91,6 +94,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService,
     if (settingsDirty && activeTab === "settings") setDiscard({ go });
     else go();
   }
+  useImperativeHandle(leaveRef, () => leave);
   function showTab(tab: PanelTab) {
     if (tab !== activeTab) leave(() => setActiveTab(tab));
   }

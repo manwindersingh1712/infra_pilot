@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { createService, deployService, humanizeApiError } from "../lib/api";
 import { ApiError } from "../lib/errors";
 import { NAME_TOO_SHORT, nameTakenMessage, nameProblem as serviceNameProblem, reservedProblem, svcFallbackNote } from "../lib/serviceName";
@@ -6,8 +6,15 @@ import { serviceTypeLabel } from "../lib/serviceActions";
 import { REPO_URL_GENERIC_MESSAGE, REPO_URL_HINT, repoUrlProblem } from "../lib/repoUrl";
 import { IMAGE_HINT, defaultImageName, imageProblem } from "../lib/imageRef";
 import { HELP_BRANCH, defaultServiceName } from "../lib/settings";
-import { SECRET_INPUT_PROPS, buttonStyle, color, font, fontSize, inputStyle, labelStyle, noticeStyle, radius, space } from "../lib/theme";
+import { moveIndex, rankCommands } from "../lib/commands";
+import { isImeKey } from "../lib/ime";
+import { SECRET_INPUT_PROPS, color, font, fontSize, inputStyle, labelStyle, noticeStyle, radius, shadow, space, weight, z } from "../lib/theme";
 import { useDialogFocus } from "../hooks/useDialogFocus";
+import { ChevronRightIcon, CloseIcon, DatabaseIcon, EmptyServiceIcon, GitHubMark, ImageIcon, SearchIcon } from "./brand/icons";
+import { TypeIcon } from "./TypeIcon";
+import { Button } from "./ui/Button";
+import { IconButton } from "./ui/IconButton";
+import { Input } from "./ui/Input";
 import { DetectCard } from "./DetectCard";
 import { HelpText } from "./HelpText";
 import type { DetectResult } from "../lib/detect";
@@ -17,11 +24,17 @@ import type { DetectResult } from "../lib/detect";
 // card (Deploy from there); a database and a Docker image (P2-7) are created
 // and deployed at once; an empty service (P2-7: an app without a repo yet)
 // is created and opens its Settings, where the repository is entered.
-// Styled with the design tokens (lib/theme.ts) and keyboard-trapped with
+// The search on top finds a source, or a database by its name. Styled with the design tokens (lib/theme.ts) and keyboard-trapped with
 // useDialogFocus (UI polish next steps 1 and 4).
 
 type Step = "menu" | "repo" | "image" | "database" | "empty" | "detect";
 type Database = "postgres" | "mysql" | "redis" | "mongodb";
+
+// Where the menu opens (the command palette goes straight to a form).
+export interface NewServiceStart {
+  step: "repo" | "image" | "database" | "empty";
+  database?: Database;
+}
 
 interface NewServiceMenuProps {
   projectId: string;
@@ -33,6 +46,8 @@ interface NewServiceMenuProps {
   // UI-2: viewport position under "+ Add" (top, distance from the right
   // edge); without it the menu is centred near the top.
   anchor?: { top: number; right: number };
+  // Read once, when the component is mounted (give it a new key per opening).
+  start?: NewServiceStart;
 }
 
 const DATABASES = (["postgres", "mysql", "redis", "mongodb"] as const satisfies readonly Database[]).map((id) => ({ id, label: serviceTypeLabel(id) }));
@@ -47,79 +62,99 @@ const TITLES: Record<Step, string | null> = {
 };
 
 const field: CSSProperties = { ...inputStyle, fontSize: fontSize.md };
-const monoField: CSSProperties = { ...field, fontFamily: font.mono };
 const helpStyle: CSSProperties = { marginTop: 6, fontSize: fontSize.sm, color: color.textMuted, lineHeight: 1.5 };
 const problemStyle: CSSProperties = { ...helpStyle, color: color.dangerText };
-const iconButton: CSSProperties = { background: "none", border: "none", color: color.textMuted, cursor: "pointer", fontSize: fontSize.lg, padding: space.xs, borderRadius: radius.sm };
 
-const icon = (d: ReactNode, dashed = false) => (
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" strokeDasharray={dashed ? "3 3" : undefined} aria-hidden="true">
-    {d}
-  </svg>
-);
-const GithubIcon = (
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-    <path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z" />
-  </svg>
-);
-const DbIcon = icon(
-  <>
-    <ellipse cx="12" cy="5" rx="9" ry="3" />
-    <path d="M3 5V19A9 3 0 0 0 21 19V5" />
-    <path d="M3 12A9 3 0 0 0 21 12" />
-  </>
-);
-const BoxIcon = icon(<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />);
-const EmptyIcon = icon(<rect x="3" y="3" width="18" height="18" rx="3" />, true);
+interface Row {
+  testId: string;
+  label: string;
+  hint: string;
+  keywords?: string[];
+  searchOnly?: boolean;
+  icon: ReactNode;
+  start: NewServiceStart;
+}
 
-function MenuItem({ icon, label, hint, onClick, testId }: { icon: ReactNode; label: string; hint: string; onClick: () => void; testId: string }) {
+// The rows of the first step. A database has its own row once it is searched.
+const ROWS: Row[] = [
+  { testId: "new-repo", label: "GitHub repo", hint: "Dockerfile or auto-detect", keywords: ["repository", "git", "source", "app"], icon: <GitHubMark size={18} />, start: { step: "repo" } },
+  { testId: "new-image", label: "Docker image", hint: "Docker Hub, ghcr.io, …", keywords: ["container", "registry", "ghcr"], icon: <ImageIcon size={18} />, start: { step: "image" } },
+  { testId: "new-database", label: "Database", hint: "PostgreSQL, MySQL, Redis, MongoDB", keywords: ["sql", "storage"], icon: <DatabaseIcon size={18} />, start: { step: "database" } },
+  { testId: "new-empty", label: "Empty service", hint: "Add a repository later", keywords: ["blank"], icon: <EmptyServiceIcon size={18} />, start: { step: "empty" } },
+  ...DATABASES.map((d): Row => ({ testId: `new-db-${d.id}`, label: d.label, hint: "Database", keywords: [d.id, "sql", "database"].filter((k) => k !== "sql" || d.id === "postgres" || d.id === "mysql"), searchOnly: true, icon: <TypeIcon type={d.id} size={20} />, start: { step: "database", database: d.id } })),
+];
+
+// SourceList is the first step: a search field over the rows. ArrowDown goes
+// from the field to the rows, ArrowUp back; Enter in the field opens the first
+// match.
+function SourceList({ onPick, inputRef }: { onPick: (start: NewServiceStart) => void; inputRef: React.RefObject<HTMLInputElement | null> }) {
+  const [query, setQuery] = useState("");
+  const list = useRef<HTMLDivElement>(null);
+  const statusId = useId();
+  const rows = rankCommands(ROWS, query);
+  const searching = query.trim() !== "";
+
+  function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
+    if (isImeKey(e.nativeEvent) || (e.key !== "ArrowDown" && e.key !== "ArrowUp")) return;
+    const stops = [inputRef.current, ...(list.current?.querySelectorAll<HTMLElement>("button") ?? [])];
+    e.preventDefault();
+    stops[moveIndex(stops.indexOf(document.activeElement as HTMLElement), e.key, stops.length)]?.focus();
+  }
+
   return (
-    <button
-      type="button"
-      data-testid={testId}
-      onClick={onClick}
-      style={{
-        width: "100%",
-        padding: `${space.md}px ${space.md}px`,
-        marginBottom: 2,
-        background: "transparent",
-        border: "1px solid transparent",
-        borderRadius: radius.md,
-        display: "flex",
-        alignItems: "center",
-        gap: space.md,
-        cursor: "pointer",
-        textAlign: "left",
-        color: color.text,
-      }}
-      onMouseEnter={(e) => {
-        e.currentTarget.style.background = color.surfaceRaised;
-        e.currentTarget.style.borderColor = color.border;
-      }}
-      onMouseLeave={(e) => {
-        e.currentTarget.style.background = "transparent";
-        e.currentTarget.style.borderColor = "transparent";
-      }}
-    >
-      <span style={{ color: color.textMuted, display: "flex", width: 32, height: 32, alignItems: "center", justifyContent: "center", borderRadius: radius.md, background: color.surfaceRaised, border: `1px solid ${color.border}` }}>{icon}</span>
-      <span style={{ flex: 1, display: "flex", flexDirection: "column", gap: 2 }}>
-        <span style={{ fontSize: fontSize.md, fontWeight: 500 }}>{label}</span>
-        <span style={{ fontSize: fontSize.sm, color: color.textSubtle }}>{hint}</span>
-      </span>
-      <span aria-hidden="true" style={{ color: color.textSubtle, fontSize: fontSize.base }}>›</span>
-    </button>
+    <div onKeyDown={onKeyDown}>
+      <div style={{ position: "relative", padding: `${space.md}px ${space.md}px ${space.xs}px`, color: color.textSubtle }}>
+        <span aria-hidden="true" style={{ position: "absolute", left: 24, top: 22, display: "flex" }}><SearchIcon size={16} /></span>
+        <Input
+          ref={inputRef}
+          data-autofocus
+          data-testid="new-search"
+          type="text"
+          aria-label="What do you need?"
+          aria-describedby={statusId}
+          placeholder="What do you need?"
+          autoComplete="off"
+          spellCheck={false}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onEnter={() => searching && rows[0] && onPick(rows[0].start)}
+          style={{ paddingLeft: 36 }}
+        />
+      </div>
+      <div ref={list} style={{ padding: space.sm }}>
+        {rows.map((r, i) => (
+          <button
+            key={r.testId}
+            type="button"
+            data-testid={r.testId}
+            className="cp-new-row"
+            data-active={(searching && i === 0) || undefined}
+            onClick={() => onPick(r.start)}
+            style={{ width: "100%", height: 40, padding: "0 8px 0 12px", border: 0, borderRadius: radius.lg, display: "flex", alignItems: "center", gap: space.md, cursor: "pointer", textAlign: "left", color: color.text, fontFamily: font.sans }}
+          >
+            <span aria-hidden="true" style={{ width: 20, display: "grid", placeItems: "center", flexShrink: 0, color: color.textMuted }}>{r.icon}</span>
+            <span style={{ fontSize: fontSize.base, fontWeight: weight.medium, whiteSpace: "nowrap" }}>{r.label}</span>
+            <span style={{ flex: 1, minWidth: 0, textAlign: "right", fontSize: fontSize.sm, color: color.textSubtle, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.hint}</span>
+            <span style={{ color: color.textSubtle, display: "flex" }}><ChevronRightIcon size={15} /></span>
+          </button>
+        ))}
+        <div id={statusId} role="status" style={rows.length === 0 ? { padding: "14px 12px 18px", fontSize: fontSize.md, color: color.textMuted, overflowWrap: "anywhere" } : undefined}>
+          {rows.length === 0 && `Nothing found for “${query.trim()}”. Try “repo”, “image” or “postgres”.`}
+        </div>
+      </div>
+    </div>
   );
 }
 
-export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSettings, anchor }: NewServiceMenuProps) {
-  const [step, setStep] = useState<Step>("menu");
+export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSettings, anchor, start }: NewServiceMenuProps) {
+  const [step, setStep] = useState<Step>(start?.step ?? "menu");
   const [repoUrl, setRepoUrl] = useState("");
   const [branch, setBranch] = useState("main");
   const [image, setImage] = useState("");
   const [imageTouched, setImageTouched] = useState(false);
   const [name, setName] = useState("");
   const [nameTouched, setNameTouched] = useState(false);
-  const [database, setDatabase] = useState<Database>("redis");
+  const [database, setDatabase] = useState<Database>(start?.database ?? "redis");
   const [repoTouched, setRepoTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -133,6 +168,7 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
   // next use of the dialog.
   const generation = useRef(0);
   const firstInput = useRef<HTMLInputElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
 
   function reset() {
@@ -162,7 +198,9 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
   const onKeyDown = useDialogFocus(dialogRef, isOpen, close);
 
   useEffect(() => {
-    if (isOpen && step !== "menu" && step !== "detect") setTimeout(() => firstInput.current?.focus(), 50);
+    if (!isOpen || step === "detect") return;
+    const t = setTimeout(() => (step === "menu" ? searchInput : firstInput).current?.focus(), 50);
+    return () => clearTimeout(t);
   }, [isOpen, step]);
 
   if (!isOpen) return null;
@@ -279,7 +317,7 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
   const nameField = (id: string, placeholder: string, idle: string, first = false) => (
     <div style={{ marginBottom: space.xl }}>
       <label style={labelStyle} htmlFor={id}>Name</label>
-      <input
+      <Input
         id={id}
         ref={first ? firstInput : undefined}
         data-testid={id}
@@ -288,10 +326,9 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
         onChange={(e) => setName(e.target.value)}
         onBlur={() => setNameTouched(true)}
         placeholder={placeholder}
-        aria-invalid={nameShown !== null}
+        invalid={nameShown !== null}
         aria-describedby={`${id}-help`}
         disabled={busy || createdId !== null}
-        style={field}
       />
       <div id={`${id}-help`} role={nameShown ? "alert" : undefined} style={nameShown ? problemStyle : helpStyle}>
         {nameShown ?? (nameNote ? <HelpText text={nameNote} /> : idle)}
@@ -300,19 +337,15 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
   );
 
   const footer = (submitTestId: string, label: string, enabled: boolean) => (
-    <div style={{ display: "flex", gap: space.md, justifyContent: "flex-end" }}>
-      <button type="button" onClick={close} style={buttonStyle("secondary")}>
-        Cancel
-      </button>
-      <button type="submit" data-testid={submitTestId} disabled={!enabled} style={buttonStyle("primary", !enabled)}>
-        {label}
-      </button>
+    <div style={{ display: "flex", gap: space.sm, justifyContent: "flex-end" }}>
+      <Button variant="ghost" onClick={close}>Cancel</Button>
+      <Button type="submit" variant="primary" data-testid={submitTestId} disabled={!enabled} loading={busy}>{label}</Button>
     </div>
   );
 
   return (
     <div
-      style={{ position: "fixed", inset: 0, display: "flex", alignItems: "flex-start", justifyContent: anchor ? "flex-end" : "center", paddingTop: anchor ? anchor.top : 100, paddingRight: anchor ? anchor.right : 0, zIndex: 1000, fontFamily: font.sans, background: anchor ? "rgba(0,0,0,0.25)" : "rgba(0,0,0,0.45)" }}
+      style={{ position: "fixed", inset: 0, display: "flex", alignItems: "flex-start", justifyContent: anchor ? "flex-end" : "center", paddingTop: anchor ? anchor.top : 100, paddingRight: anchor ? anchor.right : 0, zIndex: z.dialog, fontFamily: font.sans, color: color.text, background: anchor ? "transparent" : color.scrim }}
       onClick={close}
     >
       <div
@@ -321,29 +354,27 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
         aria-modal="true"
         aria-labelledby="new-service-title"
         data-testid="new-service-menu"
+        className="cp-rise"
         onKeyDown={onKeyDown}
-        style={{ background: color.surface, borderRadius: radius.xl, width: "100%", maxWidth: step === "detect" ? 520 : 440, maxHeight: anchor ? `calc(100vh - ${anchor.top + 16}px)` : "78vh", overflow: "auto", border: `1px solid ${color.border}`, boxShadow: "0 24px 48px rgba(0,0,0,0.5)" }}
+        style={{ background: color.surface, borderRadius: radius.xl, width: "100%", maxWidth: step === "detect" ? 520 : 440, maxHeight: anchor ? `calc(100vh - ${anchor.top + 16}px)` : "78vh", overflow: "auto", border: `1px solid ${color.borderStrong}`, boxShadow: anchor ? shadow.menu : shadow.dialog }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div style={{ padding: `${space.md}px ${space.lg}px`, borderBottom: `1px solid ${color.border}`, display: "flex", alignItems: "center", gap: space.sm }}>
+        <div style={{ padding: title && step !== "detect" ? "10px 10px 10px 8px" : "10px 10px 10px 20px", borderBottom: `1px solid ${color.border}`, display: "flex", alignItems: "center", gap: space.sm }}>
           {title && step !== "detect" && (
-            <button type="button" aria-label="Back" onClick={back} style={iconButton}>
-              ←
-            </button>
+            <IconButton label="Back" tooltipSide="bottom" icon={<span style={{ display: "flex", transform: "rotate(180deg)" }}><ChevronRightIcon size={16} /></span>} onClick={back} />
           )}
           <h2 id="new-service-title" style={{ margin: 0, fontSize: fontSize.base, fontWeight: 600, color: color.text, flex: 1 }}>{title ?? "New service"}</h2>
-          <button type="button" aria-label="Close" onClick={close} style={iconButton}>
-            ×
-          </button>
+          <IconButton label="Close" tooltipSide="bottom" icon={<CloseIcon size={16} />} onClick={close} />
         </div>
 
         {step === "menu" && (
-          <div style={{ padding: space.sm }}>
-            <MenuItem testId="new-repo" icon={GithubIcon} label="GitHub repo" hint="Build a public repository with its Dockerfile or auto-detect." onClick={() => setStep("repo")} />
-            <MenuItem testId="new-image" icon={BoxIcon} label="Docker image" hint="Run a public image from Docker Hub, ghcr.io or another registry." onClick={() => setStep("image")} />
-            <MenuItem testId="new-database" icon={DbIcon} label="Database" hint="PostgreSQL, MySQL, Redis or MongoDB, with a data volume." onClick={() => setStep("database")} />
-            <MenuItem testId="new-empty" icon={EmptyIcon} label="Empty service" hint="Create it now, connect a repository later in Settings." onClick={() => setStep("empty")} />
-          </div>
+          <SourceList
+            inputRef={searchInput}
+            onPick={(to) => {
+              if (to.database) setDatabase(to.database);
+              setStep(to.step);
+            }}
+          />
         )}
 
         {error && step !== "menu" && step !== "detect" && (
@@ -369,7 +400,10 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
                 aria-invalid={repoProblem !== null}
                 aria-describedby="new-repo-url-help"
                 disabled={busy}
-                style={field}
+                // An input method's Enter picks a word; it must not submit.
+                onKeyDown={(e) => e.key === "Enter" && isImeKey(e.nativeEvent) && e.preventDefault()}
+                className="cp-input"
+                style={{ ...field, ...(repoProblem ? { borderColor: color.danger } : {}) }}
               />
               <div id="new-repo-url-help" role={repoProblem ? "alert" : undefined} style={repoProblem ? problemStyle : helpStyle}>
                 {repoProblem ?? REPO_URL_HINT}
@@ -377,7 +411,7 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
             </div>
             <div style={{ marginBottom: space.lg }}>
               <label style={labelStyle} htmlFor="new-repo-branch">Branch</label>
-              <input id="new-repo-branch" data-testid="repo-branch" type="text" value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="main" disabled={busy} style={field} />
+              <Input id="new-repo-branch" data-testid="repo-branch" type="text" value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="main" disabled={busy} />
               <div style={helpStyle}>{HELP_BRANCH}</div>
             </div>
             {nameField("repo-name", derivedRepo ?? "Taken from the repository", "Optional. Empty uses the repository name.")}
@@ -389,7 +423,8 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
           <form onSubmit={submitImage} style={{ padding: space.xl }}>
             <div style={{ marginBottom: space.lg }}>
               <label style={labelStyle} htmlFor="new-image-ref">Image *</label>
-              <input
+              <Input
+                mono
                 id="new-image-ref"
                 ref={firstInput}
                 data-testid="image-ref"
@@ -400,10 +435,9 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
                 placeholder="nginx:alpine"
                 spellCheck={false}
                 autoCapitalize="off"
-                aria-invalid={imageShown !== null}
+                invalid={imageShown !== null}
                 aria-describedby="new-image-ref-help"
                 disabled={busy || createdId !== null}
-                style={monoField}
               />
               <div id="new-image-ref-help" role={imageShown ? "alert" : undefined} style={imageShown ? problemStyle : helpStyle}>
                 {imageShown ?? IMAGE_HINT}
@@ -436,16 +470,23 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
                     disabled={createdId !== null || busy}
                     onClick={() => setDatabase(d.id)}
                     style={{
-                      padding: `${space.md}px ${space.md}px`,
-                      borderRadius: radius.md,
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 10,
+                      height: 44,
+                      padding: "0 12px",
+                      borderRadius: radius.lg,
                       textAlign: "left",
-                      border: `1px solid ${selected ? color.accent : color.border}`,
+                      border: `1px solid ${selected ? color.accent : color.borderStrong}`,
                       background: selected ? color.accentSoft : color.surfaceRaised,
                       color: color.text,
                       cursor: "pointer",
                       fontSize: fontSize.md,
+                      fontWeight: weight.medium,
+                      fontFamily: font.sans,
                     }}
                   >
+                    <span aria-hidden="true" style={{ display: "flex" }}><TypeIcon type={d.id} size={22} /></span>
                     {d.label}
                   </button>
                 );
@@ -486,9 +527,7 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
               }}
             />
             <div style={{ display: "flex", justifyContent: "flex-end" }}>
-              <button type="button" onClick={close} style={buttonStyle("secondary")}>
-                {detectKind === "failed" || detectKind === "error" ? "Close" : "Deploy later"}
-              </button>
+              <Button onClick={close}>{detectKind === "failed" || detectKind === "error" ? "Close" : "Deploy later"}</Button>
             </div>
           </div>
         )}

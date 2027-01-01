@@ -1,15 +1,19 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { apiFetch, logout } from "../lib/api";
+import { apiFetch, humanizeApiError, logout } from "../lib/api";
+import { openGitHub, refreshGitHub, useGitHub } from "../hooks/useGitHub";
 import { color, font, fontSize, layout, radius, weight, z } from "../lib/theme";
 import { AccountMenu } from "./AccountMenu";
-import { ChevronDownIcon, ProjectsIcon, SearchIcon } from "./brand/icons";
+import { ChevronDownIcon, GitHubMark, ProjectsIcon, SearchIcon } from "./brand/icons";
 import { Logo } from "./brand/Logo";
 import { CommandPalette, type Command } from "./CommandPalette";
+import type { LeaveGuard } from "./github/ConnectGitHub";
+import { GitHubAccountsDialog } from "./github/GitHubAccountsDialog";
 import { Kbd } from "./ui/Kbd";
 import { IconButton } from "./ui/IconButton";
 import { Menu, type MenuItem } from "./ui/Menu";
 import { isApple } from "./ui/platform";
+import { useToast } from "./ui/toast";
 import { Tooltip } from "./ui/Tooltip";
 
 export interface Crumb {
@@ -39,6 +43,8 @@ interface AppShellProps {
   status?: string;
   // The ⌘K palette's entries. Without any there is no Search button.
   commands?: Command[];
+  // The page's unsaved-changes guard, for the links that leave the site.
+  leave?: LeaveGuard;
   children: ReactNode;
 }
 
@@ -50,9 +56,13 @@ interface ProjectRef {
 // AppShell frames every signed-in page: a 48 px top bar (mark, crumbs,
 // Search, account), a 52 px icon rail, and the page in an inset rounded
 // <main> that scrolls. The page brings its own <h1> unless a crumb is one.
-export function AppShell({ crumbs, railItems, status, commands = [], children }: AppShellProps) {
+export function AppShell({ crumbs, railItems, status, commands = [], leave = (go) => go(), children }: AppShellProps) {
   const navigate = useNavigate();
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const toast = useToast();
+  const github = useGitHub();
+  const [accountsOpen, setAccountsOpen] = useState(false);
+  useEffect(refreshGitHub, []);
   const hasCommands = commands.length > 0;
 
   useEffect(() => {
@@ -68,6 +78,17 @@ export function AppShell({ crumbs, railItems, status, commands = [], children }:
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [hasCommands]);
+
+  // Nothing about GitHub shows while the server has no GitHub App.
+  const accounts = github.installations;
+  const githubItems: MenuItem[] = !github.configured
+    ? []
+    : accounts.length === 0
+      ? [{
+          id: "github", label: "Connect GitHub", icon: <GitHubMark size={16} />, testId: "account-github",
+          onSelect: () => void openGitHub("install", leave, window.location.pathname).catch((err) => toast({ tone: "danger", title: "Could not open GitHub", detail: humanizeApiError(err) })),
+        }]
+      : [{ id: "github", label: "GitHub accounts", hint: accounts.length === 1 ? `@${accounts[0].accountLogin}` : String(accounts.length), icon: <GitHubMark size={16} />, testId: "account-github", onSelect: () => setAccountsOpen(true) }];
 
   return (
     <div style={{ height: "100vh", display: "flex", flexDirection: "column", background: color.bg, color: color.text, fontFamily: font.sans }}>
@@ -93,7 +114,7 @@ export function AppShell({ crumbs, railItems, status, commands = [], children }:
             <IconButton className="cp-search-icon" label="Search" icon={<SearchIcon size={16} />} aria-haspopup="dialog" tooltipSide="bottom" onClick={() => setPaletteOpen(true)} />
           </>
         )}
-        <AccountMenu onSignOut={() => void logout().finally(() => navigate("/"))} />
+        <AccountMenu extraItems={githubItems} onOpen={refreshGitHub} onSignOut={() => void logout().finally(() => navigate("/"))} />
       </header>
       <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
         <nav aria-label="Main" style={{ width: layout.rail, flexShrink: 0, display: "flex", flexDirection: "column", alignItems: "center", gap: 6, paddingTop: 8 }}>
@@ -104,6 +125,7 @@ export function AppShell({ crumbs, railItems, status, commands = [], children }:
         </main>
       </div>
       <CommandPalette open={paletteOpen} commands={commands} onClose={() => setPaletteOpen(false)} />
+      <GitHubAccountsDialog open={accountsOpen} onClose={() => setAccountsOpen(false)} leave={leave} />
     </div>
   );
 }

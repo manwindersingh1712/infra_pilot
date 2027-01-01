@@ -1,14 +1,17 @@
 import { useId } from "react";
 import { StatusBadge } from "./StatusBadge";
 import { color, font, fontSize } from "../lib/theme";
-import { isLegacyBuildType, isManagedDb } from "../lib/serviceActions";
+import { isLegacyBuildType, isManagedDb, needsRepo } from "../lib/serviceActions";
 import { deploymentHeading } from "../lib/deploymentLabel";
+import { commitByline, githubLinkUrl } from "../lib/github";
+import { useGitHub } from "../hooks/useGitHub";
 import { cardStatus, deployStage, isInProgress } from "../lib/deployStage";
 import { builderBadge, parseDetectResult } from "../lib/detect";
 import { ChevronDownIcon } from "./brand/icons";
 import { Button, Spinner } from "./ui/Button";
 import { IconButton } from "./ui/IconButton";
 import { DeploymentMenu, DeploymentTime, DeploymentTitle } from "./deployments/DeploymentParts";
+import { CommitRef } from "./deployments/CommitRef";
 import { DeploymentNotes } from "./deployments/DeploymentNotes";
 import { FlightTrack } from "./deployments/FlightTrack";
 import type { Deployment, PortAction } from "./deployments/types";
@@ -40,6 +43,10 @@ export function DeploymentStageTracker({ deployment, onViewLogs, serviceType, br
   const status = cardStatus(deployment);
   const stage = deployStage(deployment, serviceType);
   const title = deploymentHeading(deployment, serviceType, branch);
+  // Provenance belongs to GitHub: without it on the server a repo build shows
+  // only what it always did.
+  const withGithub = useGitHub().configured && needsRepo(serviceType);
+  const byline = withGithub ? commitByline(deployment) : "";
   const live = deployment.status === "deployed" && !deployment.stoppedAt;
   const open = onToggle ? isExpanded === true : true;
   const notes = (
@@ -52,10 +59,13 @@ export function DeploymentStageTracker({ deployment, onViewLogs, serviceType, br
       <div style={{ display: "flex", alignItems: "center", gap: 14, padding: compact ? "10px 12px 10px 16px" : "14px 12px 14px 16px" }}>
         <StatusBadge tone={status.tone} label={status.label} icon={isInProgress(deployment.status) ? <Spinner size={11} /> : undefined} style={{ minWidth: 96 }} />
         <div style={{ flex: 1, minWidth: 0 }}>
-          <DeploymentTitle>{title}</DeploymentTitle>
+          <DeploymentTitle>
+            {withGithub ? <CommitRef title={title} sha={deployment.builtCommitSha ?? deployment.commitSha} commitUrl={githubLinkUrl(deployment.commitUrl)} message={deployment.commitMessage ?? null} /> : title}
+          </DeploymentTitle>
           <div style={{ marginTop: 1, fontSize: fontSize.sm, color: color.textSubtle }}>
             <DeploymentTime deployment={deployment} />
             {builder && <> · <span data-testid="deployment-builder">{builder}</span></>}
+            {byline && <> · <span data-testid="deployment-trigger">{byline}</span></>}
           </div>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 4 }}>

@@ -1,0 +1,107 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { ConnectGitHubButton } from "../components/github/ConnectGitHub";
+import { Logo } from "../components/brand/Logo";
+import { Spinner } from "../components/ui/Button";
+import { buttonLinkProps } from "../components/ui/buttonLink";
+import { useToast } from "../components/ui/toast";
+import { noteGitHubStatus, refreshGitHub } from "../hooks/useGitHub";
+import { humanizeApiError } from "../lib/api";
+import { ApiError } from "../lib/errors";
+import { NOTHING_FOUND, callbackView, connectLines, type GitHubConnectResult } from "../lib/github";
+import { callbackParams, clearReturnPath, connectOnce, readReturnPath } from "../lib/githubCallback";
+import { color, font, fontSize, radius, weight } from "../lib/theme";
+
+type Outcome = { result: GitHubConnectResult } | { error: unknown } | null;
+
+// GitHubCallback is where GitHub sends the browser back to after an install
+// or an authorization. A connect with nothing to tell goes straight back to
+// the page it began on; everything else stays and says what happened.
+export function GitHubCallback() {
+  const navigate = useNavigate();
+  const toast = useToast();
+  const [view] = useState(() => callbackView(callbackParams()));
+  const [returnTo] = useState(readReturnPath);
+  const [outcome, setOutcome] = useState<Outcome>(null);
+
+  useEffect(() => {
+    if (view !== "connect") return;
+    let live = true;
+    connectOnce().then(
+      (result) => {
+        if (!live) return;
+        noteGitHubStatus(result);
+        const lines = connectLines(result);
+        if (lines.accounts && lines.skipped.length === 0) {
+          clearReturnPath();
+          toast({ tone: "success", title: `GitHub connected: ${lines.accounts}` });
+          navigate(returnTo, { replace: true });
+        } else setOutcome({ result });
+      },
+      (error) => {
+        if (!live) return;
+        refreshGitHub();
+        setOutcome({ error });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [view, returnTo, navigate, toast]);
+
+  const back = <Link key="back" to={returnTo} replace onClick={clearReturnPath} data-testid="github-back" {...buttonLinkProps("secondary", "lg")}>Back to Infra Pilot</Link>;
+  const button = (kind: "install" | "authorize", label: string) => (
+    <ConnectGitHubButton key={kind} kind={kind} returnTo={returnTo} variant="primary" size="lg" testId={`github-${kind}`}>{label}</ConnectGitHubButton>
+  );
+
+  if (view === "request") {
+    return <Frame title="Waiting for approval" actions={back}>Your organization's owner must approve the Infra Pilot app on GitHub. After that, connect GitHub again.</Frame>;
+  }
+  if (view === "denied") {
+    return <Frame title="GitHub was not connected" actions={[back, button("install", "Connect GitHub")]}>The request was cancelled on GitHub.</Frame>;
+  }
+  if (view === "finish") {
+    return <Frame title="Finish connecting GitHub" actions={[back, button("authorize", "Finish connecting GitHub")]}>GitHub asks you once to confirm your account. Then you come back here.</Frame>;
+  }
+  if (outcome === null) {
+    return <Frame title="Connecting GitHub…"><span style={{ display: "inline-flex", alignItems: "center", gap: 10 }}><Spinner size={16} /> Checking your account with GitHub.</span></Frame>;
+  }
+  if ("error" in outcome) {
+    const code = outcome.error instanceof ApiError ? outcome.error.code : "";
+    // The code is used up, so a new try starts at GitHub.
+    const again = code === "github_not_configured" ? null : button("authorize", code === "github_state_invalid" ? "Finish connecting GitHub" : "Try again");
+    return <Frame title="GitHub was not connected" alert actions={[back, again]}>{humanizeApiError(outcome.error, { github_access_revoked: "GitHub did not accept this connection. Try again." })}</Frame>;
+  }
+  const lines = connectLines(outcome.result);
+  return (
+    <Frame title={lines.connected ? "GitHub connected" : lines.nothing ? "No GitHub account found" : "GitHub was not connected"} actions={lines.connected ? back : [back, button("install", lines.nothing ? "Install on GitHub" : "Open GitHub's install page")]}>
+      {lines.connected && <div data-testid="github-linked">{lines.connected}</div>}
+      {lines.nothing && <div data-testid="github-nothing">{NOTHING_FOUND}</div>}
+      {lines.skipped.length > 0 && (
+        <ul data-testid="github-skipped" style={{ margin: lines.connected ? "12px 0 0" : 0, paddingLeft: 18, color: color.textMuted }}>
+          {lines.skipped.map((s) => <li key={s} style={{ marginTop: 4 }}>{s}</li>)}
+        </ul>
+      )}
+      {lines.connected && lines.skipped.length > 0 && <div style={{ marginTop: 16 }}><ConnectGitHubButton returnTo={returnTo} size="sm" testId="github-install">Open GitHub's install page</ConnectGitHubButton></div>}
+    </Frame>
+  );
+}
+
+// Frame is the page: one card in the middle. Its text is announced when it
+// changes.
+function Frame({ title, alert = false, actions, children }: { title: string; alert?: boolean; actions?: ReactNode; children: ReactNode }) {
+  return (
+    <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column", background: color.bg, color: color.text, fontFamily: font.sans }}>
+      <header style={{ padding: 24 }}><Logo variant="lockup" size={30} /></header>
+      <main style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", padding: "0 24px 120px" }}>
+        <div data-testid="github-callback" style={{ width: "100%", maxWidth: 480, padding: 28, border: `1px solid ${color.border}`, borderRadius: radius.xl, background: color.surface }}>
+          <div role={alert ? "alert" : "status"}>
+            <h1 style={{ margin: 0, fontSize: fontSize.xl, fontWeight: weight.semibold, lineHeight: 1.35 }}>{title}</h1>
+            <div style={{ marginTop: 10, fontSize: fontSize.base, lineHeight: 1.5, color: color.textMuted, overflowWrap: "anywhere" }}>{children}</div>
+          </div>
+          {actions && <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "flex-end", gap: 8, marginTop: 24 }}>{actions}</div>}
+        </div>
+      </main>
+    </div>
+  );
+}

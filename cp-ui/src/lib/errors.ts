@@ -132,12 +132,23 @@ const CODE_MESSAGES: Record<string, string> = {
   name_taken:
     "Another service in this project already has this name, or a name that gives the same private domain. Choose another name.",
   name_reserved: 'The name "shared" is reserved for the project\'s shared variables. Choose another name.',
+  // GitHub (Plan 5 Task 7).
+  github_not_configured: "GitHub is not set up on this server. Use a public repository URL.",
+  github_state_invalid: "This GitHub link expired. Try connecting again.",
+  github_code_invalid: "GitHub's answer expired or was already used. Try connecting again.",
+  github_email_unverified: "Your GitHub account has no verified email address. Verify it on GitHub, then connect again.",
+  github_installation_forbidden: "You cannot connect this GitHub account. Sign in to GitHub as its owner, or as a member of the organization, then try again.",
+  github_installation_linked: "This GitHub account is already connected to another Infra Pilot user.",
+  github_installation_not_found: "This GitHub account is no longer connected to Infra Pilot. Connect it again.",
+  github_repo_not_found: "This repository was not found on GitHub, or Infra Pilot has no access to it.",
+  github_access_revoked: "Infra Pilot can no longer read this repository on GitHub. Reconnect it in Settings > Source.",
+  github_unavailable: "GitHub is not answering right now. Try again in a minute.",
   // Detect and build failure codes (also the [code] tags of [error] log lines).
   detect_failed: "Infra Pilot could not work out how to build this app.",
   invalid_root_directory: "The Root Directory is not valid.",
   invalid_build_source: "The repository or branch is not valid.",
   repo_unreachable:
-    "The repository could not be reached. Check the repository URL and branch: Infra Pilot builds public repositories on public Git hosts such as GitHub or GitLab.",
+    "Repository not found, or it is private. Check the URL and branch; a private repository must be connected through GitHub.",
   repo_host_forbidden:
     "The repository host was not found or is not allowed. Check the repository URL; use a public Git host such as GitHub or GitLab.",
   repo_too_large: "The repository is too large to build. Remove large files or set a Root Directory.",
@@ -180,6 +191,12 @@ export function rateLimitMessage(retryAfter?: number): string {
   return `Too many requests. Wait about ${n} ${n === 1 ? "second" : "seconds"} and try again.`;
 }
 
+// The github_unavailable sentence; a rate limit can last up to an hour.
+function githubUnavailableMessage(retryAfter?: number): string {
+  if (retryAfter === undefined || retryAfter < 90) return CODE_MESSAGES.github_unavailable;
+  return `GitHub is not answering right now. Try again in about ${Math.ceil(retryAfter / 60)} minutes.`;
+}
+
 // humanizeApiError turns any thrown value into text a user can act on.
 // `overrides` lets a call site give a code a more specific message (for
 // example invalid_request in the create-project dialog).
@@ -206,6 +223,7 @@ export function humanizeApiError(err: unknown, overrides: Record<string, string>
     if (err.code && Object.hasOwn(overrides, err.code)) return overrides[err.code];
     if (base && Object.hasOwn(overrides, base)) return overrides[base];
     if (base === "too_many_requests") return rateLimitMessage(err.retryAfter);
+    if (base === "github_unavailable") return githubUnavailableMessage(err.retryAfter);
     const known = codeMessage(err.code);
     if (known !== null) return known;
     if (Object.hasOwn(STATUS_MESSAGES, err.status)) return STATUS_MESSAGES[err.status];

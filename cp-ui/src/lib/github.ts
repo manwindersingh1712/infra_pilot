@@ -1,0 +1,275 @@
+// Pure helpers of the GitHub screens (Plan 5 Task 7) and the JSON of the
+// GitHub routes. No DOM, no React, no import.meta: node runs them in
+// scripts/checks/github.ts.
+import { ApiError } from "./errors.ts";
+import { relativeTime } from "./relativeTime.ts";
+
+export interface GitHubInstallation {
+  installationId: number;
+  accountLogin: string;
+  accountType: string;
+  suspended: boolean;
+  linkedByLogin: string;
+  manageUrl: string;
+}
+
+// GET /github/status. Both links carry a one-time state that lives 10
+// minutes, so they are fetched when they are needed and never rendered.
+export interface GitHubStatus {
+  configured: true;
+  installUrl: string;
+  authorizeUrl: string;
+  installations: GitHubInstallation[];
+}
+
+// POST /github/installations.
+export interface GitHubConnectResult extends GitHubStatus {
+  linked: number[];
+  skipped: { installationId: number; accountLogin: string; reason: string }[];
+}
+
+export interface GitHubRepo {
+  id: number;
+  fullName: string;
+  private: boolean;
+  defaultBranch: string;
+  pushedAt: string | null;
+  archived: boolean;
+  // A hint; only the branches answer's empty is exact.
+  empty: boolean;
+}
+
+export interface GitHubRepoPage {
+  repos: GitHubRepo[];
+  hasNext: boolean;
+  truncated: boolean;
+}
+
+export interface GitHubBranchPage {
+  branches: string[];
+  defaultBranch: string | null;
+  hasNext: boolean;
+  hiddenBranches: number;
+  empty: boolean;
+  truncated: boolean;
+}
+
+// A service's GitHub link. connected is false when Infra Pilot can no longer
+// read the repository; installationId is null when the access was removed.
+export interface ServiceGithub {
+  installationId: number | null;
+  repoId: number;
+  fullName: string;
+  accountLogin: string | null;
+  connected: boolean;
+}
+
+export interface LastPush {
+  sha: string;
+  outcome: string;
+  deploymentId: string | null;
+  at: string;
+}
+
+const HEX_SHA = /^[0-9a-f]{7,64}$/i;
+
+// shortSha is a commit as deploymentHeading writes it, or "".
+export function shortSha(sha: string | null | undefined): string {
+  const s = sha?.trim() ?? "";
+  return HEX_SHA.test(s) ? s.slice(0, 7).toLowerCase() : "";
+}
+
+export const DEFAULT_RETURN_PATH = "/projects";
+export const CALLBACK_PATH = "/github/callback";
+
+// safeReturnPath is where a finished connect goes back to: a path of this
+// site, and never the callback or a sign-in page. Anything else is /projects.
+export function safeReturnPath(path: string | null | undefined): string {
+  // eslint-disable-next-line no-control-regex
+  if (!path || !path.startsWith("/") || /[\\\u0000-\u0020]/.test(path)) return DEFAULT_RETURN_PATH;
+  const base = "https://same-origin.invalid";
+  let u: URL;
+  try {
+    u = new URL(path, base);
+  } catch {
+    return DEFAULT_RETURN_PATH;
+  }
+  // "/.//evil.com" resolves to the path "//evil.com".
+  if (u.origin !== base || u.pathname.startsWith("//")) return DEFAULT_RETURN_PATH;
+  if (/^\/(github|login|signup)(\/|$)/i.test(u.pathname)) return DEFAULT_RETURN_PATH;
+  return u.pathname + u.search + u.hash;
+}
+
+// githubLinkUrl is url when it is on https://github.com, else null: the
+// browser leaves for no other place.
+export function githubLinkUrl(url: string | null | undefined): string | null {
+  try {
+    const u = new URL(url ?? "");
+    return u.origin === "https://github.com" && u.username === "" && u.password === "" ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+
+export function relativePushed(pushedAt: string | null, now: number): string {
+  const t = pushedAt === null ? "" : relativeTime(pushedAt, now);
+  return t && `pushed ${t}`;
+}
+
+// lastPushText says what the last push did. deployment is the one it started,
+// when the page knows it: the stored outcome stays "queued" for good.
+export function lastPushText(lp: LastPush | null | undefined, deployment?: { status: string; warnings?: string[] | null }): string {
+  if (!lp) return "";
+  const head = `Last push ${shortSha(lp.sha) || "(unknown commit)"}: `;
+  switch (lp.outcome) {
+    case "queued":
+      break;
+    case "skipped_ci":
+      return `${head}not deployed, its commit message asks to skip it (for example [skip ci]).`;
+    case "duplicate_commit":
+      return `${head}not deployed again, an earlier push already deployed this commit. Select Deploy to go back to it.`;
+    case "rate_limited":
+      return `${head}not deployed, too many pushes in 10 minutes. Select Deploy to deploy it.`;
+    case "auto_deploy_off":
+      return `${head}not deployed, auto-deploy was off.`;
+    default:
+      return `${head}not deployed.`;
+  }
+  switch (deployment?.status) {
+    case "queued":
+      return `${head}deployment queued.`;
+    case "building":
+    case "deploying":
+      return `${head}deploying.`;
+    case "deployed":
+      return `${head}deployed.`;
+    case "failed":
+      return deployment.warnings?.some((w) => w.startsWith("Superseded by "))
+        ? `${head}not deployed, a newer deployment replaced it.`
+        : `${head}the deployment failed.`;
+  }
+  return `${head}a deployment was started.`;
+}
+
+// ---- the callback page
+
+export interface CallbackParams {
+  code: string;
+  state: string;
+  installationId: number | null;
+  setupAction: string;
+  error: string;
+}
+
+export function readCallbackParams(search: string): CallbackParams {
+  const q = new URLSearchParams(search);
+  const raw = q.get("installation_id") ?? "";
+  const id = /^[1-9]\d*$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : null;
+  return { code: q.get("code") ?? "", state: q.get("state") ?? "", installationId: id, setupAction: q.get("setup_action") ?? "", error: q.get("error") ?? "" };
+}
+
+// callbackView: "connect" posts the code; "finish" offers the authorize link,
+// because a code without a state (an install that began on GitHub) is never
+// posted (Q4); "request" waits for an organisation owner; "denied" was
+// cancelled on GitHub.
+export function callbackView(p: CallbackParams): "connect" | "finish" | "request" | "denied" {
+  if (p.setupAction === "request") return "request";
+  if (p.error) return "denied";
+  return p.code && p.state ? "connect" : "finish";
+}
+
+const SKIP_TEXTS: Record<string, string> = {
+  linked_elsewhere: "is connected to another Infra Pilot account.",
+  disconnected: "was disconnected here. Connect it from GitHub's install page to bring it back.",
+  not_account_owner: "is not your account. Only its owner can connect it.",
+  unsupported_account: "is a type of GitHub account Infra Pilot cannot use.",
+};
+
+// connectLines is a connect's answer in words: nothing is true when GitHub
+// showed no installation at all.
+export function connectLines(r: GitHubConnectResult): { connected: string | null; accounts: string; skipped: string[]; nothing: boolean } {
+  const logins = r.linked.map((id) => r.installations.find((i) => i.installationId === id)?.accountLogin).filter((l): l is string => !!l);
+  const accounts = logins.map((l) => `@${l}`).join(", ");
+  return {
+    connected: accounts ? `Connected ${accounts}.` : null,
+    accounts,
+    skipped: r.skipped.map((s) => `@${s.accountLogin} ${SKIP_TEXTS[s.reason] ?? "could not be connected."}`),
+    nothing: r.linked.length === 0 && r.skipped.length === 0,
+  };
+}
+
+export const NOTHING_FOUND = "No GitHub installation of Infra Pilot was found for your GitHub account.";
+
+// ---- repositories and services
+
+export function accountTypeLabel(accountType: string): string {
+  return accountType === "User" ? "Personal" : accountType;
+}
+
+// githubRepoName is "owner/name" of an https://github.com URL, as the API
+// reads it (githubRepoName in githubrepos.go), or null.
+export function githubRepoName(repoUrl: string | null | undefined): string | null {
+  let u: URL;
+  try {
+    u = new URL(repoUrl ?? "");
+  } catch {
+    return null;
+  }
+  if (u.origin !== "https://github.com") return null;
+  // new URL resolves "..": a path that changed is not a repository's.
+  if (/\/\.\.?(\/|$)/.test(repoUrl ?? "")) return null;
+  const name = u.pathname.replace(/^\//, "").replace(/\/+$/, "").replace(/(.)\.git$/i, "$1");
+  return /^[A-Za-z0-9_-]+\/[A-Za-z0-9._-]+$/.test(name) ? name : null;
+}
+
+// matchingInstallation is the connected account that owns the repository.
+export function matchingInstallation(repoUrl: string | null | undefined, installations: GitHubInstallation[]): GitHubInstallation | null {
+  const owner = githubRepoName(repoUrl)?.split("/")[0].toLowerCase();
+  return installations.find((i) => i.accountLogin.toLowerCase() === owner) ?? null;
+}
+
+// sourceCardState picks what Settings > Source shows: "linked"; "suspended"
+// and "lost" (Infra Pilot can no longer read the repository); "choose" (no
+// source yet, an account is connected); "linkable" (the repository's owner is
+// connected); "connect" (GitHub first); "none" (not on github.com).
+export type SourceCardState = "linked" | "suspended" | "lost" | "choose" | "linkable" | "connect" | "none";
+
+export function sourceCardState(svc: { repoUrl: string | null; github?: ServiceGithub | null }, installations: GitHubInstallation[]): SourceCardState {
+  if (svc.github) return svc.github.connected ? "linked" : svc.github.installationId === null ? "lost" : "suspended";
+  if (svc.repoUrl === null) return installations.length > 0 ? "choose" : "connect";
+  if (!githubRepoName(svc.repoUrl)) return "none";
+  return matchingInstallation(svc.repoUrl, installations) ? "linkable" : "connect";
+}
+
+// branchChoices are the options of the branch field: the default branch
+// first, the filter applied, and the chosen branch always among them.
+export function branchChoices(branches: string[], defaultBranch: string | null, filter: string, chosen: string): string[] {
+  const q = filter.trim().toLowerCase();
+  const all = [...new Set(defaultBranch === null ? branches : [defaultBranch, ...branches])];
+  const found = all.filter((b) => b.toLowerCase().includes(q));
+  return chosen && !found.includes(chosen) ? [chosen, ...found] : found;
+}
+
+// commitByline says who started a deployment. The author is a GitHub user
+// name or a git name, and the API does not say which, so it gets no "@".
+export function commitByline(d: { trigger?: string; commitAuthor?: string | null }): string {
+  if (d.trigger === "push") return d.commitAuthor ? `Push by ${d.commitAuthor}` : "Push";
+  return d.trigger === "manual" ? "Manual" : "";
+}
+
+// unlinkedNotice is the save message when a new repository URL dropped the
+// service's GitHub link (T4-2), else null.
+export function unlinkedNotice(
+  before: { github?: ServiceGithub | null; autoDeploy?: boolean },
+  after: { github?: ServiceGithub | null },
+  patch: { repoUrl?: unknown },
+): string | null {
+  if (!before.github || after.github || patch.repoUrl === undefined) return null;
+  return `Saved. The new repository is not connected through GitHub${before.autoDeploy ? ", so auto-deploy is off" : ""}. Changes apply to the next deployment.`;
+}
+
+// githubCreateError is the message for a branch the API refused; the create
+// answer names only the field. null: humanizeApiError has the sentence.
+export function githubCreateError(err: unknown): string | null {
+  return err instanceof ApiError && err.status === 400 && err.field === "branch" ? "This branch no longer exists in the repository. Choose another one." : null;
+}

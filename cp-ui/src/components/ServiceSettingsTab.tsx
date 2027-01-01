@@ -6,9 +6,14 @@ import { isLegacyBuildType, isManagedDb } from "../lib/serviceActions";
 import {
   FIELD_LABELS, HELP_BRANCH, HELP_BUILDER, HELP_COMMAND_SECRET, HELP_DOCKERFILE_PATH, HELP_HEALTHCHECK_PATH, HELP_HEALTHCHECK_TIMEOUT,
   HELP_DETECTED_COMMAND, HELP_LEGACY_BUILD_FIELD, HELP_PREDEPLOY, HELP_RESTART, HELP_ROOT_DIRECTORY, HELP_TARGET_PORT, HELP_TARGET_PORT_LEGACY,
-  EMPTY_SERVICE_NOTE, HELP_IMAGE, PREVIEW_SAVED_NOTE, PREVIEW_UNSAVED_NOTE, RESTART_MANAGED, displayValue, formFromService, settingsDiff, settingsError, sourceProblem,
+  EMPTY_SERVICE_GITHUB_NOTE, EMPTY_SERVICE_NOTE, HELP_IMAGE, PREVIEW_SAVED_NOTE, PREVIEW_UNSAVED_NOTE, RESTART_MANAGED, displayValue, formFromService, rebaseForm, settingsDiff, settingsError, sourceProblem,
   type FieldName, type ServiceJSON, type SettingsForm,
 } from "../lib/settings";
+import { unlinkedNotice } from "../lib/github";
+import { useGitHub } from "../hooks/useGitHub";
+import { GitHubSourceCard } from "./github/GitHubSourceCard";
+import type { LeaveGuard } from "./github/ConnectGitHub";
+import type { Deployment } from "./deployments/types";
 import { imageProblem } from "../lib/imageRef";
 import { isImeKey } from "../lib/ime";
 import { SECRET_INPUT_PROPS, color, font, fontSize, noticeStyle, radius, helpStyle, labelStyle } from "../lib/theme";
@@ -69,14 +74,21 @@ interface ServiceSettingsTabProps {
   // unsaved changes, so the panel can ask before it closes.
   onDelete?: () => void;
   onDirtyChange?: (dirty: boolean) => void;
+  // The deployments the panel knows (how the last push ended), and its
+  // unsaved-changes guard for the links to GitHub.
+  deployments?: Deployment[];
+  onLeave?: LeaveGuard;
 }
 
-export function ServiceSettingsTab({ projectId, service, latestBuildInfo, publicUrl, initialPreview, onRenamed, runningSlug, onSlugRenamed, onDelete, onDirtyChange }: ServiceSettingsTabProps) {
+export function ServiceSettingsTab({ projectId, service, latestBuildInfo, publicUrl, initialPreview, onRenamed, runningSlug, onSlugRenamed, onDelete, onDirtyChange, deployments = [], onLeave }: ServiceSettingsTabProps) {
   const [loaded, setLoaded] = useState<ServiceJSON | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [form, setForm] = useState<SettingsForm | null>(null);
   const [saving, setSaving] = useState(false);
+  const githubOn = useGitHub().configured;
+  // A change of the GitHub card is on its way: Save waits for it.
+  const [cardSaving, setCardSaving] = useState(false);
   const [banner, setBanner] = useState<BarMessage | null>(null);
   const [fieldError, setFieldError] = useState<{ field: FieldName; text: string } | null>(null);
   const [preview, setPreview] = useState<DetectResult | null>(initialPreview ?? null);
@@ -194,7 +206,7 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
   }
 
   async function save() {
-    if (!dirty || !form || saving) return;
+    if (!dirty || !form || saving || cardSaving) return;
     const missing = sourceProblem(form, { serviceType: service.serviceType, hadRepo: loaded?.repoUrl != null });
     if (missing) {
       setFieldError(missing);
@@ -212,7 +224,8 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
       setForm(formFromService(updated));
       setPreview(null);
       setPreviewKey((n) => n + 1);
-      setBanner({ tone: "ok", text: "Saved. Changes apply to the next deployment." });
+      // T4-2: another repository's URL drops the GitHub link.
+      setBanner({ tone: "ok", text: (loaded && unlinkedNotice(loaded, updated, patch)) ?? "Saved. Changes apply to the next deployment." });
     } catch (err) {
       if (current.current !== forService) return;
       const fe = settingsError(err);
@@ -363,7 +376,7 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
       bar={
         <ChangeBar
           changes={changes}
-          saving={saving}
+          saving={saving || cardSaving}
           banner={banner}
           fieldNote={fieldError && `${FIELD_LABELS[fieldError.field]}: see the message under the field.`}
           onDiscard={() => {
@@ -387,13 +400,34 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
         </SourceSection>
       ) : (
         <>
-          <SourceSection purpose="The repository this service is built from.">
+          <SourceSection
+            purpose="The repository this service is built from."
+            card={
+              <GitHubSourceCard
+                service={loaded}
+                deployments={deployments}
+                sourceDirty={patch.repoUrl !== undefined || patch.branch !== undefined}
+                leave={onLeave}
+                onSaving={setCardSaving}
+                onChanged={(svc, sourceChanged) => {
+                  const old = formFromService(loaded);
+                  setLoaded(svc);
+                  setForm((f) => (f ? rebaseForm(f, old, formFromService(svc)) : f));
+                  setBanner(null);
+                  if (sourceChanged) {
+                    setPreview(null);
+                    setPreviewKey((n) => n + 1);
+                  }
+                }}
+              />
+            }
+          >
             {emptySource && (
               <div role="note" data-testid="settings-empty-source" style={noticeStyle("info")}>
-                {EMPTY_SERVICE_NOTE}
+                {githubOn ? EMPTY_SERVICE_GITHUB_NOTE : EMPTY_SERVICE_NOTE}
               </div>
             )}
-            {field("repoUrl", { placeholder: "https://github.com/user/repo", help: ["Public https:// URLs only"] })}
+            {field("repoUrl", { placeholder: "https://github.com/user/repo", help: [loaded.github ? "Another repository's URL disconnects this service from GitHub and turns auto-deploy off." : "Public https:// URLs only"] })}
             {field("branch", { placeholder: "main", help: [HELP_BRANCH] })}
             {field("rootDirectory", { placeholder: "(repository root)", mono: true, help: [HELP_ROOT_DIRECTORY] })}
             {emptySource && notes}

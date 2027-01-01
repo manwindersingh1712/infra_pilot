@@ -7,7 +7,7 @@ import {
 import "@xyflow/react/dist/style.css";
 import { AppShell } from "../components/AppShell";
 import { EmptyArt } from "../components/brand/EmptyArt";
-import { ArrangeIcon, BracesIcon, CanvasIcon, CopyIcon, DatabaseIcon, EmptyServiceIcon, FitIcon, GitHubMark, ImageIcon, PlusIcon, ProjectsIcon, SignOutIcon } from "../components/brand/icons";
+import { ArrangeIcon, BracesIcon, CanvasIcon, CopyIcon, DatabaseIcon, EmptyServiceIcon, FitIcon, GitHubMark, ImageIcon, LinkIcon, PlusIcon, ProjectsIcon, SignOutIcon } from "../components/brand/icons";
 import { CanvasControls } from "../components/canvas/CanvasControls";
 import { CanvasSkeleton } from "../components/canvas/CanvasSkeleton";
 import { ChartGrid, CompassRose } from "../components/canvas/ChartBackground";
@@ -16,6 +16,7 @@ import { SuggestionCard } from "../components/canvas/SuggestionCard";
 import { usePageVisible } from "../components/canvas/usePageVisible";
 import type { Command } from "../components/CommandPalette";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { useGitHub } from "../hooks/useGitHub";
 import { NewServiceMenu, type NewServiceStart } from "../components/NewServiceMenu";
 import { ServiceDetailsPanel, type PanelTab } from "../components/ServiceDetailsPanel";
 import { ServiceNode, type ServiceNodeType } from "../components/ServiceNode";
@@ -88,6 +89,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   const [menuStart, setMenuStart] = useState<{ key: number; start?: NewServiceStart }>({ key: 0 });
   const [selectedService, setSelectedService] = useState<Service | null>(null);
   const flowRef = useRef<ReactFlowInstance<ServiceNodeType, FlightEdgeType> | null>(null);
+  const github = useGitHub();
   const addButton = useRef<HTMLButtonElement>(null);
   const [addAnchor, setAddAnchor] = useState<{ top: number; right: number } | undefined>(undefined);
   const panelLeave = useRef<((go: () => void) => void) | null>(null);
@@ -576,7 +578,8 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   // appears: a mistyped Enter changes nothing that runs.
   const commands: Command[] = [
     ...services.map((s): Command => ({ id: `open-${s.id}`, group: "Services", label: s.name, hint: serviceTypeLabel(s.serviceType), keywords: [serviceTypeLabel(s.serviceType), s.serviceType], icon: <TypeIcon type={s.serviceType} size={20} />, run: () => void openServicePanel(s.id) })),
-    { id: "new-repo", group: "Create", label: "New service from a GitHub repo", keywords: ["create", "add", "repository", "deploy"], icon: <GitHubMark size={18} />, run: () => openMenu({ step: "repo" }) },
+    ...(github.configured ? [{ id: "new-github", group: "Create", label: "New service from a GitHub repository", keywords: ["create", "add", "repo", "deploy"], icon: <GitHubMark size={18} />, run: () => openMenu({ step: "github" }) } satisfies Command] : []),
+    { id: "new-repo", group: "Create", label: "New service from a public Git URL", keywords: ["create", "add", "repository", "github", "gitlab", "deploy"], icon: <LinkIcon size={18} />, run: () => openMenu({ step: "repo" }) },
     { id: "new-image", group: "Create", label: "New service from a Docker image", keywords: ["create", "add", "container"], icon: <ImageIcon size={18} />, run: () => openMenu({ step: "image" }) },
     { id: "new-database", group: "Create", label: "New database", keywords: ["create", "add"], icon: <DatabaseIcon size={18} />, run: () => openMenu({ step: "database" }) },
     { id: "new-empty", group: "Create", label: "New empty service", keywords: ["create", "add"], icon: <EmptyServiceIcon size={18} />, run: () => openMenu({ step: "empty" }) },
@@ -602,6 +605,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
 
   const shell = (content: ReactNode) => (
     <AppShell
+      leave={leavePanel}
       crumbs={[{ label: projectName || (error ? "Project" : "Loading…"), heading: !error, projectId }]}
       railItems={[
         { id: "canvas", label: "Canvas", icon: <CanvasIcon />, href: `/projects/${projectId}`, current: true },
@@ -738,6 +742,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
         projectId={projectId}
         isOpen={isCreateModalOpen}
         anchor={addAnchor}
+        leave={leavePanel}
         onClose={() => {
           setIsCreateModalOpen(false);
           // A database or an image was created first and deployed after: only

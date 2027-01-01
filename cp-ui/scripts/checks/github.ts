@@ -1,0 +1,192 @@
+// Plan 5 Task 7: the pure helpers of the GitHub screens and the sentences of
+// every error code the GitHub routes can answer.
+import assert from "node:assert/strict";
+import { KNOWN_CODE_TAGS } from "../../src/lib/deployLogs.ts";
+import { deploymentHeading } from "../../src/lib/deploymentLabel.ts";
+import { failedOutcome } from "../../src/lib/detect.ts";
+import { ApiError, codeMessage, humanizeApiError } from "../../src/lib/errors.ts";
+import {
+  accountTypeLabel, branchChoices, callbackView, commitByline, connectLines, githubCreateError, githubLinkUrl, githubRepoName, lastPushText,
+  matchingInstallation, readCallbackParams, relativePushed, safeReturnPath, shortSha, sourceCardState, unlinkedNotice,
+  type GitHubInstallation, type ServiceGithub,
+} from "../../src/lib/github.ts";
+import { formFromService, rebaseForm, settingsDiff, type ServiceJSON } from "../../src/lib/settings.ts";
+import { check } from "./harness.ts";
+
+const SHA = "A1B2C3D4E5F6A1B2C3D4E5F6A1B2C3D4E5F6A1B2";
+const inst = (o: Partial<GitHubInstallation> = {}): GitHubInstallation => ({
+  installationId: 77, accountLogin: "acme", accountType: "Organization", suspended: false, linkedByLogin: "octocat",
+  manageUrl: "https://github.com/organizations/acme/settings/installations/77", ...o,
+});
+const gh = (o: Partial<ServiceGithub> = {}): ServiceGithub => ({ installationId: 77, repoId: 5, fullName: "acme/api", accountLogin: "acme", connected: true, ...o });
+
+await check("shortSha follows deploymentHeading: 7 lower-case hex digits", () => {
+  assert.equal(shortSha(SHA), "a1b2c3d");
+  assert.equal(deploymentHeading({ commitSha: "HEAD", builtCommitSha: SHA }, "app", null), shortSha(SHA));
+  for (const bad of ["main", "", "abc", "g1b2c3d4", null, undefined]) assert.equal(shortSha(bad), "");
+});
+
+await check("safeReturnPath accepts same-origin paths only", () => {
+  assert.equal(safeReturnPath("/projects/x"), "/projects/x");
+  assert.equal(safeReturnPath("/projects/x?a=1#b"), "/projects/x?a=1#b");
+  for (const bad of [
+    "//evil.com", "https://evil.com", "/\\evil.com", "\\/evil.com", "/.//evil.com", "/a/..//evil.com", "/\t/evil.com", "/\n/evil.com", " /projects", "javascript:alert(1)",
+    "projects/x", "", null, undefined, "/github/callback", "/github/callback?code=x", "/GitHub/callback/", "/login", "/signup", "/x/../github/callback",
+  ]) assert.equal(safeReturnPath(bad), "/projects", String(bad));
+});
+
+await check("relativePushed", () => {
+  const now = Date.parse("2027-01-02T12:00:00Z");
+  const at = (ms: number) => new Date(now - ms).toISOString();
+  assert.equal(relativePushed(at(10_000), now), "pushed just now");
+  assert.equal(relativePushed(at(3 * 3_600_000), now), "pushed 3 hours ago");
+  assert.equal(relativePushed(at(-60_000), now), "pushed just now");
+  assert.equal(relativePushed(null, now), "");
+  assert.equal(relativePushed("nonsense", now), "");
+});
+
+await check("lastPushText: every outcome, and the deployment's own state when it is known", () => {
+  const lp = (outcome: string, deploymentId: string | null = null) => ({ sha: SHA, outcome, deploymentId, at: "2027-01-01T00:00:00Z" });
+  assert.equal(lastPushText(null), "");
+  assert.equal(lastPushText(lp("queued", "d1")), "Last push a1b2c3d: a deployment was started.");
+  const st = (status: string, warnings: string[] = []) => lastPushText(lp("queued", "d1"), { status, warnings });
+  assert.equal(st("queued"), "Last push a1b2c3d: deployment queued.");
+  assert.equal(st("building"), "Last push a1b2c3d: deploying.");
+  assert.equal(st("deploying"), "Last push a1b2c3d: deploying.");
+  assert.equal(st("deployed"), "Last push a1b2c3d: deployed.");
+  assert.equal(st("failed"), "Last push a1b2c3d: the deployment failed.");
+  assert.equal(st("failed", ["Superseded by a newer push (b1b2c3d)."]), "Last push a1b2c3d: not deployed, a newer deployment replaced it.");
+  assert.equal(lastPushText(lp("skipped_ci")), "Last push a1b2c3d: not deployed, its commit message asks to skip it (for example [skip ci]).");
+  assert.equal(lastPushText(lp("duplicate_commit")), "Last push a1b2c3d: not deployed again, an earlier push already deployed this commit. Select Deploy to go back to it.");
+  assert.equal(lastPushText(lp("rate_limited")), "Last push a1b2c3d: not deployed, too many pushes in 10 minutes. Select Deploy to deploy it.");
+  assert.equal(lastPushText(lp("auto_deploy_off")), "Last push a1b2c3d: not deployed, auto-deploy was off.");
+  assert.equal(lastPushText(lp("something_new")), "Last push a1b2c3d: not deployed.");
+});
+
+await check("readCallbackParams and callbackView: a code is posted only with its state", () => {
+  const view = (q: string) => callbackView(readCallbackParams(q));
+  assert.deepEqual(readCallbackParams("?code=c&state=s&installation_id=77&setup_action=install"), { code: "c", state: "s", installationId: 77, setupAction: "install", error: "" });
+  assert.equal(view("?code=c&state=s"), "connect");
+  assert.equal(view("?code=c&state=s&installation_id=77&setup_action=install"), "connect");
+  assert.equal(view("?code=c&installation_id=77&setup_action=install"), "finish");
+  assert.equal(view("?code=c&installation_id=77&setup_action=update"), "finish");
+  assert.equal(view("?installation_id=77&state=s"), "finish");
+  assert.equal(view(""), "finish");
+  assert.equal(view("?setup_action=request&state=s"), "request");
+  assert.equal(view("?setup_action=request&code=c&state=s"), "request");
+  assert.equal(view("?error=access_denied&state=s"), "denied");
+  for (const bad of ["0", "-1", "1.5", "1e3", "x", "99999999999999999999", "077"]) assert.equal(readCallbackParams(`?installation_id=${bad}`).installationId, null, bad);
+});
+
+await check("githubLinkUrl: only https://github.com is opened", () => {
+  assert.equal(githubLinkUrl("https://github.com/apps/x/installations/new?state=s"), "https://github.com/apps/x/installations/new?state=s");
+  for (const bad of ["http://github.com/x", "https://github.com.evil.com/", "https://evil.com", "javascript:alert(1)", "//github.com", "https://u@github.com/", "", undefined]) assert.equal(githubLinkUrl(bad), null, String(bad));
+});
+
+await check("connectLines: linked, one sentence per skip reason, and nothing found", () => {
+  const base = { configured: true as const, installUrl: "", authorizeUrl: "", installations: [inst(), inst({ installationId: 78, accountLogin: "octocat", accountType: "User" })] };
+  const skip = (reason: string) => ({ installationId: 9, accountLogin: "x", reason });
+  assert.deepEqual(connectLines({ ...base, linked: [77, 78], skipped: [] }), { connected: "Connected @acme, @octocat.", accounts: "@acme, @octocat", skipped: [], nothing: false });
+  const r = connectLines({ ...base, linked: [77], skipped: ["linked_elsewhere", "disconnected", "not_account_owner", "unsupported_account", "new_reason"].map(skip) });
+  assert.equal(r.connected, "Connected @acme.");
+  assert.deepEqual(r.skipped, [
+    "@x is connected to another Infra Pilot account.",
+    "@x was disconnected here. Connect it from GitHub's install page to bring it back.",
+    "@x is not your account. Only its owner can connect it.",
+    "@x is a type of GitHub account Infra Pilot cannot use.",
+    "@x could not be connected.",
+  ]);
+  const none = connectLines({ ...base, linked: [], skipped: [] });
+  assert.equal(none.nothing, true);
+  assert.equal(none.connected, null);
+  assert.equal(connectLines({ ...base, linked: [], skipped: [skip("disconnected")] }).nothing, false);
+});
+
+await check("githubRepoName and matchingInstallation read the owner of a github.com URL", () => {
+  for (const u of ["https://github.com/Acme/Api", "https://github.com/Acme/Api.git", "https://github.com/Acme/Api/", "https://GitHub.com/Acme/Api", "https://t:***@github.com/Acme/Api"]) assert.equal(githubRepoName(u), "Acme/Api", u);
+  for (const u of ["https://gitlab.com/a/b", "https://github.com/a", "https://github.com/a/b/c", "http://github.com/a/b", "https://github.com.evil.com/a/b", "https://github.com/a/..", "nope", "", null]) assert.equal(githubRepoName(u), null, String(u));
+  assert.equal(matchingInstallation("https://github.com/ACME/api", [inst()])?.installationId, 77);
+  assert.equal(matchingInstallation("https://github.com/other/api", [inst()]), null);
+  assert.equal(matchingInstallation("https://gitlab.com/acme/api", [inst()]), null);
+});
+
+await check("sourceCardState", () => {
+  const svc = (o: object) => ({ serviceType: "app", repoUrl: "https://github.com/acme/api", github: null, ...o });
+  assert.equal(sourceCardState(svc({ github: gh() }), [inst()]), "linked");
+  assert.equal(sourceCardState(svc({ github: gh({ connected: false }) }), [inst({ suspended: true })]), "suspended");
+  assert.equal(sourceCardState(svc({ github: gh({ connected: false, installationId: null, accountLogin: null }) }), [inst()]), "lost");
+  assert.equal(sourceCardState(svc({}), [inst()]), "linkable");
+  assert.equal(sourceCardState(svc({}), []), "connect");
+  assert.equal(sourceCardState(svc({}), [inst({ accountLogin: "other" })]), "connect");
+  assert.equal(sourceCardState(svc({ repoUrl: null }), [inst()]), "choose");
+  assert.equal(sourceCardState(svc({ repoUrl: null }), []), "connect");
+  assert.equal(sourceCardState(svc({ repoUrl: "https://gitlab.com/a/b" }), [inst()]), "none");
+});
+
+await check("branchChoices: default first, kept choice, filter, no duplicate", () => {
+  const all = ["a", "feature/x", "main"];
+  assert.deepEqual(branchChoices(all, "main", "", ""), ["main", "a", "feature/x"]);
+  assert.deepEqual(branchChoices(all, "trunk", "", ""), ["trunk", "a", "feature/x", "main"]);
+  assert.deepEqual(branchChoices(all, null, "FEAT", ""), ["feature/x"]);
+  assert.deepEqual(branchChoices(all, "main", "feat", "a"), ["a", "feature/x"]);
+  assert.deepEqual(branchChoices([...all, "a"], null, "", ""), all);
+});
+
+await check("commitByline: who started the deployment", () => {
+  assert.equal(commitByline({ trigger: "push", commitAuthor: "octocat" }), "Push by octocat");
+  assert.equal(commitByline({ trigger: "push", commitAuthor: null }), "Push");
+  assert.equal(commitByline({ trigger: "manual", commitAuthor: null }), "Manual");
+  assert.equal(commitByline({}), "");
+  assert.equal(accountTypeLabel("User"), "Personal");
+  assert.equal(accountTypeLabel("Organization"), "Organization");
+});
+
+await check("unlinkedNotice: only when a save of the URL dropped the link", () => {
+  const before = { github: gh(), autoDeploy: true };
+  const text = "Saved. The new repository is not connected through GitHub, so auto-deploy is off. Changes apply to the next deployment.";
+  assert.equal(unlinkedNotice(before, { github: null }, { repoUrl: "https://github.com/a/b" }), text);
+  assert.equal(unlinkedNotice({ ...before, autoDeploy: false }, { github: null }, { repoUrl: "x" }), "Saved. The new repository is not connected through GitHub. Changes apply to the next deployment.");
+  assert.equal(unlinkedNotice(before, { github: gh() }, { repoUrl: "x" }), null);
+  assert.equal(unlinkedNotice(before, { github: null }, {}), null);
+  assert.equal(unlinkedNotice({ github: null, autoDeploy: false }, { github: null }, { repoUrl: "x" }), null);
+});
+
+await check("rebaseForm takes the server's new values and keeps the user's edits", () => {
+  const svc: ServiceJSON = {
+    id: "s", projectId: "p", name: "n", serviceType: "app", repoUrl: null, branch: "main",
+    settings: { rootDirectory: null, builder: null, dockerfilePath: null, buildCommand: null, startCommand: null, preDeployCommand: null, healthcheckPath: null, healthcheckTimeout: null, restartPolicy: "on_failure", restartMaxRetries: 10, targetPort: null },
+  };
+  const before = formFromService(svc);
+  const next = formFromService({ ...svc, repoUrl: "https://github.com/acme/api", branch: "dev" });
+  const form = rebaseForm({ ...before, startCommand: "npm start" }, before, next);
+  assert.equal(form.repoUrl, "https://github.com/acme/api");
+  assert.equal(form.branch, "dev");
+  assert.deepEqual(settingsDiff(next, form), { startCommand: "npm start" });
+});
+
+await check("every GitHub error code has its own sentence", () => {
+  const codes = [
+    "github_not_configured", "github_state_invalid", "github_code_invalid", "github_email_unverified", "github_installation_forbidden",
+    "github_installation_linked", "github_installation_not_found", "github_repo_not_found", "github_access_revoked", "github_unavailable",
+  ];
+  const texts = codes.map((c) => codeMessage(c));
+  for (const [i, t] of texts.entries()) assert.ok(t && /^[A-Z].*\.$/.test(t) && !t.includes("_"), codes[i]);
+  assert.equal(new Set(texts).size, codes.length);
+  assert.equal(codeMessage("github_state_invalid"), "This GitHub link expired. Try connecting again.");
+  assert.equal(codeMessage("github_installation_linked"), "This GitHub account is already connected to another Infra Pilot user.");
+  assert.equal(humanizeApiError(new ApiError(503, "github_unavailable")), "GitHub is not answering right now. Try again in a minute.");
+  assert.equal(humanizeApiError(new ApiError(503, "github_unavailable", 30)), "GitHub is not answering right now. Try again in a minute.");
+  assert.equal(humanizeApiError(new ApiError(503, "github_unavailable", 1500)), "GitHub is not answering right now. Try again in about 25 minutes.");
+  assert.equal(codeMessage("repo_unreachable"), "Repository not found, or it is private. Check the URL and branch; a private repository must be connected through GitHub.");
+  for (const c of ["github_access_revoked", "github_unavailable"]) {
+    assert.ok(KNOWN_CODE_TAGS.has(c), c);
+    assert.deepEqual(failedOutcome(c), { kind: "failed", code: c, title: codeMessage(c), hints: [] });
+  }
+});
+
+await check("githubCreateError: the branch answer carries no message", () => {
+  assert.equal(githubCreateError(new ApiError(400, "invalid_request", undefined, "branch")), "This branch no longer exists in the repository. Choose another one.");
+  assert.equal(githubCreateError(new ApiError(400, "invalid_settings", undefined, "branch", "branch does not exist in this repository")), "This branch no longer exists in the repository. Choose another one.");
+  assert.equal(githubCreateError(new ApiError(400, "invalid_request")), null);
+  assert.equal(githubCreateError(new ApiError(404, "github_repo_not_found")), null);
+});

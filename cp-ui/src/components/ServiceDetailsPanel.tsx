@@ -430,6 +430,8 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService,
               onRenamed={onRenamed}
               onDelete={() => setDeleteOpen(true)}
               onDirtyChange={setSettingsDirty}
+              deployments={own}
+              onLeave={leave}
               runningSlug={pendingRunningSlug(renames[service.id], own)}
               onSlugRenamed={(oldSlug) => setRenames((prev) => ({ ...prev, [service.id]: noteRename(prev[service.id], oldSlug, loaded ? own : null, Date.now()) }))}
             />

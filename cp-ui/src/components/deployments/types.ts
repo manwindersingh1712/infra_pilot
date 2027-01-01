@@ -16,6 +16,11 @@ export interface Deployment {
   builder?: string | null;
   buildInfo?: unknown;
   warnings?: string[] | null;
+  // Plan 5: what started it ("manual" or "push"), and a push's commit.
+  trigger?: string;
+  commitMessage?: string | null;
+  commitAuthor?: string | null;
+  commitUrl?: string | null;
 }
 
 // The state of the "Set Target port to <p>" button on a discovery warning

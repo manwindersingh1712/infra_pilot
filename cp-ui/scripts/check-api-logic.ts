@@ -7,6 +7,7 @@ import "./checks/pages.ts";
 import "./checks/canvas.ts";
 import "./checks/config.ts";
 import "./checks/deployments.ts";
+import "./checks/github.ts";
 import { readFileSync } from "node:fs";
 import { refreshSession, withStorageLock, type RefreshCallResult, type RefreshDeps } from "../src/lib/refresh.ts";
 import { isValidProjectName, projectNameTooLong } from "../src/lib/projectName.ts";
@@ -1109,9 +1110,9 @@ await check("humanizeApiError matches the code before ':' and knows the Plan 4 c
   assert.ok(!/\d/.test(humanizeApiError(new ApiError(418, "build_failed"))));
   // The host-not-found and host-forbidden cases share one sentence (ruling 4).
   assert.ok(humanizeApiError(new ApiError(418, "repo_host_forbidden")).startsWith("The repository host was not found or is not allowed."));
-  // repo_unreachable names no cause, so it never contradicts the hint below it (Product D1).
+  // repo_unreachable: the sentence the build log uses too (Plan 5 Task 7).
   assert.equal(humanizeApiError(new ApiError(418, "repo_unreachable")),
-    "The repository could not be reached. Check the repository URL and branch: Infra Pilot builds public repositories on public Git hosts such as GitHub or GitLab.");
+    "Repository not found, or it is private. Check the URL and branch; a private repository must be connected through GitHub.");
 });
 
 // ---- detect

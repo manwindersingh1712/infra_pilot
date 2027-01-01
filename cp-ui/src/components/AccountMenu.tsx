@@ -6,7 +6,7 @@ import { Menu, type MenuItem } from "./ui/Menu";
 // AccountMenu (ui-polish next step 5, D4) is the header's account button on
 // every signed-in page: the user's initial, and a menu with their email and
 // Sign out. extraItems is a group between the two (GitHub, Plan 5 Task 7).
-export function AccountMenu({ onSignOut, extraItems = [] }: { onSignOut: () => void; extraItems?: MenuItem[] }) {
+export function AccountMenu({ onSignOut, onOpen, extraItems = [] }: { onSignOut: () => void; onOpen?: () => void; extraItems?: MenuItem[] }) {
   const email = getUserEmail();
   const initial = (Array.from(email.trim())[0] ?? "?").toUpperCase();
   return (
@@ -14,6 +14,7 @@ export function AccountMenu({ onSignOut, extraItems = [] }: { onSignOut: () => v
       label="Account"
       align="end"
       width={220}
+      onOpen={onOpen}
       trigger={(props) => (
         <button
           {...props}

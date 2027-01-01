@@ -3,6 +3,7 @@
 // derived service name and the help texts. No DOM, no React, no import.meta:
 // node runs them in scripts/check-api-logic.ts.
 import { ApiError } from "./errors.ts";
+import type { LastPush, ServiceGithub } from "./github.ts";
 
 export interface ServiceSettingsJSON {
   rootDirectory: string | null;
@@ -30,6 +31,10 @@ export interface ServiceJSON {
   repoUrl: string | null;
   branch: string;
   settings: ServiceSettingsJSON;
+  // Plan 5: null while the service is not linked to a GitHub repository.
+  github?: ServiceGithub | null;
+  autoDeploy?: boolean;
+  lastPush?: LastPush | null;
 }
 
 // The form fields, in the order of the tab. Every value is a string while
@@ -43,6 +48,12 @@ export const CHOICE_FIELDS = ["builder", "restartPolicy"] as const;
 export type FieldName = (typeof TEXT_FIELDS)[number] | (typeof NUMBER_FIELDS)[number] | (typeof CHOICE_FIELDS)[number];
 export type SettingsForm = Record<FieldName, string>;
 export type SettingsPatch = Partial<Record<FieldName, string | number | null>>;
+// The GitHub keys of the same PATCH (Plan 5 Task 4): null unlinks; branch only
+// for a service without a repository.
+export interface GithubPatch {
+  github?: { installationId: number; repoId: number; branch?: string } | null;
+  autoDeploy?: boolean;
+}
 
 export const FIELD_LABELS: Record<FieldName, string> = {
   image: "Image",
@@ -124,6 +135,14 @@ export function settingsDiff(before: SettingsForm, after: SettingsForm, readOnly
 
 // FieldError is where a 400 invalid_settings answer goes: under a field, or
 // (field "" or unknown) in the form's banner.
+// rebaseForm moves a form onto a newer copy of the service: the fields the
+// user did not touch take the new values, edits stay.
+export function rebaseForm(form: SettingsForm, before: SettingsForm, next: SettingsForm): SettingsForm {
+  const out = { ...form };
+  for (const k of Object.keys(next) as FieldName[]) if (form[k] === before[k]) out[k] = next[k];
+  return out;
+}
+
 export interface FieldError {
   field: FieldName | null;
   text: string;
@@ -295,4 +314,5 @@ export function sourceProblem(
 export const HELP_IMAGE =
   "A public image, for example nginx:alpine or ghcr.io/owner/app:1.2. Each deploy pulls it again and runs it pinned to the digest it got, so a new push to the same tag is picked up on the next deploy. Private registries are not supported yet.";
 // HELP_EMPTY_SOURCE: an empty service before it has a repository.
+export const EMPTY_SERVICE_GITHUB_NOTE = "This service has no source yet. Choose a GitHub repository, or enter a public repository URL and Save. Then deploy.";
 export const EMPTY_SERVICE_NOTE = "This service has no source yet. Enter a public repository URL and Save, then deploy.";

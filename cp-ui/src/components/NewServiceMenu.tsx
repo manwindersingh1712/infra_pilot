@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
-import { createService, deployService, humanizeApiError } from "../lib/api";
+import { createService, deployService, humanizeApiError, updateSettings } from "../lib/api";
 import { ApiError } from "../lib/errors";
+import { githubCreateError } from "../lib/github";
 import { NAME_TOO_SHORT, nameTakenMessage, nameProblem as serviceNameProblem, reservedProblem, svcFallbackNote } from "../lib/serviceName";
 import { serviceTypeLabel } from "../lib/serviceActions";
 import { REPO_URL_GENERIC_MESSAGE, REPO_URL_HINT, repoUrlProblem } from "../lib/repoUrl";
@@ -10,7 +11,10 @@ import { moveIndex, rankCommands } from "../lib/commands";
 import { isImeKey } from "../lib/ime";
 import { SECRET_INPUT_PROPS, color, font, fontSize, helpStyle, inputStyle, labelStyle, noticeStyle, radius, shadow, space, weight, z } from "../lib/theme";
 import { useDialogFocus } from "../hooks/useDialogFocus";
-import { ChevronRightIcon, CloseIcon, DatabaseIcon, EmptyServiceIcon, GitHubMark, ImageIcon, SearchIcon } from "./brand/icons";
+import { refreshGitHub, useGitHub } from "../hooks/useGitHub";
+import type { LeaveGuard } from "./github/ConnectGitHub";
+import { GitHubRepoPicker, type PickedRepo, type RepoChoice } from "./github/GitHubRepoPicker";
+import { ChevronRightIcon, CloseIcon, DatabaseIcon, EmptyServiceIcon, GitHubMark, ImageIcon, LinkIcon, SearchIcon } from "./brand/icons";
 import { TypeIcon } from "./TypeIcon";
 import { Button } from "./ui/Button";
 import { IconButton } from "./ui/IconButton";
@@ -19,19 +23,21 @@ import { DetectCard } from "./DetectCard";
 import { HelpText } from "./HelpText";
 import type { DetectResult } from "../lib/detect";
 
-// The New menu (Plan 4 Task 12, Railway-like): GitHub repo, Docker image,
-// Database, Empty service. A repo creates an app service and shows the detect
+// The New menu (Plan 4 Task 12, Railway-like): GitHub repository (Plan 5,
+// only while the server has a GitHub App), Public Git URL, Docker image,
+// Database, Empty service. A repository of a connected account is created and
+// deployed at once; a public URL creates an app service and shows the detect
 // card (Deploy from there); a database and a Docker image (P2-7) are created
 // and deployed at once; an empty service (P2-7: an app without a repo yet)
 // is created and opens its Settings, where the repository is entered.
 // The search on top finds a source, or a database by its name.
 
-type Step = "menu" | "repo" | "image" | "database" | "empty" | "detect";
+type Step = "menu" | "github" | "repo" | "image" | "database" | "empty" | "detect";
 type Database = "postgres" | "mysql" | "redis" | "mongodb";
 
 // Where the menu opens (the command palette goes straight to a form).
 export interface NewServiceStart {
-  step: "repo" | "image" | "database" | "empty";
+  step: "github" | "repo" | "image" | "database" | "empty";
   database?: Database;
 }
 
@@ -47,13 +53,16 @@ interface NewServiceMenuProps {
   anchor?: { top: number; right: number };
   // Read once, when the component is mounted (give it a new key per opening).
   start?: NewServiceStart;
+  // The page's unsaved-changes guard, for the links to GitHub.
+  leave?: LeaveGuard;
 }
 
 const DATABASES = (["postgres", "mysql", "redis", "mongodb"] as const satisfies readonly Database[]).map((id) => ({ id, label: serviceTypeLabel(id) }));
 
 const TITLES: Record<Step, string | null> = {
   menu: null,
-  repo: "GitHub repo",
+  github: "GitHub repository",
+  repo: "Public Git URL",
   image: "Docker image",
   database: "Database",
   empty: "Empty service",
@@ -75,7 +84,8 @@ interface Row {
 
 // The rows of the first step. A database has its own row once it is searched.
 const ROWS: Row[] = [
-  { testId: "new-repo", label: "GitHub repo", hint: "Dockerfile or auto-detect", keywords: ["repository", "git", "source", "app"], icon: <GitHubMark size={18} />, start: { step: "repo" } },
+  { testId: "new-github", label: "GitHub repository", hint: "Private too, deploys on push", keywords: ["repo", "git", "source", "app"], icon: <GitHubMark size={18} />, start: { step: "github" } },
+  { testId: "new-repo", label: "Public Git URL", hint: "Dockerfile or auto-detect", keywords: ["repository", "github", "gitlab", "source", "app"], icon: <LinkIcon size={18} />, start: { step: "repo" } },
   { testId: "new-image", label: "Docker image", hint: "Docker Hub, ghcr.io, …", keywords: ["container", "registry", "ghcr"], icon: <ImageIcon size={18} />, start: { step: "image" } },
   { testId: "new-database", label: "Database", hint: "PostgreSQL, MySQL, Redis, MongoDB", keywords: ["sql", "storage"], icon: <DatabaseIcon size={18} />, start: { step: "database" } },
   { testId: "new-empty", label: "Empty service", hint: "Add a repository later", keywords: ["blank"], icon: <EmptyServiceIcon size={18} />, start: { step: "empty" } },
@@ -85,11 +95,11 @@ const ROWS: Row[] = [
 // SourceList is the first step: a search field over the rows. ArrowDown goes
 // from the field to the rows, ArrowUp back; Enter in the field opens the first
 // match.
-function SourceList({ onPick, inputRef }: { onPick: (start: NewServiceStart) => void; inputRef: React.RefObject<HTMLInputElement | null> }) {
+function SourceList({ onPick, inputRef, github }: { github: boolean; onPick: (start: NewServiceStart) => void; inputRef: React.RefObject<HTMLInputElement | null> }) {
   const [query, setQuery] = useState("");
   const list = useRef<HTMLDivElement>(null);
   const statusId = useId();
-  const rows = rankCommands(ROWS, query);
+  const rows = rankCommands(github ? ROWS : ROWS.filter((r) => r.testId !== "new-github"), query);
   const searching = query.trim() !== "";
 
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
@@ -144,8 +154,10 @@ function SourceList({ onPick, inputRef }: { onPick: (start: NewServiceStart) => 
   );
 }
 
-export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSettings, anchor, start }: NewServiceMenuProps) {
+export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSettings, anchor, start, leave }: NewServiceMenuProps) {
   const [step, setStep] = useState<Step>(start?.step ?? "menu");
+  const github = useGitHub();
+  const [picked, setPicked] = useState<PickedRepo | null>(null);
   const [repoUrl, setRepoUrl] = useState("");
   const [branch, setBranch] = useState("main");
   const [image, setImage] = useState("");
@@ -173,6 +185,7 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
     setNameTouched(false);
     generation.current++;
     setStep("menu");
+    setPicked(null);
     setRepoUrl("");
     setBranch("main");
     setImage("");
@@ -196,7 +209,12 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
   const onKeyDown = useDialogFocus(dialogRef, isOpen, close);
 
   useEffect(() => {
-    if (!isOpen || step === "detect") return;
+    if (isOpen) refreshGitHub();
+  }, [isOpen]);
+
+  useEffect(() => {
+    // The GitHub step places the focus itself.
+    if (!isOpen || step === "detect" || step === "github") return;
     const t = setTimeout(() => (step === "menu" ? searchInput : firstInput).current?.focus(), 50);
     return () => clearTimeout(t);
   }, [isOpen, step]);
@@ -215,7 +233,7 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
   const nameNote = typedName !== "" && nameCheck === null ? svcFallbackNote(name) : null;
   // createError: a 409 for a typed name names the private domain (ruling 4).
   const createError = (err: unknown) =>
-    err instanceof ApiError && err.code === "name_taken" && typedName ? nameTakenMessage(typedName) : humanizeApiError(err);
+    err instanceof ApiError && err.code === "name_taken" && typedName ? nameTakenMessage(typedName) : githubCreateError(err) ?? humanizeApiError(err);
   const derivedRepo = repoUrl.trim() && repoCheck === null ? defaultServiceName(repoUrl) : null;
   const derivedImage = image.trim() && imageCheck === null ? defaultImageName(image) : null;
   const withName = typedName ? { name: typedName } : {};
@@ -236,7 +254,7 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
 
   // createThenDeploy: databases and images are deployed right away; a failed
   // deploy keeps the created service and lets Deploy retry only the deploy.
-  async function createThenDeploy(mine: number, body: () => Parameters<typeof createService>[0], what: string, serviceType: string) {
+  async function createThenDeploy(mine: number, body: () => Parameters<typeof createService>[0], what: string, serviceType: string, prepare?: (id: string) => Promise<unknown>) {
     let id = createdId;
     if (id === null) {
       const svc = await createService(body());
@@ -244,8 +262,14 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
       onCreated(id);
       if (generation.current !== mine) return;
       setCreatedId(id);
+      // The account was disconnected while the service was created.
+      if (svc.github && !svc.github.connected) {
+        setError("The service was created, but its GitHub account was disconnected meanwhile. Close this dialog and reconnect it in the service's Settings > Source.");
+        return;
+      }
     }
     try {
+      await prepare?.(id);
       await deployService(id, serviceType);
     } catch (err) {
       if (generation.current !== mine) return;
@@ -253,6 +277,16 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
       return;
     }
     if (generation.current === mine) close();
+  }
+
+  // A repository of a connected account: auto-deploy starts on with the
+  // service, so an unticked box turns it off before the first deploy.
+  function submitGithub(c: RepoChoice) {
+    setNameTouched(true);
+    if (nameCheck) return;
+    const { installationId, repoId, branch } = c;
+    void run((mine) =>
+      createThenDeploy(mine, () => ({ projectId, github: { installationId, repoId, branch }, ...withName }), "service", "app", c.autoDeploy ? undefined : (id) => updateSettings(id, { autoDeploy: false })));
   }
 
   function submitRepo(e: FormEvent) {
@@ -306,6 +340,10 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
       return;
     }
     setError(null);
+    if (step === "github" && picked) {
+      setPicked(null);
+      return;
+    }
     setStep("menu");
   }
 
@@ -336,7 +374,7 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
 
   const footer = (submitTestId: string, label: string, enabled: boolean) => (
     <div style={{ display: "flex", gap: space.sm, justifyContent: "flex-end" }}>
-      <Button onClick={close}>Cancel</Button>
+      <Button onClick={close}>{createdId === null ? "Cancel" : "Close"}</Button>
       <Button type="submit" variant="primary" data-testid={submitTestId} disabled={!enabled} loading={busy}>{label}</Button>
     </div>
   );
@@ -354,7 +392,7 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
         data-testid="new-service-menu"
         className="cp-rise"
         onKeyDown={onKeyDown}
-        style={{ position: "relative", background: color.surface, borderRadius: radius.xl, width: "100%", maxWidth: step === "detect" ? 520 : 440, maxHeight: anchor ? `calc(100vh - ${anchor.top + 16}px)` : "78vh", overflow: "auto", border: `1px solid ${color.borderStrong}`, boxShadow: anchor ? shadow.menu : shadow.dialog }}
+        style={{ position: "relative", background: color.surface, borderRadius: radius.xl, width: "100%", maxWidth: step === "detect" || step === "github" ? 520 : 440, maxHeight: anchor ? `calc(100vh - ${anchor.top + 16}px)` : "78vh", overflow: "auto", border: `1px solid ${color.borderStrong}`, boxShadow: anchor ? shadow.menu : shadow.dialog }}
         onClick={(e) => e.stopPropagation()}
       >
         <div style={{ padding: title && step !== "detect" ? "10px 10px 10px 8px" : "10px 10px 10px 20px", borderBottom: `1px solid ${color.border}`, display: "flex", alignItems: "center", gap: space.sm }}>
@@ -367,6 +405,7 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
 
         {step === "menu" && (
           <SourceList
+            github={github.configured}
             inputRef={searchInput}
             onPick={(to) => {
               if (to.database) setDatabase(to.database);
@@ -379,6 +418,24 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
           <div role="alert" style={{ ...noticeStyle("error"), margin: `${space.lg}px ${space.xl}px 0` }}>
             {error}
           </div>
+        )}
+
+        {step === "github" && (
+          <GitHubRepoPicker
+            picked={picked}
+            onPick={(p) => {
+              setPicked(p);
+              setError(null);
+            }}
+            leave={leave}
+            autoDeployDefault
+            busy={busy}
+            locked={createdId !== null}
+            onSubmit={submitGithub}
+            submit={(ready) => footer("github-create", busy ? (createdId ? "Deploying…" : "Creating…") : "Deploy", ready && !busy && nameCheck === null)}
+          >
+            <div style={{ marginBottom: -space.xl }}>{nameField("github-name", picked ? defaultServiceName(picked.repo.fullName) : "", "Optional. Empty uses the repository name.")}</div>
+          </GitHubRepoPicker>
         )}
 
         {step === "repo" && (
@@ -498,7 +555,7 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
         {step === "empty" && (
           <form onSubmit={submitEmpty} style={{ padding: space.xl }}>
             <p style={{ ...helpStyle, marginTop: 0, marginBottom: space.lg }}>
-              An empty service has no source yet. After it is created, its Settings open: enter a public repository URL there, save, then deploy.
+              An empty service has no source yet. After it is created, its Settings open: {github.configured ? "choose a GitHub repository or enter a public repository URL there" : "enter a public repository URL there, save"}, then deploy.
             </p>
             {nameField("empty-name", "app", "Optional. Empty names it app.", true)}
             {footer("empty-create", busy ? "Creating…" : "Create", !busy && nameCheck === null)}

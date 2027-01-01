@@ -10,9 +10,10 @@ import {
 import { Logo } from "./components/brand/Logo";
 import { EmptyState } from "./components/ui/states";
 import { ToastProvider } from "./components/ui/ToastProvider";
-import { getToken } from "./lib/api";
+import { getToken, setSessionNotice } from "./lib/api";
 import { color, font, space } from "./lib/theme";
 import { LoginPage, SignupPage } from "./pages/AuthPages";
+import { GitHubCallback } from "./pages/GitHubCallback";
 import { LandingPage } from "./pages/LandingPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 import { ProjectCanvasPage } from "./pages/ProjectCanvasPage";
@@ -50,9 +51,10 @@ function MobileCheck() {
 }
 
 // Protected route wrapper
-function ProtectedRoute({ children }: { children: React.ReactNode }) {
+function ProtectedRoute({ children, notice }: { children: React.ReactNode; notice?: string }) {
   const token = getToken();
   if (!token) {
+    if (notice) setSessionNotice(notice);
     return <Navigate to="/login" replace />;
   }
   return <>{children}</>;
@@ -109,6 +111,14 @@ function AppRoutes() {
           element={
             <ProtectedRoute>
               <CanvasRoute />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/github/callback"
+          element={
+            <ProtectedRoute notice="Sign in first, then connect GitHub again.">
+              <GitHubCallback />
             </ProtectedRoute>
           }
         />

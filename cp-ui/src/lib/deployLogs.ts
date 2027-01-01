@@ -37,6 +37,7 @@ export const KNOWN_CODE_TAGS: ReadonlySet<string> = new Set([
   "invalid_build_source", "worker_misconfigured", "repo_unreachable", "build_timeout", "build_failed",
   "push_failed", "clone_failed", "detect_failed", "invalid_root_directory", "repo_too_large", "invalid_port_variable",
   "invalid_target_port", "invalid_spec", "health_check_failed", "predeploy_failed", "builder_removed",
+  "github_access_revoked", "github_unavailable",
 ]);
 
 const SUMMARY_SOURCES: ReadonlySet<string> = new Set(["build", "predeploy", "system"]);

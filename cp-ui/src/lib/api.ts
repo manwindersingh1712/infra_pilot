@@ -1,6 +1,7 @@
 import { ApiError, parseErrorBody, parseRetryAfter, SESSION_EXPIRED_MESSAGE } from "./errors";
 import type { DetectRunJSON } from "./detect";
-import type { ServiceJSON, SettingsPatch } from "./settings";
+import type { GitHubBranchPage, GitHubConnectResult, GitHubRepoPage, GitHubStatus } from "./github";
+import type { GithubPatch, ServiceJSON, SettingsPatch } from "./settings";
 import { deployRequestBody } from "./serviceActions";
 import { refreshSession, withStorageLock, type RefreshDeps, type RefreshOutcome } from "./refresh";
 
@@ -24,6 +25,14 @@ export function clearSession(): void {
   localStorage.removeItem(ACCESS_KEY);
   localStorage.removeItem(REFRESH_KEY);
   localStorage.removeItem(EMAIL_KEY);
+  for (const fn of sessionEndListeners) fn();
+}
+
+// onSessionEnd: what a page keeps about the signed-in user is dropped with
+// the session.
+const sessionEndListeners = new Set<() => void>();
+export function onSessionEnd(fn: () => void): void {
+  sessionEndListeners.add(fn);
 }
 
 // The signed-in user's email, shown in the account menu (D4). Display only:
@@ -46,6 +55,14 @@ export function readSessionNotice(): string | null {
     return sessionStorage.getItem(NOTICE_KEY);
   } catch {
     return null;
+  }
+}
+
+export function setSessionNotice(text: string): void {
+  try {
+    sessionStorage.setItem(NOTICE_KEY, text);
+  } catch {
+    // storage blocked: the sign-in page shows without it
   }
 }
 
@@ -111,11 +128,7 @@ function refreshOnce(staleAccess: string): Promise<RefreshOutcome> {
 // Forced sign-out: tell the login page why, then leave.
 function expireSession(): never {
   clearSession();
-  try {
-    sessionStorage.setItem(NOTICE_KEY, SESSION_EXPIRED_MESSAGE);
-  } catch {
-    // private mode: the redirect alone is enough
-  }
+  setSessionNotice(SESSION_EXPIRED_MESSAGE);
   if (window.location.pathname !== "/login") window.location.assign("/login");
   throw new ApiError(401, "session_expired");
 }
@@ -184,6 +197,8 @@ export type CreateServiceBody =
   | { projectId: string; repoUrl: string; branch?: string; name?: string }
   | { projectId: string; database: "postgres" | "mysql" | "redis" | "mongodb"; name?: string }
   | { projectId: string; image: string; name?: string }
+  // A repository of a connected GitHub account (Plan 5); auto-deploy starts on.
+  | { projectId: string; github: { installationId: number; repoId: number; branch: string }; name?: string }
   // An empty service (Plan 4 P2-7): an app without a repo yet.
   | { projectId: string; name?: string };
 
@@ -206,11 +221,34 @@ export function renameService(serviceId: string, name: string): Promise<RenameJS
 
 // updateSettings sends a partial settings body (null clears a field). A 400
 // invalid_settings carries the field and message on the ApiError.
-export function updateSettings(serviceId: string, patch: SettingsPatch): Promise<ServiceJSON> {
+export function updateSettings(serviceId: string, patch: SettingsPatch & GithubPatch): Promise<ServiceJSON> {
   return apiFetch<ServiceJSON>(`/services/${encodeURIComponent(serviceId)}/settings`, {
     method: "PATCH",
     body: JSON.stringify(patch),
   });
+}
+
+// ---- GitHub (Plan 5). Every route answers 404 github_not_configured while
+// the integration is off on the server.
+
+export function getGitHubStatus(): Promise<GitHubStatus> {
+  return apiFetch<GitHubStatus>("/github/status");
+}
+
+export function connectGitHub(body: { code: string; state: string; installationId?: number }): Promise<GitHubConnectResult> {
+  return apiFetch<GitHubConnectResult>("/github/installations", { method: "POST", body: JSON.stringify(body) });
+}
+
+export function disconnectGitHub(installationId: number): Promise<void> {
+  return apiFetch<void>(`/github/installations/${installationId}`, { method: "DELETE" });
+}
+
+export function listGitHubRepos(installationId: number, q: string, page: number): Promise<GitHubRepoPage> {
+  return apiFetch<GitHubRepoPage>(`/github/repos?${new URLSearchParams({ installationId: String(installationId), q, page: String(page) })}`);
+}
+
+export function listGitHubBranches(installationId: number, repoId: number, page: number): Promise<GitHubBranchPage> {
+  return apiFetch<GitHubBranchPage>(`/github/repos/${repoId}/branches?${new URLSearchParams({ installationId: String(installationId), page: String(page) })}`);
 }
 
 export function startDetect(serviceId: string): Promise<{ id: string; status: string }> {

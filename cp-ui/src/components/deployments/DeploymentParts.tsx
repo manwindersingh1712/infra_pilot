@@ -10,7 +10,7 @@ import { useNow } from "./useNow";
 import type { Deployment } from "./types";
 
 // DeploymentTitle is the title area of a card, a history row: any node, at
-// most two lines (Plan 5 Task 7 puts the branch, commit and author here).
+// most two lines (CommitRef puts a push's commit message on the second).
 export function DeploymentTitle({ children }: { children: ReactNode }) {
   return (
     <div style={{ fontSize: fontSize.base, fontWeight: weight.medium, lineHeight: 1.4, color: color.text, overflow: "hidden", display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: 2, overflowWrap: "anywhere" }}>

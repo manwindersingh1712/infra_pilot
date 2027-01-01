@@ -607,3 +607,8 @@ PROD-1 and the Fit View half of PROD-2 are fixed before the push (gate condition
 - **Online although stopped (medium, owner Engineer, found on the walk with real data, older than the redesign):** a service whose container has exited keeps "Online" and "Active", because the status is the last deployment's row and nothing watches the containers. Seen on the dev stack: `port` shows Online while its log ends with "Log stream ended (exit code: 0)" on 31 Dec. Needs the container reconciler: watch `docker events` or poll by label, store the observed state, show "Crashed" or "Stopped", and offer Redeploy. The Logs tab also shows "Live" for such a deployment.
 - **Tooltip (nit):** "Close panel" wraps onto two lines at the panel's right edge.
 - **Webhook slots (low, owner Engineer, Plan 5 Task 6 fix round):** somebody with four or more addresses who knows the App id can hold all 16 body slots with slow requests; a signed push then waits 5 s, answers 503 (WARN logged) and is lost until redelivered. Filter on GitHub's published hook address ranges (`GET /meta`), or replay failed deliveries through the App API.
+
+## Plan 5 Task 7 (2027-01-01; `review/plan5/task-7.md`)
+- **Skip marker (low):** `lastPush` does not say which marker skipped a push, so the card says "for example [skip ci]".
+- **Return to the panel (low, Product):** after connecting GitHub from Settings the user lands on the canvas, not in the open service. Needs a URL for the open service.
+- **Edge access log (rule, Task 8 follow-up):** the callback URL with the one-time OAuth code reaches the server that hosts the UI. Caddy has no access log; if one is added, it must drop the query of `/github/callback`.

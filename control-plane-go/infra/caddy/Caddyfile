@@ -50,6 +50,9 @@
 	# upstream proxy), and the API trusts Caddy's fixed edge address only
 	# (TRUSTED_PROXIES), so rate limits key on the real client. Responses of
 	# type text/event-stream (log streams) are flushed immediately.
+	# Bodies pass through unchanged and uncapped: the API limits them itself,
+	# and POST /webhooks/github (GitHub, up to 5 MiB) is signed over the raw
+	# bytes. Do not add request_body or a body rewrite here.
 	reverse_proxy api:8080
 }
 

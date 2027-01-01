@@ -39,7 +39,14 @@
 # anonymous pull of the deployed image (a client config with no credentials,
 # like an image service's) is refused, and a throwaway redirector container
 # (the smoke Caddy image) that 307s to the registry cannot make an anonymous
-# pull read the image. On exit (trap) both services are deleted with
+# pull read the image; and the GitHub App (Plan 5 Task 8): off,
+# POST /webhooks/github is 404; on, with a throwaway key and secrets, both
+# binaries read their 0400 copy of the key, the worker has no client or webhook
+# secret, and through Caddy a signed ping is 200, an unsigned one 401, 5 MiB of
+# signed random bytes are accepted, one byte more is 413, and the limiter keys
+# on the client. The App id does not exist, so the startup check of both
+# binaries logs an error when GitHub answers; nothing here waits for that.
+# On exit (trap) both services are deleted with
 # purgeData=true (leftover app objects are then removed by their
 # labels/names, this run's IDs only), the smoke buildx builder removed, and
 # the project taken down with ITS OWN volumes after checking every volume
@@ -297,6 +304,10 @@ echo "readyz via Caddy ($API): $ready"
 [[ "$ready" == '{"ok":true}' ]] || { "${DC[@]}" logs --tail 30 caddy api; die "API not ready through Caddy"; }
 echo "TLS issuer: $(curl -sv --max-time 5 "${CURL_TLS[@]}" "$API/healthz" -o /dev/null 2>&1 | grep -m1 'issuer:' | sed 's/^[* ]*//')"
 
+gh_off="$(curl -s --max-time 5 "${CURL_TLS[@]}" -X POST -d '{}' -w ' %{http_code}' "$API/webhooks/github" | tr -d '\n' || true)"
+echo "GitHub App off: POST /webhooks/github -> $gh_off"
+[[ "$gh_off" == *github_not_configured*' 404' ]] || die "with the integration off /webhooks/github must be 404 github_not_configured"
+
 redirect="$(curl -s --max-time 5 -o /dev/null -w '%{http_code} %{redirect_url}' -H "Host: $API_HOST" "http://127.0.0.1:$HTTP_PORT/readyz")"
 echo "http://$API_HOST/readyz -> $redirect"
 [[ "$redirect" == "308 https://$API_HOST/readyz" ]] || die "plain HTTP on the API host must redirect to HTTPS"
@@ -369,7 +380,8 @@ mise_bin="$(jq -r '.services.worker.environment.RAILPACK_MISE_BIN // empty' "$TM
 mise_link="$("${DC[@]}" exec -T worker readlink "/tmp/railpack/mise/${mise_bin##*/}" || true)"
 [[ "$mise_link" == "$mise_bin" ]] || die "/tmp/railpack/mise/${mise_bin##*/} does not link to $mise_bin (got '$mise_link')"
 echo "baked mise: /tmp/railpack/mise/${mise_bin##*/} -> $mise_link (worker arch $("${DC[@]}" exec -T worker uname -m))"
-"${DC[@]}" logs --no-log-prefix worker | grep -q '"msg":"build logs: summary mode"' || die "the worker did not log build logs: summary mode"
+wlog="$("${DC[@]}" logs --no-log-prefix worker 2>&1)" # not a pipe into grep -q, see above
+grep -q '"msg":"build logs: summary mode"' <<<"$wlog" || die "the worker did not log build logs: summary mode"
 echo "worker build logs: summary mode"
 
 # --- the in-image git honours the clone pin (Task 6a) ---------------------
@@ -572,6 +584,88 @@ printf 'url = "%s/logs/deployments/%s/stream?ticket=%s"\n' "$API" "$DEP_ID" "$ti
 t="$(curl -sN --max-time 8 "${CURL_TLS[@]}" --config "$TMP/sse.cfg" -D "$TMP/sse.hdr" -o "$TMP/sse.out" -w '%{http_code} first-byte=%{time_starttransfer}s' || true)"
 echo "SSE: $t content-type=$(tr -d '\r' <"$TMP/sse.hdr" | grep -i '^content-type:' | cut -d' ' -f2-) events=$(grep '^event:' "$TMP/sse.out" | cut -d' ' -f2 | sort | uniq -c | tr -s ' \n' ' ')"
 grep -q '^event: history' "$TMP/sse.out" || die "no SSE history event through Caddy"
+
+# --- GitHub App on (Plan 5 Task 8) -----------------------------------------
+step "GitHub App on, with a throwaway key"
+mkdir "$TMP/gh"
+openssl genrsa -out "$TMP/gh/key.pem" 2048 2>/dev/null || die "openssl genrsa failed"
+# What the runbook has the operator do with sudo: one copy per container user.
+docker run --rm --network none -v "$TMP/gh:/gh" busybox:1.36 sh -c \
+  'install -o 65532 -g 65532 -m 0400 /gh/key.pem /gh/api.pem && install -o 0 -g 0 -m 0400 /gh/key.pem /gh/worker.pem' \
+  || die "could not install the key copies"
+GH_SECRET="$(openssl rand -hex 32)"
+GH_CLIENT_SECRET="$(openssl rand -hex 20)"
+cat >>"$ENVF" <<ENV
+GITHUB_APP_ID=999999999999
+GITHUB_APP_SLUG=prodsmoke-no-such-app
+GITHUB_APP_CLIENT_ID=Iv1.prodsmoke
+GITHUB_APP_CLIENT_SECRET=$GH_CLIENT_SECRET
+GITHUB_WEBHOOK_SECRET=$GH_SECRET
+GITHUB_APP_API_KEY_FILE=$TMP/gh/api.pem
+GITHUB_APP_WORKER_KEY_FILE=$TMP/gh/worker.pem
+ENV
+"${DC[@]}" up -d api worker >"$TMP/up2.log" 2>&1 || { tail -20 "$TMP/up2.log"; "${DC[@]}" logs --tail 5 api worker; die "compose up with the GitHub App failed"; }
+fp="$(openssl rsa -in "$TMP/gh/key.pem" -pubout -outform DER 2>/dev/null | openssl dgst -sha256 | awk '{print $NF}' | cut -c1-12)"
+for s in api worker; do
+  want="set"; [[ "$s" == worker ]] && want="unset"
+  line=""
+  for _ in $(seq 1 60); do
+    line="$("${DC[@]}" logs --no-log-prefix "$s" 2>/dev/null | grep '"githubApp":{' | head -1 | jq -c '.githubApp // .config.githubApp' || true)"
+    [[ -n "$line" ]] && break; sleep 2
+  done
+  echo "$s githubApp: $line"
+  jq -e --arg fp "$fp" --arg w "$want" '.keyFingerprint == $fp and .clientSecret == $w and .webhookSecret == $w' <<<"$line" >/dev/null \
+    || { "${DC[@]}" logs --tail 10 "$s"; die "$s did not load the key, or has the wrong secrets (want them $want)"; }
+  id="$("${DC[@]}" ps -q "$s")"
+  [[ "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/run/secrets/github-app.pem"}}{{.RW}}{{end}}{{end}}' "$id")" == false ]] \
+    || die "$s: the key is not mounted read-only at /run/secrets/github-app.pem"
+done
+wenv="$(docker inspect -f '{{json .Config.Env}}' "$("${DC[@]}" ps -q worker)")"
+if grep -qF -e "$GH_SECRET" -e "$GH_CLIENT_SECRET" <<<"$wenv"; then die "the worker's environment holds a GitHub secret of the API"; fi
+for _ in $(seq 1 60); do [[ "$(curl -s --max-time 3 "${CURL_TLS[@]}" "$API/readyz" || true)" == '{"ok":true}' ]] && break; sleep 2; done
+
+# The throwaway secret is in openssl's argv for a moment.
+gh_sign() { printf 'sha256=%s' "$(openssl dgst -sha256 -hmac "$GH_SECRET" <"$1" | awk '{print $NF}')"; }
+gh_delivery() { openssl rand -hex 16 | sed -E 's/^(.{8})(.{4})(.{4})(.{4})/\1-\2-\3-\4-/'; }
+# hook EVENT FILE SIGNATURE [curl args]: sends the file, prints "<body> <code>".
+hook() {
+  local event="$1" file="$2" sig="$3"; shift 3
+  curl -s --max-time 40 "${CURL_TLS[@]}" -H 'Content-Type: application/json' -H "X-GitHub-Event: $event" \
+    -H "X-GitHub-Delivery: $(gh_delivery)" -H "X-Hub-Signature-256: $sig" --data-binary @"$file" \
+    -w ' %{http_code}' "$@" "$API/webhooks/github" | tr -d '\n' || true
+}
+printf '{"zen":"Keep it logically awesome.","hook_id":1}' >"$TMP/ping.json"
+ping_sig="$(gh_sign "$TMP/ping.json")"
+got="$(hook ping "$TMP/ping.json" "$ping_sig")"; echo "signed ping: $got"
+[[ "$got" == *'"outcome":"pong"'*' 200' ]] || die "a signed ping must be 200 pong"
+got="$(hook ping "$TMP/ping.json" "")"; echo "unsigned ping: $got"
+[[ "$got" == *'invalid_signature'*' 401' ]] || die "an unsigned ping must be 401 invalid_signature"
+# Random bytes: any rewrite on the way would break the signature. The API does
+# not decode the body of an event it ignores.
+head -c 5242880 /dev/urandom >"$TMP/5m.bin"
+got="$(hook star "$TMP/5m.bin" "$(gh_sign "$TMP/5m.bin")")"; echo "signed 5 MiB body: $got"
+[[ "$got" == *'"outcome":"ignored_event"'*' 202' ]] || die "5 MiB of signed bytes did not reach the API unchanged"
+printf x >>"$TMP/5m.bin"
+got="$(hook star "$TMP/5m.bin" "$(gh_sign "$TMP/5m.bin")")"; echo "5 MiB and one byte: $got"
+[[ "$got" == *' 413' ]] || die "a body over 5 MiB must be 413"
+# Keyed on the client: another X-Forwarded-For per request must not help, and
+# Caddy's own address still has its own bucket afterwards.
+codes=""
+for i in $(seq 1 30); do
+  got="$(hook ping "$TMP/ping.json" "" -H "X-Forwarded-For: 198.51.100.$i")"
+  codes="$codes ${got##* }"; [[ "${got##* }" == 429 ]] && break
+done
+echo "unsigned webhooks with a made-up X-Forwarded-For:$codes"
+[[ "$codes" == *429 ]] || die "the webhook limiter never answered 429"
+direct="$("${DC[@]}" exec -T caddy wget -q -S -O /dev/null --header 'Content-Type: application/json' --header 'X-GitHub-Event: ping' \
+  --header "X-GitHub-Delivery: $(gh_delivery)" --header "X-Hub-Signature-256: $ping_sig" --post-data "$(cat "$TMP/ping.json")" \
+  http://api:8080/webhooks/github 2>&1 | grep 'HTTP/' | sed 's/^ *//' || true)"
+echo "signed ping from Caddy's own address: $direct"
+[[ "$direct" == *" 200 "* ]] || die "expected 200 from a separate (Caddy) bucket, got '$direct'"
+"${DC[@]}" logs api worker caddy >"$TMP/gh.log" 2>&1 || die "could not read the logs"
+if grep -qF -e "$GH_SECRET" -e "$GH_CLIENT_SECRET" -e 'PRIVATE KEY' "$TMP/gh.log"; then die "a GitHub secret reached a log"; fi
+echo "startup check (throwaway App, not asserted): $(grep -o '"msg":"github app [^"]*"' "$TMP/gh.log" | sort | uniq -c | tr -s ' \n' ' ' || true)"
+echo "GitHub App on: ok"
 
 step "rate-limit keying (client, not Caddy)"
 printf '{"email":"%s","password":"wrong-password-0000"}' "$email" >"$TMP/bad.json"

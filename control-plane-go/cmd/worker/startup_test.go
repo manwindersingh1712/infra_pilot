@@ -756,6 +756,17 @@ func TestDockerfileMisePinMatchesBuild(t *testing.T) {
 	}
 }
 
+// The prod worker loads the whole env file, so the compose file must blank the
+// GitHub secrets that only the API needs (Plan 5 Task 8).
+func TestProdWorkerGetsNoAPIGitHubSecrets(t *testing.T) {
+	svc := prodWorkerService(t)
+	for _, name := range []string{"GITHUB_APP_CLIENT_SECRET", "GITHUB_WEBHOOK_SECRET"} {
+		if !strings.Contains(svc, "      "+name+": \"\"\n") {
+			t.Errorf("docker-compose.prod.yml worker env does not blank %s", name)
+		}
+	}
+}
+
 // CTO-1 relies on the worker's /tmp being noexec. Docker's tmpfs defaults
 // include it today, but a rewrite to the long syntax or an option list
 // without it would drop it silently (SEC-4).

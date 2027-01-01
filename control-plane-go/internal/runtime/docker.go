@@ -241,6 +241,15 @@ var envKeyRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
 
 const maxEnvKeyLen = 256
 
+// MaxEnvValueBytes is the longest variable value: the API refuses a longer
+// written value, and the worker refuses a value that grows past it once its
+// references are resolved (Plan 4 P2-6 SEC-1). A PEM key is a few KiB.
+const MaxEnvValueBytes = 32 << 10
+
+// MaxResolvedEnvBytes caps a deployment's whole env once references are
+// resolved (sum of len(key)+len(value)+2 over every variable; P2-6 SEC-1).
+const MaxResolvedEnvBytes = 1 << 20
+
 // ValidEnvKey is the one rule for an env var name: the API checks it on write
 // and validateEnv checks it again before the worker writes the env file.
 func ValidEnvKey(k string) bool { return len(k) <= maxEnvKeyLen && envKeyRE.MatchString(k) }

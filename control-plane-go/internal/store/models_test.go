@@ -113,9 +113,23 @@ func TestReservedEnvKeyManagedTypes(t *testing.T) {
 		{TypeMySQL, "MYSQL_DATABASE", true},
 		{TypeMySQL, "MYSQL_TCP_PORT", true},
 		{TypeMongoDB, "MONGO_INITDB_ROOT_USERNAME", true},
-		{TypeMySQL, "MYSQL_USER", false},
-		{TypeMySQL, "MYSQL_PASSWORD", false},
-		{TypeMongoDB, "MONGO_INITDB_DATABASE", false},
+		// P2-5 re-review RR-1/RR-2: whole image namespaces.
+		{TypeMySQL, "MYSQL_USER", true},
+		{TypeMySQL, "MYSQL_PASSWORD", true},
+		{TypeMySQL, "MYSQL_ROOT_HOST", true},
+		{TypeMySQL, "MYSQL_ONETIME_PASSWORD", true},
+		{TypeMySQL, "mysql_user", true}, // any letter case
+		{TypePostgres, "POSTGRES_INITDB_ARGS", true},
+		{TypePostgres, "POSTGRES_INITDB_WALDIR", true},
+		{TypePostgres, "PGHOST", true},
+		{TypePostgres, "PgPassFile", true},
+		{TypeMongoDB, "MONGO_INITDB_DATABASE", true},
+		{TypeMongoDB, "mongo_initdb_root_username", true},
+		{TypeMongoDB, "MONGO_URL", false},
+		{TypeMySQL, "MYSQLX_PORT", false},
+		{TypePostgres, "POSTGRESQL_X", true},
+		{TypeApp, "MYSQL_USER", false},
+		{TypeRedis, "MYSQL_USER", false},
 		{TypeMySQL, "POSTGRES_USER", false},
 		{TypePostgres, "MYSQL_DATABASE", false},
 		{TypeRedis, "POSTGRES_USER", false},
@@ -136,6 +150,8 @@ func TestManagedSetupEnvKey(t *testing.T) {
 	for _, c := range []struct{ typ, key string }{
 		{TypePostgres, "POSTGRES_USER"}, {TypePostgres, "POSTGRES_DB"}, {TypePostgres, "PGDATA"}, {TypePostgres, "PGPORT"},
 		{TypeMySQL, "MYSQL_DATABASE"}, {TypeMySQL, "MYSQL_TCP_PORT"}, {TypeMongoDB, "MONGO_INITDB_ROOT_USERNAME"},
+		{TypeMySQL, "MYSQL_PASSWORD"}, {TypeMySQL, "MYSQL_ROOT_HOST"}, {TypePostgres, "POSTGRES_INITDB_ARGS"},
+		{TypeMongoDB, "MONGO_INITDB_DATABASE"},
 	} {
 		if !ManagedSetupEnvKey(c.typ, c.key) || ManagedPasswordKey(c.typ, c.key) || AuthDisablingEnvKey(c.typ, c.key) {
 			t.Errorf("ManagedSetupEnvKey(%s, %s): want setup only", c.typ, c.key)
@@ -144,6 +160,15 @@ func TestManagedSetupEnvKey(t *testing.T) {
 	for _, k := range []string{"POSTGRES_PASSWORD", "POSTGRES_HOST_AUTH_METHOD", "FOO"} {
 		if ManagedSetupEnvKey(TypePostgres, k) {
 			t.Errorf("ManagedSetupEnvKey(postgres, %s) = true", k)
+		}
+	}
+	// The generated passwords and the auth switches keep their own checks.
+	for _, c := range []struct{ typ, key string }{
+		{TypeMySQL, "MYSQL_ROOT_PASSWORD"}, {TypeMySQL, "MYSQL_ALLOW_EMPTY_PASSWORD"}, {TypeMySQL, "MYSQL_RANDOM_ROOT_PASSWORD"},
+		{TypeMongoDB, "MONGO_INITDB_ROOT_PASSWORD"},
+	} {
+		if ManagedSetupEnvKey(c.typ, c.key) {
+			t.Errorf("ManagedSetupEnvKey(%s, %s) = true", c.typ, c.key)
 		}
 	}
 }

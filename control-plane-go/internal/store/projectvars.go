@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,12 +18,22 @@ func scanProjectVar(row pgx.Row) (ProjectVariable, error) {
 	return v, noRows(err)
 }
 
+// ErrNotEncrypted: SetProjectVar got a value without the enc:v1: prefix.
+// The error never holds the value.
+var ErrNotEncrypted = errors.New("project variable value must be encrypted (enc:v1:)")
+
+// encPrefix is secrets' ciphertext prefix (store does not import secrets).
+const encPrefix = "enc:v1:"
+
 // SetProjectVar stores a shared variable of the project, replacing the value
 // of an existing key. value must already be an enc:v1: ciphertext
 // (secrets.Box): project variables are never stored in plain text, which is
 // why `migrate encrypt-env` does not scan them. ErrNotFound: no such project.
 // The caller checks ownership and the key.
 func (s *Store) SetProjectVar(ctx context.Context, projectID, key, value string) (ProjectVariable, error) {
+	if !strings.HasPrefix(value, encPrefix) {
+		return ProjectVariable{}, ErrNotEncrypted
+	}
 	v, err := scanProjectVar(s.db.QueryRow(ctx,
 		`INSERT INTO "ProjectVariable" ("id", "projectId", "key", "value") VALUES ($1, $2, $3, $4)
 		 ON CONFLICT ("projectId", "key") DO UPDATE SET "value" = EXCLUDED."value"

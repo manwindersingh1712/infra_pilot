@@ -93,3 +93,18 @@ func TestProjectVarsEncryptedRoundTrip(t *testing.T) {
 		t.Fatalf("set on a missing project: %v", err)
 	}
 }
+
+// P2-6: SetProjectVar refuses a value that is not an enc:v1: ciphertext,
+// and the error never echoes it.
+func TestSetProjectVarRefusesPlaintext(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	const sentinel = "plain-SENTINEL-value-42" // gitleaks:allow
+	_, err := st.SetProjectVar(ctx, f.ProjectID, "K", sentinel)
+	if !errors.Is(err, store.ErrNotEncrypted) || strings.Contains(err.Error(), sentinel) {
+		t.Fatalf("err %v", err)
+	}
+	if m, _ := st.ProjectVarMap(ctx, f.ProjectID); len(m) != 0 {
+		t.Fatalf("stored: %v", m)
+	}
+}

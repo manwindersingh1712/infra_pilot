@@ -5,18 +5,20 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"infrapilot/internal/gitsrc"
+	"infrapilot/internal/refs"
 	"infrapilot/internal/runtime"
 	"infrapilot/internal/store"
 )
 
 const (
 	maskedValue  = store.MaskedValue
-	maxEnvValue  = 32 << 10 // bytes; a PEM key is a few KiB
-	maxLegacyKey = 1024     // longest key a delete will look up (Node-era rows were unchecked)
+	maxEnvValue  = runtime.MaxEnvValueBytes
+	maxLegacyKey = 1024 // longest key a delete will look up (Node-era rows were unchecked)
 )
 
 // publicService is the only way a service leaves the API: the repo URL goes
@@ -438,14 +440,26 @@ func (s *Server) getServiceEnv(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for i := range vars {
-		if !reveal || (only != nil && !only[vars[i].Key]) {
-			vars[i].Value = maskedValue
-			continue
-		}
+		masked := !reveal || (only != nil && !only[vars[i].Key])
 		plain, err := s.Secrets.Decrypt(vars[i].Value)
 		if err != nil {
+			if masked { // the masked list never failed on a bad row; it still does not
+				vars[i].Value = maskedValue
+				continue
+			}
 			s.internalError(w, r, err)
 			return
+		}
+		// P2-6 PROD-2: a value made only of references is listed as written;
+		// PROD-1: every value lists the names it references (names only).
+		vars[i].Reference = refs.IsPure(plain)
+		for _, rf := range refs.Find(plain) {
+			if !slices.Contains(vars[i].References, rf.String()) {
+				vars[i].References = append(vars[i].References, rf.String())
+			}
+		}
+		if masked && !vars[i].Reference {
+			plain = maskedValue
 		}
 		vars[i].Value = plain
 	}
@@ -539,6 +553,9 @@ func (s *Server) setServiceEnv(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev.Value = maskedValue
+	if refs.IsPure(*body.Value) { // P2-6 PROD-2
+		ev.Value, ev.Reference = *body.Value, true
+	}
 	writeJSON(w, http.StatusOK, ev)
 }
 

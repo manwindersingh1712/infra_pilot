@@ -74,6 +74,7 @@ func (b Builder) detectScrubber(in DetectInput, repoDir, workDir string, extra .
 	for _, k := range keys {
 		secrets = append(secrets, in.BuildEnv[k])
 	}
+	secrets = append(secrets, in.ScrubValues...)
 	return newScrubber(secrets, []scrubPath{
 		{Path: repoDir, Label: "<repo>"},
 		{Path: workDir, Label: "<workdir>"},

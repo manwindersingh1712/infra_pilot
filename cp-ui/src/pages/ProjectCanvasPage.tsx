@@ -21,6 +21,10 @@ import { buttonStyle, color, font, fontSize, noticeStyle, radius } from "../lib/
 import { Toast } from "../components/Toast";
 import { DELETING_NOTICE, connectedServiceNames, deleteFailedNotice, nodeStatus, type DeploymentLike } from "../lib/serviceActions";
 import type { DetectResult } from "../lib/detect";
+import { SharedVariablesDialog } from "../components/SharedVariablesDialog";
+import {
+  ENV_CHANGED_EVENT, parseSuggestions, suggestionDoneText, suggestionExistsQuestion, suggestionKeptText, suggestionQuestion, type Suggestion,
+} from "../lib/references";
 
 const nodeTypes = {
   service: ServiceNode
@@ -74,6 +78,35 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   const [notice, setNotice] = useState<string | null>(null);
   const loadSeq = useRef(0);
   const dismissNotice = useCallback(() => setNotice(null), []);
+  // Plan 4 P2-6: the project's shared variables screen, and the variable the
+  // canvas offers after an app is connected to a database.
+  const [sharedOpen, setSharedOpen] = useState(false);
+  const [suggestion, setSuggestion] = useState<Suggestion | null>(null);
+  const [applyingSuggestion, setApplyingSuggestion] = useState(false);
+
+  async function acceptSuggestion(s: Suggestion) {
+    setApplyingSuggestion(true);
+    try {
+      // STAFF-6: the POST is an upsert, and the key may have been set since
+      // the connection was made (another tab, the Variables tab): ask first.
+      const current = await apiFetch<{ key: string }[]>(`/services/${s.serviceId}/env`);
+      if (current.some((v) => v.key === s.key) && !window.confirm(suggestionExistsQuestion(s))) {
+        setSuggestion(null);
+        setNotice(suggestionKeptText(s));
+        return;
+      }
+      await apiFetch(`/services/${s.serviceId}/env`, { method: "POST", body: JSON.stringify({ key: s.key, value: s.value }) });
+      setSuggestion(null);
+      setNotice(suggestionDoneText(s));
+      // PROD-6: an open Variables tab of that service reloads.
+      window.dispatchEvent(new CustomEvent(ENV_CHANGED_EVENT, { detail: s.serviceId }));
+    } catch (err) {
+      setSuggestion(null);
+      setToast(`Could not add ${s.key}. ${sentence(humanizeApiError(err))}`);
+    } finally {
+      setApplyingSuggestion(false);
+    }
+  }
 
   // Load project and canvas data
   useEffect(() => {
@@ -269,6 +302,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
           }
         );
         setConnections(prev => [...prev, saved]);
+        setSuggestion(parseSuggestions(saved)[0] ?? null);
         setEdges(eds =>
           eds.map(e =>
             e.id === newEdge.id ? { ...e, id: saved.id, label: saved.label } : e
@@ -677,7 +711,14 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
             </div>
           </Panel>
 
-          <Panel position="top-right" style={{ marginTop: "10px", marginRight: "10px" }}>
+          <Panel position="top-right" style={{ marginTop: "10px", marginRight: "10px", display: "flex", gap: "8px" }}>
+            <button
+              type="button"
+              onClick={() => setSharedOpen(true)}
+              style={{ ...buttonStyle("secondary"), padding: "8px 14px", borderRadius: radius.lg, background: "rgba(30, 30, 40, 0.8)", backdropFilter: "blur(8px)", fontFamily: font.sans }}
+            >
+              Shared variables
+            </button>
             <button
               onClick={() => setIsCreateModalOpen(true)}
               style={{
@@ -709,6 +750,32 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
           </Panel>
         </ReactFlow>
       </div>
+
+      <SharedVariablesDialog projectId={projectId} open={sharedOpen} onClose={() => setSharedOpen(false)} />
+
+      {suggestion && (
+        <div
+          role="region"
+          aria-label="Suggested variable"
+          style={{
+            position: "fixed", bottom: "72px", left: "50%", transform: "translateX(-50%)", zIndex: 210, width: "min(440px, calc(100vw - 32px))",
+            background: color.surface, border: `1px solid ${color.borderStrong}`, borderRadius: radius.lg, padding: "14px 16px",
+            boxShadow: "0 16px 40px rgba(0,0,0,0.5)", color: color.text, fontFamily: font.sans,
+          }}
+        >
+          <div style={{ fontSize: fontSize.base, fontWeight: 600 }}>{suggestionQuestion(suggestion)}</div>
+          <div style={{ fontSize: fontSize.sm, color: color.textMuted, marginTop: "4px" }}>
+            Sets <code style={{ fontFamily: font.mono }}>{suggestion.key}</code> to{" "}
+            <code style={{ fontFamily: font.mono, color: color.accentText }}>{suggestion.value}</code>, resolved when {suggestion.serviceName} deploys.
+          </div>
+          <div style={{ display: "flex", gap: "8px", marginTop: "12px" }}>
+            <button type="button" autoFocus disabled={applyingSuggestion} onClick={() => void acceptSuggestion(suggestion)} style={buttonStyle("primary", applyingSuggestion)}>
+              {applyingSuggestion ? "Adding…" : `Add ${suggestion.key}`}
+            </button>
+            <button type="button" disabled={applyingSuggestion} onClick={() => setSuggestion(null)} style={buttonStyle("secondary", applyingSuggestion)}>Not now</button>
+          </div>
+        </div>
+      )}
 
       {/* New service menu */}
       <NewServiceMenu

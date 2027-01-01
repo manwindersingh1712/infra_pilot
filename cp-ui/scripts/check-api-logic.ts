@@ -34,6 +34,11 @@ import {
   pickConnectionDeployment, NO_PASSWORD_TEXT, localUrlRow, noPasswordNotice, cliHint, ARM_GUARD_MS, isDeliberateConfirm, safeEncodeURIComponent, connectionPanelState, copyButtonLabel, deploymentsOf,
   type ConnectInfo, type ConnectRow, PURGE_ARMED_LABEL, PURGE_ARM_MS, PURGE_LABEL, disarmPurge, nextFocusIndex, shouldClosePanel, deleteFailedNotice, purgeButtonLabel,
 } from "../src/lib/serviceActions.ts";
+import {
+  applyCompletion, checkRefs, completionContext, completions, diffSummary, diffVars, findRefs, hasMalformedRef, isPureReference, keyProblem,
+  MALFORMED_REF_TEXT, parseDotenv, parseRefData, parseSuggestions, refCheckText, refExpr, savedRowChecks, serializeDotenv, suggestionDoneText,
+  suggestionExistsQuestion, suggestionKeptText, suggestionQuestion, tabAccepts, type RefData,
+} from "../src/lib/references.ts";
 
 let passed = 0;
 function check(name: string, fn: () => void | Promise<void>): Promise<void> {
@@ -1506,6 +1511,145 @@ await check("UI polish PROD-4: the project tile letter keeps a whole character",
   assert.equal(projectInitial("  api"), "a");
   assert.equal(projectInitial("\u{1F680} launch"), "\u{1F680}");
   assert.equal(projectInitial("   "), "P");
+});
+
+await check("P2-6: findRefs mirrors the Go grammar (internal/refs)", () => {
+  const labels = (v: string) => findRefs(v).map((r) => `${r.namespace}.${r.key}`);
+  assert.deepEqual(labels("plain"), []);
+  assert.deepEqual(labels("${{db.DATABASE_URL}}"), ["db.DATABASE_URL"]);
+  assert.deepEqual(labels("${{ db.DATABASE_URL }}"), ["db.DATABASE_URL"]);
+  assert.deepEqual(labels("postgres://${{db.PGUSER}}:${{db.PGPASSWORD}}@x"), ["db.PGUSER", "db.PGPASSWORD"]);
+  assert.deepEqual(labels("${{my-api.a.b-c}}"), ["my-api.a.b-c"]);
+  assert.deepEqual(labels("${{DB.URL}}"), ["DB.URL"]);
+  for (const v of ["${{db}}", "${{db.}}", "${{.X}}", "${db.X}", "${{db.X}"]) assert.deepEqual(labels(v), [], v);
+  // STAFF-3: same rows as refs.TestFind: "$" before a reference, and the
+  // spelled-out space class [\t\n\f\r ] (NBSP, \v and U+3000 are not spaces).
+  assert.deepEqual(labels("$${{db.X}}"), ["db.X"]);
+  assert.deepEqual(labels("${{\tshared.API_KEY  }}"), ["shared.API_KEY"]);
+  assert.deepEqual(labels("${{\f db.X \r}}"), ["db.X"]);
+  for (const v of ["${{\u00a0db.X}}", "${{db.X\u00a0}}", "${{\vdb.X}}", "${{\u3000db.X}}"]) assert.deepEqual(labels(v), [], JSON.stringify(v));
+  const [r] = findRefs("a ${{db.X}} b");
+  assert.equal(r.start, 2);
+  assert.equal(r.end, 11);
+  assert.equal(refExpr("db", "DATABASE_URL"), "${{db.DATABASE_URL}}");
+});
+
+const refData: RefData = parseRefData({
+  services: [
+    { id: "1", name: "Postgres", slug: "db", serviceType: "postgres", variables: [{ key: "DATABASE_URL", source: "published" }, { key: "PGHOST", source: "published" }] },
+    { id: "2", name: "API", slug: "api", serviceType: "app", variables: [{ key: "TOKEN", source: "variable" }] },
+    { bogus: true },
+  ],
+  shared: ["REGION", 7],
+});
+
+await check("P2-6: parseRefData keeps well-formed entries only", () => {
+  assert.equal(refData.services.length, 2);
+  assert.deepEqual(refData.shared, ["REGION"]);
+  assert.deepEqual(parseRefData(null), { services: [], shared: [] });
+});
+
+await check("P2-6: checkRefs flags unknown services and keys", () => {
+  const st = (v: string) => checkRefs(v, refData).map((c) => c.status);
+  assert.deepEqual(st("${{db.DATABASE_URL}} ${{shared.REGION}}"), ["ok", "ok"]);
+  assert.deepEqual(st("${{nope.X}}"), ["unknown_service"]);
+  assert.deepEqual(st("${{db.NOPE}}"), ["unknown_key"]);
+  assert.deepEqual(st("${{shared.NOPE}}"), ["unknown_key"]);
+  assert.match(refCheckText(checkRefs("${{DB.X}}", refData)[0]), /lower case/);
+  assert.match(refCheckText(checkRefs("${{shared.NOPE}}", refData)[0]), /Shared variables/);
+  assert.match(refCheckText(checkRefs("${{db.DATABASE_URL}}", refData)[0]), /resolves/);
+});
+
+await check("P2-6: completionContext reads an unclosed ${{ before the caret", () => {
+  assert.equal(completionContext("plain", 5), null);
+  assert.deepEqual(completionContext("x ${{d", 6), { start: 2, stage: "namespace", namespace: "", partial: "d" });
+  assert.deepEqual(completionContext("${{ db.DA", 9), { start: 0, stage: "key", namespace: "db", partial: "DA" });
+  assert.equal(completionContext("${{db.X}} y", 11), null);
+  assert.equal(completionContext("${{db X", 7), null);
+});
+
+await check("P2-6: completions list namespaces then keys; applying one closes the braces", () => {
+  const ns = completions(completionContext("${{", 3)!, refData).map((c) => c.label);
+  assert.deepEqual(ns, ["shared", "db", "api"]);
+  // PROD-5: the service being edited is left out, and a detail that only
+  // repeats the slug is dropped (the name is shown when it differs).
+  assert.deepEqual(completions(completionContext("${{", 3)!, refData, { excludeId: "2" }).map((c) => c.label), ["shared", "db"]);
+  const same = parseRefData({ services: [{ id: "9", name: "mongo", slug: "mongo", serviceType: "mongodb", variables: [] }], shared: [] });
+  assert.deepEqual(completions(completionContext("${{m", 4)!, same).map((c) => c.detail), [""]);
+  assert.deepEqual(completions(completionContext("${{d", 4)!, refData).map((c) => c.detail), ["Postgres"]);
+  const keyCtx = completionContext("u=${{db.D}}", 9)!;
+  const ks = completions(keyCtx, refData);
+  assert.deepEqual(ks.map((c) => c.label), ["DATABASE_URL"]);
+  const applied = applyCompletion("u=${{db.D}}", 9, keyCtx, ks[0]);
+  assert.equal(applied.value, "u=${{db.DATABASE_URL}}");
+  assert.equal(applied.caret, applied.value.length);
+  const sharedCtx = completionContext("${{shared.", 10)!;
+  assert.deepEqual(completions(sharedCtx, refData).map((c) => c.insert), ["${{shared.REGION}}"]);
+  const nsApplied = applyCompletion("${{a", 4, completionContext("${{a", 4)!, completions(completionContext("${{a", 4)!, refData)[0]);
+  assert.equal(nsApplied.value, "${{api.");
+});
+
+await check("P2-6: the raw .env editor parses, serializes and diffs", () => {
+  const { vars, errors } = parseDotenv(`# comment\nA=1\nexport B = "two words" \n\nC='x'\nbad line\n1NF=x\n-X=1\nA=again\nINFRAPILOT_X=1\nURL=\${{db.DATABASE_URL}}`);
+  assert.deepEqual(vars, [{ key: "A", value: "1" }, { key: "B", value: "two words" }, { key: "C", value: "x" }, { key: "1NF", value: "x" }, { key: "URL", value: "${{db.DATABASE_URL}}" }]);
+  assert.deepEqual(errors.map((e) => e.line), [6, 8, 9, 10]);
+  assert.match(errors[2].message, /already set on line 2/);
+  const round = [{ key: "A", value: " padded " }, { key: "B", value: "#hash" }, { key: "C", value: '"q"' }, { key: "D", value: "plain" }];
+  assert.deepEqual(parseDotenv(serializeDotenv(round)).vars, round);
+  const before = { A: "1", B: "2", POSTGRES_PASSWORD: "secret" };
+  const d = diffVars(before, [{ key: "A", value: "1" }, { key: "B", value: "3" }, { key: "N", value: "new" }], (k) => k === "POSTGRES_PASSWORD");
+  assert.deepEqual(d, { set: [{ key: "B", value: "3" }, { key: "N", value: "new" }], remove: [] });
+  assert.deepEqual(diffVars({ A: "1", B: "2" }, [{ key: "A", value: "1" }]).remove, ["B"]);
+  assert.equal(diffSummary(d, before), "1 added, 1 changed");
+  assert.equal(diffSummary({ set: [], remove: [] }, before), "No changes");
+  assert.equal(keyProblem("ok.key-1"), null);
+  assert.match(keyProblem("infrapilot_x") ?? "", /INFRAPILOT_/);
+});
+
+await check("P2-6: canvas suggestions parse and read as a question", () => {
+  const s = parseSuggestions({ id: "c", suggestions: [{ serviceId: "a", serviceName: "api", key: "DATABASE_URL", value: "${{db.DATABASE_URL}}" }, { key: 1 }] });
+  assert.equal(s.length, 1);
+  assert.equal(suggestionQuestion(s[0]), "Add DATABASE_URL to api?");
+  assert.equal(suggestionDoneText(s[0]), "Added DATABASE_URL to api. Deploy api to use it.");
+  assert.deepEqual(parseSuggestions({ id: "c" }), []);
+});
+
+await check("P2-6 PROD-2: a value made only of references is pure", () => {
+  assert.equal(isPureReference("${{db.DATABASE_URL}}"), true);
+  assert.equal(isPureReference("${{ db.PGUSER }}${{shared.X}}"), true);
+  for (const v of ["", "plain", " ${{db.X}}", "${{db.X}}/app", "postgres://${{db.U}}:pw@h", "${{db.X}} ${{db.Y}}", "${{db}}", "$${{db.X}}"]) {
+    assert.equal(isPureReference(v), false, v);
+  }
+});
+
+await check("P2-6 open question 2: malformed ${{ is flagged", () => {
+  for (const v of ["${{db}}", "x ${{db.}}", "${{ db X }}", "${{db.X}} and ${{oops"]) assert.equal(hasMalformedRef(v), true, v);
+  for (const v of ["plain", "${{db.X}}", "$${{db.X}}", "a ${{db.X}} ${{shared.Y}}", "${db.X}"]) assert.equal(hasMalformedRef(v), false, v);
+  assert.match(MALFORMED_REF_TEXT, /used as written/);
+});
+
+await check("P2-6 PROD-1: saved rows are checked from names while masked", () => {
+  const st = (c: ReturnType<typeof savedRowChecks>) => c.map((x) => `${x.label}:${x.status}`);
+  // Masked, mixed value: the names the API listed.
+  assert.deepEqual(st(savedRowChecks({ value: "********", references: ["db.DATABASE_URL", "nope.X", "shared.NOPE"] }, undefined, refData)),
+    ["nope.X:unknown_service", "shared.NOPE:unknown_key"]);
+  // Pure reference (listed as written) and a shown value: the value itself.
+  assert.deepEqual(st(savedRowChecks({ value: "${{db.NOPE}}", reference: true }, undefined, refData)), ["db.NOPE:unknown_key"]);
+  assert.deepEqual(st(savedRowChecks({ value: "********", references: ["db.NOPE"] }, "x${{api.TOKEN}}", refData)), []);
+  assert.deepEqual(savedRowChecks({ value: "********" }, undefined, refData), []);
+  assert.deepEqual(st(savedRowChecks({ value: "********", references: ["bad"] }, undefined, refData)), []);
+});
+
+await check("P2-6 STAFF-5: Tab accepts only a complete reference", () => {
+  assert.equal(tabAccepts({ label: "db", detail: "", insert: "${{db.", complete: false }), false);
+  assert.equal(tabAccepts({ label: "X", detail: "", insert: "${{db.X}}", complete: true }), true);
+  assert.equal(tabAccepts(undefined), false);
+});
+
+await check("P2-6 STAFF-6: an existing key is asked about, never overwritten silently", () => {
+  const s = { serviceId: "a", serviceName: "api", key: "DATABASE_URL", value: "${{db.DATABASE_URL}}" };
+  assert.equal(suggestionExistsQuestion(s), "api already has DATABASE_URL. Replace it with ${{db.DATABASE_URL}}?");
+  assert.equal(suggestionKeptText(s), "Kept the existing DATABASE_URL on api.");
 });
 
 console.log(`ok: ${passed} checks passed`);

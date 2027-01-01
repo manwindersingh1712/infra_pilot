@@ -33,6 +33,8 @@ type DetectInput struct {
 	// like BuildEnv (over a BuildEnv key of the same name), but they are not
 	// scrubbed. A detect preview has none.
 	SystemEnv map[string]string
+	// ScrubValues are more secret values scrubbed like BuildEnv's (Spec.ScrubValues).
+	ScrubValues []string
 	// RepoURL is used only to scrub its credentials from the output.
 	RepoURL string
 	// ServiceID and DeploymentID (optional) are added to every log line of

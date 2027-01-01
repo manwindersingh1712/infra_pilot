@@ -240,7 +240,27 @@ func (s *Server) createConnection(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.internalError(w, r, err)
 	default:
-		writeJSON(w, http.StatusOK, c)
+		// Plan 4 P2-6: an app connected to a database is offered the
+		// database's URL as a reference (an added field; [] when none).
+		src, err := s.Store.GetServiceForOwner(ctx, body.SourceID, userID(r))
+		var dst store.Service
+		if err == nil {
+			dst, err = s.Store.GetServiceForOwner(ctx, body.TargetID, userID(r))
+		}
+		sugg := []suggestion{}
+		if err == nil {
+			sugg, err = s.connectionSuggestions(r, src, dst)
+		}
+		if err != nil {
+			// The connection exists; a failed suggestion read is not the
+			// caller's problem. Logged, answered without suggestions.
+			s.Log.Warn("connection suggestions failed", "requestId", requestID(r), "error", err)
+			sugg = []suggestion{}
+		}
+		writeJSON(w, http.StatusOK, struct {
+			store.ServiceConnection
+			Suggestions []suggestion `json:"suggestions"`
+		}{c, sugg})
 	}
 }
 

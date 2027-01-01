@@ -1,0 +1,370 @@
+package workflows
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"go.temporal.io/sdk/temporal"
+
+	"infrapilot/internal/published"
+	"infrapilot/internal/refs"
+	"infrapilot/internal/runtime"
+	"infrapilot/internal/store"
+)
+
+// Reference variables (Plan 4 P2-6, Railway's ${{service.VAR}}). A service
+// variable may hold ${{<slug>.<VAR>}} (a variable of a live service of the
+// same project) and ${{shared.<VAR>}} (a shared variable of the project),
+// several times and with literal text around them (internal/refs). The
+// worker resolves them inside the activity that uses the env (BuildImage,
+// PreDeploy, RunContainer), before any pull or build, so a value never
+// leaves the activity. One level only: a referenced value that holds a
+// reference itself is used as written, with a deployment warning.
+
+// refTargetInput is what a reference to a service can read.
+type refTargetInput struct {
+	Slug        string
+	ServiceType string
+	// Password is a managed database's generated password ("" = none yet).
+	Password string
+	// User are the service's own variables (decrypted, INFRAPILOT_ rows
+	// already dropped); System its system variables.
+	User, System map[string]string
+}
+
+// refTarget is a referenced service's variables after precedence: system
+// variables win, then the published variables, then the service's own
+// (P2-5 STAFF-2 (c)).
+type refTarget struct {
+	slug   string
+	vars   map[string]string
+	secret map[string]bool // values to scrub from the consumer's output
+	// passwords are scrubbed whenever the service is referenced at all: a
+	// managed database's password (and its URL-escaped form), which a
+	// reference to its URL carries inside a larger value.
+	passwords []string
+	// needsPassword are the published keys a managed database would have
+	// with a password (its URL and password): a reference to one of them
+	// before its first deploy is unresolved_reference, not unknown.
+	needsPassword map[string]bool
+}
+
+func newRefTarget(in refTargetInput) *refTarget {
+	t := &refTarget{slug: in.Slug, vars: map[string]string{}, secret: map[string]bool{}, needsPassword: map[string]bool{}}
+	for k, v := range in.User {
+		t.vars[k], t.secret[k] = v, true // every own variable is treated as a secret, like the consumer's
+	}
+	if store.IsManaged(in.ServiceType) {
+		for _, v := range published.Vars(in.ServiceType, in.Slug, in.Password) {
+			t.vars[v.Key], t.secret[v.Key] = v.Value, v.Secret
+		}
+		if in.Password != "" {
+			t.passwords = append(t.passwords, in.Password)
+			if esc := published.EscapeUserinfo(in.Password); esc != in.Password { // the form inside the URL (STAFF-2)
+				t.passwords = append(t.passwords, esc)
+			}
+		}
+		if in.Password == "" {
+			for _, v := range published.Masked(in.ServiceType, in.Slug, true) {
+				if v.Secret {
+					t.needsPassword[v.Key] = true
+					delete(t.vars, v.Key) // a user row of that name never stands in for it
+				}
+			}
+		}
+	}
+	for k, v := range in.System {
+		t.vars[k], t.secret[k] = v, false
+	}
+	return t
+}
+
+// refScope is everything the references of one service can read.
+type refScope struct {
+	services map[string]*refTarget // by slug: live services of the project
+	shared   map[string]string     // decrypted shared variables
+}
+
+// refResult is the resolved env, the secret values the references put into
+// it (scrubbed from the build log, the pre-deploy log and errors along with
+// the env's own values, STAFF-2 (a)) and deployment warnings (keys only).
+type refResult struct {
+	env      map[string]string
+	scrub    []string
+	warnings []string
+}
+
+// refError is a reference that cannot be resolved, or a value that grows
+// too large once resolved. Its message names the variable and the
+// reference, never a value.
+type refError struct {
+	code, key string
+	ref       refs.Ref
+	// noService: unknown_reference because no live service of the project
+	// has the slug (else the service has no such variable; PROD-4).
+	noService bool
+	// total: reference_too_large because of the whole env's cap, not the
+	// value's.
+	total bool
+}
+
+const (
+	codeUnknownRef    = "unknown_reference"
+	codeUnresolvedRef = "unresolved_reference"
+	codeTooLarge      = "reference_too_large"
+)
+
+// refTemporalType is the ApplicationError type of each code.
+var refTemporalType = map[string]string{
+	codeUnknownRef:    "UnknownReference",
+	codeUnresolvedRef: "UnresolvedReference",
+	codeTooLarge:      "ReferenceTooLarge",
+}
+
+// line is the deployment's [error] sentence (source system): keys and the
+// reference only, never a value.
+func (e *refError) line() string {
+	switch {
+	case e.code == codeTooLarge && e.total:
+		return fmt.Sprintf("Variable %s brings this service's variables over 1 MiB in total once references are resolved. Reference smaller values. [%s]", e.key, e.code)
+	case e.code == codeTooLarge:
+		return fmt.Sprintf("Variable %s is longer than 32 KiB once its references are resolved. Reference smaller values or split it into several variables. [%s]", e.key, e.code)
+	case e.code == codeUnresolvedRef:
+		return fmt.Sprintf("Variable %s references %s, which %s publishes only once it has been deployed. Deploy %s first, then deploy this service again. [%s]",
+			e.key, e.ref.String(), e.ref.Namespace, e.ref.Namespace, e.code)
+	}
+	where := "the service " + e.ref.Namespace + " has no variable " + e.ref.Key
+	switch {
+	case e.ref.IsShared():
+		where = "there is no shared variable " + e.ref.Key + " in this project"
+	case e.noService:
+		where = "there is no service named " + e.ref.Namespace + " in this project"
+	}
+	return fmt.Sprintf("Variable %s references %s, but %s. Fix the reference in Variables. [%s]",
+		e.key, e.ref.String(), where, e.code)
+}
+
+func (e *refError) Error() string {
+	switch {
+	case e.code == codeTooLarge && e.total:
+		return e.code + ": " + e.key + " (the resolved variables exceed 1 MiB in total)"
+	case e.code == codeTooLarge:
+		return e.code + ": " + e.key + " (longer than 32 KiB once its references are resolved)"
+	}
+	msg := e.code + ": " + e.key + " -> " + e.ref.String()
+	if e.code == codeUnresolvedRef {
+		msg += " (" + e.ref.Namespace + " has not been deployed yet; deploy it first)"
+	}
+	return msg
+}
+
+// refNamespaces are the sorted service slugs the env's references name, and
+// whether any reference names a shared variable.
+func refNamespaces(env map[string]string) (slugs []string, shared bool) {
+	for _, v := range env {
+		for _, r := range refs.Find(v) {
+			if r.IsShared() {
+				shared = true
+			} else if !slices.Contains(slugs, r.Namespace) {
+				slugs = append(slugs, r.Namespace)
+			}
+		}
+	}
+	slices.Sort(slugs)
+	return slugs, shared
+}
+
+// resolveRefs resolves every reference of env against scope, key by key in
+// key order (the first failure is stable). env is not modified.
+//
+// SEC-1: a value stops resolving as soon as it would pass
+// runtime.MaxEnvValueBytes (the API's cap on a written value), and the
+// whole env as soon as it would pass runtime.MaxResolvedEnvBytes (sum of
+// len(key)+len(value)+2); both are reference_too_large. The check runs
+// before the result grows, so many references to a large value never
+// allocate their expansion.
+func resolveRefs(env map[string]string, scope refScope) (refResult, error) {
+	res := refResult{env: make(map[string]string, len(env))}
+	used := 0
+	for _, k := range slices.Sorted(maps.Keys(env)) {
+		budget := runtime.MaxResolvedEnvBytes - used - len(k) - 2
+		limit := min(runtime.MaxEnvValueBytes, budget)
+		if limit < 0 {
+			return refResult{}, &refError{code: codeTooLarge, key: k, total: true}
+		}
+		v, err := refs.ReplaceLimit(env[k], limit, func(r refs.Ref) (string, error) {
+			val, secret, err := scope.lookup(r)
+			if err != nil {
+				re := &refError{key: k, ref: r, code: codeUnknownRef, noService: errors.Is(err, errRefNoService)}
+				if errors.Is(err, errRefUnresolved) {
+					re.code = codeUnresolvedRef
+				}
+				return "", re
+			}
+			if strings.Contains(val, refs.Open) {
+				res.warnings = append(res.warnings, fmt.Sprintf(
+					"Variable %s: the value of %s holds another reference, which was used as written. References are resolved one level only.",
+					k, r.String()))
+			}
+			add := func(v string) {
+				if !slices.Contains(res.scrub, v) {
+					res.scrub = append(res.scrub, v)
+				}
+			}
+			if secret {
+				add(val)
+			}
+			if t := scope.services[r.Namespace]; t != nil && !r.IsShared() {
+				for _, p := range t.passwords {
+					add(p)
+				}
+			}
+			return val, nil
+		})
+		if errors.Is(err, refs.ErrTooLarge) {
+			return refResult{}, &refError{code: codeTooLarge, key: k, total: budget < runtime.MaxEnvValueBytes}
+		}
+		if err != nil {
+			return refResult{}, err
+		}
+		// A value without references is returned as is, unchecked (the API
+		// caps it); it still counts toward the total.
+		if used += len(k) + len(v) + 2; used > runtime.MaxResolvedEnvBytes {
+			return refResult{}, &refError{code: codeTooLarge, key: k, total: true}
+		}
+		res.env[k] = v
+	}
+	return res, nil
+}
+
+var (
+	errRefNoService  = errors.New("no such service")  // unknown_reference
+	errRefNoVar      = errors.New("no such variable") // unknown_reference
+	errRefUnresolved = errors.New("not deployed yet") // unresolved_reference
+)
+
+// lookup is one reference's value and whether it is a secret.
+func (s refScope) lookup(r refs.Ref) (string, bool, error) {
+	if r.IsShared() { // never a service, even if a row held the slug (P2-1 ruling 2)
+		v, ok := s.shared[r.Key]
+		if !ok {
+			return "", false, errRefNoVar
+		}
+		return v, true, nil
+	}
+	t, ok := s.services[r.Namespace]
+	if !ok {
+		return "", false, errRefNoService
+	}
+	if v, ok := t.vars[r.Key]; ok {
+		return v, t.secret[r.Key], nil
+	}
+	if t.needsPassword[r.Key] {
+		return "", false, errRefUnresolved
+	}
+	return "", false, errRefNoVar
+}
+
+// deployEnv is a service's variables for a deployment with every reference
+// resolved (decryptedEnv, then resolveRefs), and the secret values the
+// references added (to scrub). Without a reference nothing more is read.
+// A reference that cannot be resolved, or a value that resolves too large,
+// is a non-retryable error (UnknownReference, UnresolvedReference,
+// ReferenceTooLarge) naming keys only. Each activity resolves again, so a
+// value changed mid-deploy can differ between the build and the container;
+// by design, resolved values never travel through workflow inputs (STAFF-8). Warnings go
+// to the deployment (the store drops duplicates: each activity that uses
+// the env resolves it again).
+func (a *Activities) deployEnv(ctx context.Context, job store.Job) (map[string]string, []string, error) {
+	env, err := a.decryptedEnv(ctx, job.ServiceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	slugs, shared := refNamespaces(env)
+	if len(slugs) == 0 && !shared {
+		return env, nil, nil
+	}
+	scope, err := a.refScope(ctx, job.ProjectID, slugs, shared)
+	if err != nil {
+		return nil, nil, err
+	}
+	res, err := resolveRefs(env, scope)
+	var re *refError
+	if errors.As(err, &re) {
+		a.deployNotice(ctx, job.DeploymentID, job.ServiceID, sourceSystem, "[error] "+re.line())
+		return nil, nil, temporal.NewNonRetryableApplicationError(re.Error(), refTemporalType[re.code], nil)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, w := range res.warnings {
+		if err := a.Store.AddDeploymentWarning(ctx, job.DeploymentID, w); err != nil {
+			a.Log.Warn("could not store a deployment warning", "deploymentId", job.DeploymentID, "error", err)
+		}
+	}
+	return res.env, res.scrub, nil
+}
+
+// refScope loads the services the references name (live services of the
+// project only: another project's slug, or a deleted service, is unknown)
+// and, when asked, the project's shared variables.
+func (a *Activities) refScope(ctx context.Context, projectID string, slugs []string, shared bool) (refScope, error) {
+	scope := refScope{services: map[string]*refTarget{}, shared: map[string]string{}}
+	if projectID == "" {
+		return scope, nil // never ListServices(""), which lists every project
+	}
+	if len(slugs) > 0 {
+		svcs, err := a.Store.ListServices(ctx, projectID)
+		if err != nil {
+			return refScope{}, err
+		}
+		for _, svc := range svcs {
+			if svc.Slug == refs.Shared || !slices.Contains(slugs, svc.Slug) {
+				continue
+			}
+			user, err := a.decryptedEnv(ctx, svc.ID)
+			if err != nil {
+				return refScope{}, err
+			}
+			in := refTargetInput{Slug: svc.Slug, ServiceType: svc.ServiceType, User: user, System: a.targetSystemVars(svc)}
+			if m, ok := Managed[svc.ServiceType]; ok {
+				in.Password = user[m.PasswordEnv]
+			}
+			scope.services[svc.Slug] = newRefTarget(in)
+		}
+	}
+	if shared {
+		raw, err := a.Store.ProjectVarMap(ctx, projectID)
+		if err != nil {
+			return refScope{}, err
+		}
+		for k, v := range raw {
+			plain, err := a.Secrets.Decrypt(v)
+			if err != nil {
+				return refScope{}, fmt.Errorf("shared variable %s: %w", k, err)
+			}
+			scope.shared[k] = plain
+		}
+	}
+	return scope, nil
+}
+
+// targetSystemVars are the system variables a reference to svc can read:
+// its id, name, project, private domain and (routed services) public
+// domain. Nothing that belongs to one of its deployments (deployment id,
+// git branch and commit): a reference is resolved when the consumer
+// deploys, not when the target does.
+func (a *Activities) targetSystemVars(svc store.Service) map[string]string {
+	public := ""
+	if !store.IsManaged(svc.ServiceType) && a.Router != nil {
+		public = publicDomainOf(a.Router.RuntimeURL(svc.ID))
+	}
+	sys := SystemVars(store.Job{ServiceID: svc.ID, ProjectID: svc.ProjectID, ServiceName: svc.Name,
+		ServiceType: store.TypeImage /* no git variables */, Slug: svc.Slug}, public, PrivateDomain(svc.Slug))
+	delete(sys, VarDeploymentID)
+	return sys
+}

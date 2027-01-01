@@ -714,6 +714,9 @@ func TestManagedSetupKeysAreReserved(t *testing.T) {
 		{store.TypePostgres, "POSTGRES_USER"}, {store.TypePostgres, "POSTGRES_DB"}, {store.TypePostgres, "PGDATA"},
 		{store.TypePostgres, "PGPORT"}, {store.TypeMySQL, "MYSQL_DATABASE"}, {store.TypeMySQL, "MYSQL_TCP_PORT"},
 		{store.TypeMongoDB, "MONGO_INITDB_ROOT_USERNAME"},
+		// P2-5 re-review RR-1/RR-2: whole image namespaces.
+		{store.TypeMySQL, "MYSQL_USER"}, {store.TypeMySQL, "MYSQL_PASSWORD"}, {store.TypeMySQL, "MYSQL_ROOT_HOST"},
+		{store.TypePostgres, "POSTGRES_INITDB_ARGS"}, {store.TypeMongoDB, "MONGO_INITDB_DATABASE"},
 	} {
 		f := testutil.Seed(t, hs.st, c.typ)
 		tok := hs.token(f.UserID)
@@ -732,11 +735,8 @@ func TestManagedSetupKeysAreReserved(t *testing.T) {
 			t.Fatalf("%s %s not deleted", c.typ, c.key)
 		}
 	}
-	// MySQL's optional extra user does not change what is published.
-	f := testutil.Seed(t, hs.st, store.TypeMySQL)
-	expectStatus(t, hs.do("POST", "/services/"+f.ServiceID+"/env", hs.token(f.UserID), map[string]any{"key": "MYSQL_USER", "value": "appuser"}), 200)
-	f = testutil.Seed(t, hs.st, store.TypeApp)
-	for _, key := range []string{"POSTGRES_USER", "PGDATA", "MYSQL_DATABASE", "MONGO_INITDB_ROOT_USERNAME"} {
+	f := testutil.Seed(t, hs.st, store.TypeApp)
+	for _, key := range []string{"POSTGRES_USER", "PGDATA", "MYSQL_DATABASE", "MYSQL_PASSWORD", "MONGO_INITDB_ROOT_USERNAME"} {
 		expectStatus(t, hs.do("POST", "/services/"+f.ServiceID+"/env", hs.token(f.UserID), map[string]any{"key": key, "value": "mine"}), 200)
 	}
 }

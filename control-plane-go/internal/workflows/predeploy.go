@@ -162,7 +162,7 @@ func (a *Activities) preDeploy(ctx context.Context, in PreDeployInput) error {
 	if job.Image == nil {
 		return temporal.NewNonRetryableApplicationError("image_not_built_yet", "ImageMissing", nil)
 	}
-	env, err := a.decryptedEnv(ctx, job.ServiceID) // plaintext stays in this activity
+	env, refScrub, err := a.deployEnv(ctx, job) // plaintext stays in this activity
 	if err != nil {
 		return err
 	}
@@ -184,7 +184,7 @@ func (a *Activities) preDeploy(ctx context.Context, in PreDeployInput) error {
 		return err
 	}
 
-	scrub := slices.Collect(maps.Values(env))
+	scrub := append(slices.Collect(maps.Values(env)), refScrub...) // P2-6 STAFF-2 (a)
 	var sink build.LogSink = build.NopSink{}
 	var out io.WriteCloser = nopWriteCloser{}
 	if a.BuildLogs != nil {

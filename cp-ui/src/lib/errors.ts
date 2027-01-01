@@ -75,7 +75,8 @@ const CODE_MESSAGES: Record<string, string> = {
   service_not_found: "That service no longer exists.",
   invalid_env_var:
     "Invalid environment variable. Names use letters, digits, _ . - ; values are a single line of at most 32 KiB (use base64 for multi-line values such as PEM keys).",
-  reserved_env_var: "That variable name is reserved by the platform. Choose another name.",
+  reserved_env_var:
+    "That variable name is reserved by the platform (on a database: its generated password and its image settings, POSTGRES_* and PG*, MYSQL_*, MONGO_INITDB_*). Choose another name.",
   reserved_variable:
     "Names starting with INFRAPILOT_ are reserved for the system variables Infra Pilot sets on every service. Choose another name.",
   request_too_large: "That request was too large.",

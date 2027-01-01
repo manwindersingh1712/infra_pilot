@@ -128,7 +128,7 @@ func build(serviceType, slug string, hasPassword bool, rawURL, password string) 
 // URL is the connection URL of a managed database of serviceType at
 // host:port with password percent-escaped; "" for another type.
 func URL(serviceType, host string, port int, password string) string {
-	return join(serviceType, host, port, escapeUserinfo(password))
+	return join(serviceType, host, port, EscapeUserinfo(password))
 }
 
 // MaskedURL is URL with store.MaskedValue in place of the password.
@@ -148,11 +148,12 @@ func join(serviceType, host string, port int, pw string) string {
 	return u
 }
 
-// escapeUserinfo percent-escapes every byte outside RFC 3986's unreserved
+// EscapeUserinfo percent-escapes every byte outside RFC 3986's unreserved
 // set (letters, digits, "-._~"), so no character of a password can end the
 // userinfo or change the URL's meaning, and every client library decodes it
-// the same way (no "+" for a space, unlike query escaping).
-func escapeUserinfo(s string) string {
+// the same way (no "+" for a space, unlike query escaping). The worker
+// scrubs a referenced database's password in this form too (P2-6 STAFF-2).
+func EscapeUserinfo(s string) string {
 	const hex = "0123456789ABCDEF"
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {

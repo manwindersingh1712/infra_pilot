@@ -136,6 +136,11 @@ func (s *Server) routes(mux router) {
 	mux.Handle("POST /projects", s.private(s.createProject))
 	mux.Handle("GET /projects", s.private(s.listProjects))
 	mux.Handle("GET /projects/{id}", s.private(s.getProject))
+	// Plan 4 P2-6: shared variables and the names references can use.
+	mux.Handle("GET /projects/{id}/variables", s.private(s.getProjectVariables))
+	mux.Handle("POST /projects/{id}/variables", s.private(s.setProjectVariable))
+	mux.Handle("DELETE /projects/{id}/variables/{key}", s.private(s.deleteProjectVariable))
+	mux.Handle("GET /projects/{id}/references", s.private(s.getProjectReferences))
 
 	mux.Handle("POST /services", s.private(s.createService))
 	mux.Handle("GET /services", s.private(s.listServices))

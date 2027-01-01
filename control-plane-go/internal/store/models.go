@@ -147,6 +147,13 @@ type EnvVar struct {
 	Key       string    `json:"key"`
 	Value     string    `json:"value"`
 	CreatedAt Timestamp `json:"createdAt"`
+	// Reference is set by the API on a value made only of references
+	// (refs.IsPure): it holds no secret, so it is listed as written (P2-6
+	// PROD-2).
+	Reference bool `json:"reference,omitempty"`
+	// References are the "<ns>.<KEY>" names the value references, set by the
+	// API's list even when the value is masked (names only; P2-6 PROD-1).
+	References []string `json:"references,omitempty"`
 	// TooLarge is set only by ListEnvVarsAfter: the value was over the size cap
 	// and Value is empty. Not set for an oversize value that starts with enc:v1:.
 	TooLarge bool `json:"-"`
@@ -230,22 +237,40 @@ func ReservedEnvKey(serviceType, key string) bool {
 		ManagedSetupEnvKey(serviceType, key)
 }
 
-// ManagedSetupEnvKey reports whether key is an image variable of a managed
-// database that would change what its published variables (the Connect tab,
-// later ${{db.VAR}} references) describe: the user, the database, the port,
-// or, for postgres, where the data lives (a PGDATA outside the volume is lost
-// on the next deploy). P2-5 STAFF-1. The API refuses to set one; the worker
-// drops a Node-era row, so the image's value (workflows.Managed) holds.
-// MySQL's MYSQL_USER/MYSQL_PASSWORD stay settable: they add a second user and
-// change neither root nor the database that is published.
+// ManagedSetupEnvKey reports whether key is in a managed database image's
+// own configuration namespace, which could change what its published
+// variables (the Connect tab, ${{db.VAR}} references) describe or harm the
+// database: postgres every POSTGRES_* and PG* key (POSTGRES_USER,
+// POSTGRES_DB, PGDATA, PGPORT, and POSTGRES_INITDB_ARGS, which the
+// entrypoint evaluates, POSTGRES_INITDB_WALDIR, which puts the WAL outside
+// the volume); mysql every MYSQL_* key (MYSQL_USER and MYSQL_PASSWORD are
+// put unescaped into the entrypoint's root SQL, MYSQL_ROOT_HOST and
+// MYSQL_ONETIME_PASSWORD break the published root connection); mongodb
+// every MONGO_INITDB_* key. P2-5 STAFF-1, widened to whole namespaces by the
+// P2-5 re-review (RR-1/RR-2). The prefix is compared in any letter case,
+// like IsSystemVarKey, so a look-alike never sits next to the real name
+// (the images read the upper-case names only; refusing the others costs
+// nothing). The generated password (ManagedPasswordKey) and the auth
+// switches (AuthDisablingEnvKey) are not included: they keep their own
+// checks and messages. The API refuses to set one; the worker drops a
+// Node-era row, so the image's value (workflows.Managed) holds.
 func ManagedSetupEnvKey(serviceType, key string) bool {
+	if ManagedPasswordKey(serviceType, key) || AuthDisablingEnvKey(serviceType, key) {
+		return false
+	}
+	var prefixes []string
 	switch serviceType {
 	case TypePostgres:
-		return key == "POSTGRES_USER" || key == "POSTGRES_DB" || key == "PGDATA" || key == "PGPORT"
+		prefixes = []string{"POSTGRES", "PG"}
 	case TypeMySQL:
-		return key == "MYSQL_DATABASE" || key == "MYSQL_TCP_PORT"
+		prefixes = []string{"MYSQL_"}
 	case TypeMongoDB:
-		return key == "MONGO_INITDB_ROOT_USERNAME"
+		prefixes = []string{"MONGO_INITDB_"}
+	}
+	for _, p := range prefixes {
+		if len(key) >= len(p) && strings.EqualFold(key[:len(p)], p) {
+			return true
+		}
 	}
 	return false
 }

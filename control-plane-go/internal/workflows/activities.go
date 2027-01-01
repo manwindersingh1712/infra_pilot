@@ -326,12 +326,15 @@ func (a *Activities) BuildImage(ctx context.Context, in BuildInput) (BuildOutput
 	}
 	svcconfig.Normalize(&job.Settings)
 	var env map[string]string
+	var refScrub []string
 	// A removed JS type (nodejs, nextjs, react) gets no variables: its build
 	// fails at once with builder_removed (Plan 4 Task 13 step 5).
 	if !build.RemovedBuildType(job.ServiceType) {
 		// Plaintext stays in this activity: Detect only scrubs these values
 		// from its output (Task 6 passes them to the build as secrets).
-		if env, err = a.decryptedEnv(ctx, job.ServiceID); err != nil {
+		// References are resolved here (P2-6); the parts they resolved to
+		// are scrubbed too (STAFF-2 (a)).
+		if env, refScrub, err = a.deployEnv(ctx, job); err != nil {
 			return BuildOutput{}, err
 		}
 	}
@@ -353,7 +356,7 @@ func (a *Activities) BuildImage(ctx context.Context, in BuildInput) (BuildOutput
 	var sink build.LogSink = build.NopSink{}
 	summary := !a.BuildLogsFull
 	if a.BuildLogs != nil {
-		scrub := buildLogScrub(*job.RepoURL, env)
+		scrub := append(buildLogScrub(*job.RepoURL, env), refScrub...)
 		// Exactly one sink: each starts its drain goroutine (STAFF-R2-1).
 		var rs *build.RedisSink
 		if summary {
@@ -380,7 +383,7 @@ func (a *Activities) BuildImage(ctx context.Context, in BuildInput) (BuildOutput
 		// Plan 4 P2-2: the system variables, apart from the owner's (not
 		// scrubbed, not in the secrets-hash); the builder adds the commit it
 		// checked out under VarGitCommitSha.
-		SystemEnv: a.systemVars(ctx, job), CommitShaEnv: VarGitCommitSha,
+		SystemEnv: a.systemVars(ctx, job), CommitShaEnv: VarGitCommitSha, ScrubValues: refScrub,
 		Log: sink,
 	})
 	if err != nil {
@@ -876,7 +879,7 @@ func (a *Activities) runContainer(ctx context.Context, in RunInput) (RunResult, 
 	job := a.withIdentity(ctx, in.Job)
 	stop := keepAlive(ctx, 20*time.Second, "running") // image pulls can outlast the heartbeat timeout
 	defer stop()
-	env, err := a.decryptedEnv(ctx, job.ServiceID) // plaintext stays in this activity: never a result, input or heartbeat
+	env, _, err := a.deployEnv(ctx, job) // plaintext stays in this activity: never a result, input or heartbeat
 	if err != nil {
 		return RunResult{}, err
 	}

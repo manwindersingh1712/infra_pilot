@@ -56,6 +56,11 @@ type Spec struct {
 	// sets to the commit it checked out (also BuildResult.CommitSha).
 	SystemEnv    map[string]string
 	CommitShaEnv string
+	// ScrubValues are more secret values to mask wherever BuildEnv values
+	// are masked (Plan 4 P2-6 STAFF-2 (a)): the parts references resolved to
+	// (a referenced database's password, a shared variable), which no
+	// BuildEnv value holds on its own. Never passed to the build.
+	ScrubValues []string
 
 	// Log receives the tenant-visible build log (Task 7): the output of
 	// clone, prepare, buildx and push, scrubbed, with the prefixes [clone],
@@ -790,7 +795,7 @@ func (b Builder) detectInput(s Spec, repo string) DetectInput {
 	}
 	return DetectInput{
 		RepoDir: repo, WorkDir: filepath.Join(s.WorkDir, "detect"), Dashboard: dash,
-		BuildEnv: s.BuildEnv, SystemEnv: s.SystemEnv, RepoURL: s.RepoURL, ServiceID: s.ServiceID, DeploymentID: s.DeploymentID,
+		BuildEnv: s.BuildEnv, SystemEnv: s.SystemEnv, ScrubValues: s.ScrubValues, RepoURL: s.RepoURL, ServiceID: s.ServiceID, DeploymentID: s.DeploymentID,
 		BuilderForced: s.ServiceType == store.TypeDocker,
 	}
 }
@@ -894,7 +899,7 @@ func (b Builder) secretValues(s Spec, d DetectResult) (ids []string, supplied ma
 		v, ok := planSecretValue(id, d.Effective.Settings, keys, env)
 		if !ok {
 			// SEC-R2-2: the id comes from the repo; scrub it like Detect does.
-			sc := newScrubber(slices.Collect(maps.Values(s.BuildEnv)), nil)
+			sc := newScrubber(append(slices.Collect(maps.Values(s.BuildEnv)), s.ScrubValues...), nil)
 			return nil, nil, failDetect(sc.hint(fmt.Sprintf("the build needs the secret %q, but the service has no variable of that name", id)))
 		}
 		supplied[id] = v

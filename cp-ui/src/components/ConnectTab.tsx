@@ -222,7 +222,7 @@ export function ConnectTab({
       <h3 style={{ ...sectionTitle, marginTop: 0 }}>Private network</h3>
       <div style={{ ...card, padding: space.lg, display: "flex", flexDirection: "column", gap: space.md }}>
         <div style={{ display: "flex", alignItems: "center", gap: space.md }}>
-          <span style={{ ...monoValue, flex: 1, fontSize: fontSize.base }} data-field="host">
+          <span style={{ ...monoValue, flex: 1, fontSize: fontSize.base }} data-field="host" title={address}>
             {address}
           </span>
           {copyButton("host", address, false)}
@@ -237,7 +237,7 @@ export function ConnectTab({
           <div style={{ display: "flex", flexDirection: "column", gap: space.sm, paddingTop: space.md, borderTop: `1px solid ${color.border}` }}>
             <div style={{ display: "flex", alignItems: "center", gap: space.md }}>
               <span style={{ fontSize: fontSize.sm, color: color.textMuted, minWidth: 96 }}>Local (dev)</span>
-              <span style={{ ...monoValue, flex: 1 }} data-field="local">
+              <span style={{ ...monoValue, flex: 1 }} data-field="local" title={`${info.local.host}:${info.local.port}`}>
                 {info.local.host}:{info.local.port}
               </span>
               {copyButton("local", `${info.local.host}:${info.local.port}`, false)}
@@ -245,7 +245,7 @@ export function ConnectTab({
             {localUrl && (
               <div style={{ display: "flex", alignItems: "center", gap: space.md }} data-field={localUrl.field}>
                 <span style={{ fontSize: fontSize.sm, color: color.textMuted, minWidth: 96 }}>{localUrl.label}</span>
-                <span style={{ ...monoValue, flex: 1 }}>{localUrl.value}</span>
+                <span style={{ ...monoValue, flex: 1 }} title={localUrl.secret ? undefined : localUrl.value}>{localUrl.value}</span>
                 {copyButton(localUrl.field, localUrl.copyValue, localUrl.secret)}
               </div>
             )}
@@ -291,7 +291,8 @@ export function ConnectTab({
             <span role="rowheader" style={{ ...mono, fontSize: fontSize.sm, color: color.textMuted, overflowWrap: "anywhere" }}>
               {row.label}
             </span>
-            <span role="cell" style={monoValue}>
+            {/* P2-5 re-review RR-3: a cut-off value shows in full on hover (never a secret). */}
+            <span role="cell" style={monoValue} title={row.secret ? undefined : row.value}>
               {row.value}
             </span>
             <span role="cell">{copyButton(row.field, row.copyValue, row.secret)}</span>

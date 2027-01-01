@@ -272,6 +272,7 @@ func TestManagedEnvDropsSetupVars(t *testing.T) {
 	owner := map[string]string{
 		"POSTGRES_USER": "owner-user-value", "POSTGRES_DB": "owner-db-value", "PGDATA": "/tmp/owner-pgdata", "PGPORT": "6543",
 		"MYSQL_DATABASE": "owner-db-value", "MYSQL_TCP_PORT": "3307", "MYSQL_USER": "appuser",
+		"MYSQL_PASSWORD": "owner-pw-value", "MYSQL_ROOT_HOST": "owner-host-value", "POSTGRES_INITDB_ARGS": "owner-args-value",
 		"MONGO_INITDB_ROOT_USERNAME": "owner-user-value", "FOO": "bar",
 	}
 	for _, typ := range []string{store.TypePostgres, store.TypeMySQL, store.TypeMongoDB, store.TypeRedis} {

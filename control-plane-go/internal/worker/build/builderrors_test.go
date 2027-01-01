@@ -53,3 +53,24 @@ func TestBuildAndPushScrubsValuesFromBuildErrors(t *testing.T) {
 		})
 	}
 }
+
+// Plan 4 P2-6 STAFF-2 (a): the parts a reference resolved to (a referenced
+// database's password) are scrubbed like a variable value, though no
+// variable holds exactly that value (BuildEnv holds the resolved URL).
+func TestBuildAndPushScrubsScrubValues(t *testing.T) {
+	const pw = "s3ntinel-ref-pw-77" // gitleaks:allow
+	fail := errors.New("docker buildx: exit status 1: auth failed for " + pw)
+	r := newDetectRunner(t, "express", "express", nil)
+	r.buildErr = fail
+	var logs bytes.Buffer
+	s := appSpec(t, store.TypeApp)
+	s.BuildEnv = map[string]string{"DATABASE_URL": "postgresql://postgres:" + pw + "@db.internal:5432/app"}
+	s.ScrubValues = []string{pw}
+	_, err := secretsBuilder(r.FakeRunner, &logs).BuildAndPush(context.Background(), s)
+	if err == nil {
+		t.Fatal("no error")
+	}
+	if strings.Contains(err.Error(), "s3ntinel") || strings.Contains(logs.String(), "s3ntinel") {
+		t.Fatalf("leaked: %v\nlogs:\n%s", err, logs.String())
+	}
+}

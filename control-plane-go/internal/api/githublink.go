@@ -140,6 +140,13 @@ func applySource(ctx context.Context, tx *store.Store, uid string, cur store.Ser
 			return err
 		}
 	}
+	// A push that still waits was for the old branch, repository or
+	// auto-deploy setting (gate G-3).
+	if branch != cur.Branch {
+		if err := tx.CancelQueuedPush(ctx, cur.ID); err != nil {
+			return err
+		}
+	}
 	if !moved && !gh.unlink && gh.link == nil && gh.autoDeploy == nil {
 		return nil
 	}
@@ -161,6 +168,10 @@ func applySource(ctx context.Context, tx *store.Store, uid string, cur store.Ser
 	err := tx.SetServiceGithub(ctx, cur.ID, repoID, instID, nil, auto)
 	if errors.Is(err, store.ErrNotFound) { // the service is locked, so it is the installation
 		return errInstallationGone
+	}
+	otherRepo := cur.GithubRepoID != nil && (repoID == nil || *repoID != *cur.GithubRepoID)
+	if err == nil && (otherRepo || cur.AutoDeploy && !auto) {
+		err = tx.CancelQueuedPush(ctx, cur.ID)
 	}
 	return err
 }

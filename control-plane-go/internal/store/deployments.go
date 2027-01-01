@@ -149,14 +149,31 @@ const supersededByManual = "Superseded by a newer deployment."
 // T6-3). Call it in the transaction that holds the service's lock (PushTargets), before
 // QueueDeployment; ClaimDeploy takes the same lock.
 func (s *Store) SupersedeQueuedPush(ctx context.Context, serviceID, newSha string, arrived time.Time) (int, error) {
+	return s.failQueuedPush(ctx, serviceID, supersededByPush(newSha), &arrived)
+}
+
+const pushSettingsChanged = "Not deployed: the service's repository, branch or auto-deploy setting changed after this push."
+
+// CancelQueuedPush marks all of the service's queued push deployments failed
+// because the settings they were queued for changed (Plan 5 gate G-3). Like
+// SupersedeQueuedPush it needs the service's lock and leaves building rows
+// and manual deployments alone.
+func (s *Store) CancelQueuedPush(ctx context.Context, serviceID string) error {
+	_, err := s.failQueuedPush(ctx, serviceID, pushSettingsChanged, nil)
+	return err
+}
+
+// failQueuedPush fails the queued push deployments older than before (nil:
+// all of them) with a warning.
+func (s *Store) failQueuedPush(ctx context.Context, serviceID, warning string, before *time.Time) (int, error) {
 	tag, err := s.db.Exec(ctx,
 		`UPDATE "Deployment" SET "status" = 'failed', "updatedAt" = now(),
 		        "warnings" = CASE WHEN jsonb_array_length("warnings") < $4
 		                           AND NOT "warnings" @> jsonb_build_array(left($2::text, $3))
 		                     THEN "warnings" || to_jsonb(left($2::text, $3)) ELSE "warnings" END
 		 WHERE "serviceId" = $1 AND "trigger" = 'push' AND "status" = 'queued'
-		   AND "createdAt" < $5`,
-		serviceID, supersededByPush(newSha), MaxDeploymentWarningChars, MaxDeploymentWarnings, arrived)
+		   AND ($5::timestamp IS NULL OR "createdAt" < $5)`,
+		serviceID, warning, MaxDeploymentWarningChars, MaxDeploymentWarnings, before)
 	return int(tag.RowsAffected()), err
 }
 
@@ -227,8 +244,8 @@ const DeployingStaleAfter = 4 * time.Hour
 // one service (other services are unaffected) but, unlike FOR UPDATE, does not
 // block the FOR KEY SHARE that Deployment inserts take on the Service foreign
 // key. A row already deploying is this deployment's own
-// retry or resumed run and wins again. A queued push deployment that a newer
-// deployment of the service overtook (supersededBy) is marked failed with a
+// retry or resumed run and wins again. A queued deployment that a newer one
+// of the service overtook (supersededBy) is marked failed with a
 // warning and lost (Plan 5 Q1 ruling), before the busy check so it never
 // waits behind the newer one. Otherwise a queued row wins unless another
 // deployment of the service is deploying and was updated within
@@ -297,19 +314,27 @@ func (s *Store) ClaimDeploy(ctx context.Context, id string) (ClaimResult, error)
 	return res, nil
 }
 
-// supersededBy returns the warning for a push deployment when a newer
+// supersededBy returns the warning for a deployment that must not run any
+// more, "" otherwise. A push deployment loses when a newer
 // deployment of its service, of either trigger, is deployed (retired
 // included) or deploying and updated within DeployingStaleAfter (a row left
-// by a killed run neither blocks nor supersedes), and "" otherwise. Newer is arrival order at Infra
-// Pilot ("createdAt", then "id"), not commit order. Manual deployments are
-// never superseded, and a newer queued, building or failed row does not
-// count: it deploys later, or never did.
+// by a killed run neither blocks nor supersedes). Newer is arrival order at Infra
+// Pilot ("createdAt", then "id"), not commit order. A newer queued, building
+// or failed row does not count: it deploys later, or never did.
+//
+// A manual deployment of a branch tip (its ref is not a commit id) loses only
+// to a newer push that is deployed: it may have cloned the commit before that
+// push (Plan 5 gate G-1). While such a push is deploying it waits (ClaimBusy),
+// since the push may fail. One that names a commit never loses, so a rollback
+// always runs.
 func (s *Store) supersededBy(ctx context.Context, id string) (string, error) {
 	var trigger, sha string
 	err := s.db.QueryRow(ctx,
 		`SELECT n."trigger", n."commitSha" FROM "Deployment" d JOIN "Deployment" n ON n."serviceId" = d."serviceId"
-		 WHERE d."id" = $1 AND d."trigger" = 'push' AND (n."status" = 'deployed'
-		        OR (n."status" = 'deploying' AND n."updatedAt" > now() - $2::bigint * interval '1 second'))
+		 WHERE d."id" = $1
+		   AND CASE WHEN d."trigger" = 'push' THEN n."status" = 'deployed'
+		                 OR (n."status" = 'deploying' AND n."updatedAt" > now() - $2::bigint * interval '1 second')
+		            ELSE d."commitSha" !~* '^[0-9a-f]{7,64}$' AND n."trigger" = 'push' AND n."status" = 'deployed' END
 		   AND (n."createdAt", n."id") > (d."createdAt", d."id")
 		 ORDER BY n."createdAt" DESC, n."id" DESC LIMIT 1`, id, int64(DeployingStaleAfter/time.Second)).Scan(&trigger, &sha)
 	if errors.Is(err, pgx.ErrNoRows) {

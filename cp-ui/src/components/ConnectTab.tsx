@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { apiFetch, humanizeApiError } from "../lib/api";
 import {
-  cliCommand, cliHint, connectPath, connectRows, connectionPanelState, copyButtonLabel, localUrlRow, noPasswordNotice, parseConnectInfo,
+  cliCommand, cliHint, connectPath, connectReference, connectReferenceHint, connectRows, connectionPanelState, copyButtonLabel, localUrlRow, noPasswordNotice, parseConnectInfo,
   type ConnectInfo, type CopyResult, type DeploymentLike,
 } from "../lib/serviceActions";
 import { buttonStyle, color, font, fontSize, noticeStyle, radius, space } from "../lib/theme";
@@ -13,6 +13,12 @@ import { buttonStyle, color, font, fontSize, noticeStyle, radius, space } from "
 // the plain values, which stay in this component only, are never logged or
 // put in a URL of this page, and are dropped when the tab unmounts or the
 // deployment changes.
+//
+// A variable row's main Copy puts the reference ${{<slug>.<KEY>}} on the
+// clipboard (Part 2 gate PROD-1): another service that holds the reference
+// follows a password change; a pasted value does not. "Copy value" keeps the
+// plain value (the reveal rules above). The dev-only local URL and the
+// terminal command are not variables and copy their values.
 
 type Load<T> = { kind: "loading" } | { kind: "ready"; info: T } | { kind: "failed"; message: string };
 
@@ -149,15 +155,17 @@ export function ConnectTab({
     if (await fetchRevealed()) setShow(true);
   }
 
-  async function copySecret(field: string) {
+  // copySecret copies the plain value of field; flashField is the button
+  // whose label shows the outcome (a variable row's "Copy value").
+  async function copySecret(field: string, flashField = field) {
     const info = await fetchRevealed();
     if (!info || masked.kind !== "ready") {
-      flash(field, false);
+      flash(flashField, false);
       return;
     }
     const row = [...connectRows(masked.info, info, false), localUrlRow(masked.info, info, false)].find((r) => r?.field === field);
-    if (row?.copyValue) copy(row.copyValue, field);
-    else flash(field, false);
+    if (row?.copyValue) copy(row.copyValue, flashField);
+    else flash(flashField, false);
   }
 
   if (deploymentId === null) {
@@ -205,15 +213,15 @@ export function ConnectTab({
   const cli = cliCommand(info);
   const address = `${info.host}:${info.port}`;
 
-  const copyButton = (field: string, value: string | null, secret: boolean) => (
+  const copyButton = (field: string, value: string | null, secret: boolean, label = "Copy", ariaLabel = `Copy ${field}`, flashField = field) => (
     <button
       type="button"
-      aria-label={`Copy ${field}`}
-      onClick={() => (value !== null ? copy(value, field) : secret ? void copySecret(field) : undefined)}
+      aria-label={ariaLabel}
+      onClick={() => (value !== null ? copy(value, flashField) : secret ? void copySecret(field, flashField) : undefined)}
       disabled={value === null && !secret}
       style={smallButton(value === null && !secret)}
     >
-      {copyButtonLabel(copied, field)}
+      {copyButtonLabel(copied, flashField, label)}
     </button>
   );
 
@@ -281,7 +289,7 @@ export function ConnectTab({
             data-field={row.field}
             style={{
               display: "grid",
-              gridTemplateColumns: "minmax(110px, 30%) 1fr auto",
+              gridTemplateColumns: "minmax(110px, 30%) 1fr auto auto",
               alignItems: "center",
               gap: space.md,
               padding: `${space.sm + 2}px ${space.lg}px`,
@@ -295,12 +303,17 @@ export function ConnectTab({
             <span role="cell" style={monoValue} title={row.secret ? undefined : row.value}>
               {row.value}
             </span>
-            <span role="cell">{copyButton(row.field, row.copyValue, row.secret)}</span>
+            <span role="cell">
+              {copyButton(row.field, connectReference(info, row.field), false, "Copy", `Copy reference to ${row.field}`, `ref:${row.field}`)}
+            </span>
+            <span role="cell">
+              {copyButton(row.field, row.copyValue, row.secret, "Copy value", `Copy value of ${row.field}`, `value:${row.field}`)}
+            </span>
           </div>
         ))}
       </div>
       <p style={{ ...muted, marginTop: space.sm }}>
-        Copy these into another service&apos;s Variables to connect it to this database.
+        {connectReferenceHint(info)}
       </p>
 
       {cli && (

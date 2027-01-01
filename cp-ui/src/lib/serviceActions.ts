@@ -3,6 +3,7 @@
 // No DOM, no import.meta, so node can run them (scripts/check-api-logic.ts).
 
 import { ApiError, humanizeApiError } from "./errors.ts";
+import { refExpr } from "./references.ts";
 
 export interface DeploymentLike {
   serviceId?: string;
@@ -159,6 +160,41 @@ export function localUrlRow(masked: ConnectInfo, revealed: ConnectInfo | null, s
   return { field: "LOCAL_URL", label: "Local URL", value: show && r ? r : masked.local.url, copyValue: r, secret: true };
 }
 
+// ---- references to published variables (Part 2 gate PROD-1)
+
+const PRIVATE_SUFFIX = ".internal";
+
+// connectSlug is the service's current slug: the connect answer's host is
+// <slug>.internal, built from the service's slug of today (not the deployed
+// one), so a reference copied here is the one the next deploy resolves.
+export function connectSlug(info: ConnectInfo): string {
+  return info.host.endsWith(PRIVATE_SUFFIX) ? info.host.slice(0, -PRIVATE_SUFFIX.length) : info.host;
+}
+
+// connectReference is what a row's primary Copy puts on the clipboard:
+// ${{<slug>.<KEY>}}. It needs no reveal and never holds a value.
+export function connectReference(info: ConnectInfo, key: string): string {
+  return refExpr(connectSlug(info), key);
+}
+
+// The connection-URL variable each managed database publishes
+// (internal/published): the example of the hint under the variables.
+const URL_KEY: Readonly<Record<string, string>> = {
+  postgres: "DATABASE_URL",
+  mysql: "MYSQL_URL",
+  redis: "REDIS_URL",
+  mongodb: "MONGO_URL",
+};
+
+// connectReferenceHint is the sentence under the variables: reference them,
+// do not paste the values (a pasted password does not follow a password
+// change or a rename).
+export function connectReferenceHint(info: ConnectInfo): string {
+  const key = URL_KEY[info.serviceType] ?? info.variables[0]?.key;
+  const example = key ? `, for example ${connectReference(info, key)}` : "";
+  return `Reference these in another service's Variables${example}; the value follows password changes and is resolved on that service's next deploy.`;
+}
+
 // noPasswordNotice: the database has no stored password (a Node-era Redis or
 // MongoDB). A redeploy generates one; Redis applies it on every start, the
 // other images only when they create the database on an empty volume, so the
@@ -208,9 +244,10 @@ export function safeEncodeURIComponent(v: string): string {
 
 export type CopyResult = { field: string; ok: boolean } | null;
 
-// copyButtonLabel: "Copied!" only after the clipboard write succeeded.
-export function copyButtonLabel(result: CopyResult, field: string): string {
-  if (!result || result.field !== field) return "Copy";
+// copyButtonLabel: "Copied!" only after the clipboard write succeeded;
+// idle is the button's resting label ("Copy", "Copy value").
+export function copyButtonLabel(result: CopyResult, field: string, idle = "Copy"): string {
+  if (!result || result.field !== field) return idle;
   return result.ok ? "Copied!" : "Copy failed";
 }
 

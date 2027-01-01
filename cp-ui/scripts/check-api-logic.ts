@@ -32,7 +32,7 @@ import {
 import {
   DELETE_CLOSED, DELETING_NOTICE, beginDelete, cliCommand, connectPath, connectRows, deploymentBadge, cancelDelete,
   classifyDeleteError, connectedServiceNames, deletePath, failDelete, openDelete, parseConnectInfo,
-  pickConnectionDeployment, NO_PASSWORD_TEXT, localUrlRow, noPasswordNotice, cliHint, ARM_GUARD_MS, isDeliberateConfirm, safeEncodeURIComponent, connectionPanelState, copyButtonLabel, deploymentsOf,
+  pickConnectionDeployment, NO_PASSWORD_TEXT, localUrlRow, noPasswordNotice, cliHint, ARM_GUARD_MS, isDeliberateConfirm, safeEncodeURIComponent, connectionPanelState, copyButtonLabel, connectReference, connectReferenceHint, connectSlug, deploymentsOf,
   type ConnectInfo, type ConnectRow, PURGE_ARMED_LABEL, PURGE_ARM_MS, PURGE_LABEL, disarmPurge, nextFocusIndex, shouldClosePanel, deleteFailedNotice, purgeButtonLabel,
 } from "../src/lib/serviceActions.ts";
 import {
@@ -772,6 +772,33 @@ await check("connectRows: no password gives no secret row", () => {
   const none = connectFixture({ hasPassword: false, variables: connectFixture().variables.filter((v) => !v.secret) });
   assert.equal(connectRows(none, null, true).some((r) => r.secret), false);
   assert.equal(NO_PASSWORD_TEXT, "Redeploy to generate a password");
+});
+
+await check("connectReference: the main Copy is ${{<slug>.<KEY>}}, never a value (Part 2 gate PROD-1)", () => {
+  const info = (serviceType: string, host: string, keys: string[]): ConnectInfo =>
+    connectFixture({ serviceType, host, variables: keys.map((key) => ({ key, value: "********", secret: true })) });
+  const rows: [string, string, string[], string, string][] = [
+    ["postgres", "gate-pg.internal", ["DATABASE_URL", "PGPASSWORD"], "${{gate-pg.DATABASE_URL}}",
+      "Reference these in another service's Variables, for example ${{gate-pg.DATABASE_URL}}; the value follows password changes and is resolved on that service's next deploy."],
+    ["mysql", "gate-my.internal", ["MYSQL_URL", "MYSQLPASSWORD"], "${{gate-my.MYSQL_URL}}",
+      "Reference these in another service's Variables, for example ${{gate-my.MYSQL_URL}}; the value follows password changes and is resolved on that service's next deploy."],
+    ["redis", "cache.internal", ["REDIS_URL", "REDISPASSWORD"], "${{cache.REDIS_URL}}",
+      "Reference these in another service's Variables, for example ${{cache.REDIS_URL}}; the value follows password changes and is resolved on that service's next deploy."],
+    ["mongodb", "mongo-2.internal", ["MONGO_URL", "MONGOPASSWORD"], "${{mongo-2.MONGO_URL}}",
+      "Reference these in another service's Variables, for example ${{mongo-2.MONGO_URL}}; the value follows password changes and is resolved on that service's next deploy."],
+  ];
+  for (const [type, host, keys, ref, hint] of rows) {
+    const i = info(type, host, keys);
+    assert.equal(connectSlug(i), host.replace(/\.internal$/, ""), type);
+    assert.equal(connectReference(i, keys[0]), ref, type);
+    assert.equal(connectReferenceHint(i), hint, type);
+    // The reference holds no value: the same with or without a reveal.
+    assert.ok(!connectReference(i, keys[1]).includes("*") && connectReference(i, keys[1]).endsWith(`.${keys[1]}}}`), type);
+  }
+  assert.equal(connectSlug(connectFixture({ host: "odd" })), "odd", "a host without .internal is kept");
+  assert.equal(copyButtonLabel(null, "value:X", "Copy value"), "Copy value");
+  assert.equal(copyButtonLabel({ field: "value:X", ok: true }, "value:X", "Copy value"), "Copied!");
+  assert.equal(copyButtonLabel({ field: "ref:X", ok: true }, "value:X", "Copy value"), "Copy value", "the reference copy does not flash the value button");
 });
 
 await check("noPasswordNotice: promises only what a redeploy does (P2-5 PROD-4)", () => {

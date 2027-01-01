@@ -26,6 +26,10 @@ import {
   ENV_CHANGED_EVENT, parseSuggestions, suggestionDoneText, suggestionExistsQuestion, suggestionKeptText, suggestionQuestion, suggestionSameText, suggestionStep, type Suggestion,
 } from "../lib/references";
 
+// The canvas zoom floor, for Fit View and the zoom controls: 0.2 fits about
+// ten nodes in a laptop-sized canvas (Part 2 gate PROD-2).
+const CANVAS_MIN_ZOOM = 0.2;
+
 const nodeTypes = {
   service: ServiceNode
 };
@@ -663,7 +667,10 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
           onNodeClick={onNodeClick}
           nodeTypes={nodeTypes}
           fitView
-          fitViewOptions={{ padding: 0.2 }}
+          fitViewOptions={{ padding: 0.2, minZoom: CANVAS_MIN_ZOOM }}
+          // React Flow's default minZoom (0.5) keeps Fit View from showing a
+          // project of about ten services (Part 2 gate PROD-2).
+          minZoom={CANVAS_MIN_ZOOM}
           attributionPosition="bottom-right"
           deleteKeyCode="Delete"
         >

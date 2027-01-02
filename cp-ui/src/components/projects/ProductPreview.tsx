@@ -60,16 +60,13 @@ export function ProductPreview() {
               <StatusBadge variant="dot" tone="success" label="Live" />
             </div>
             <div style={{ flex: 1, padding: "12px 14px", border: `1px solid ${color.border}`, borderRadius: radius.card, background: color.bg, fontFamily: font.mono, fontSize: fontSize.sm, lineHeight: lineHeight.log }}>
-              <Line time="12:05:04">Running migrations</Line>
-              <Line time="12:05:07">Migrations finished</Line>
+              <Line time="12:05:01">[info] Running the pre-deploy command.</Line>
+              <Line time="12:05:04">Applied migration 0042_orders</Line>
+              <Line time="12:05:07">[info] The pre-deploy command finished.</Line>
               <Line time="12:05:09">Connected to postgres.internal</Line>
               <Line time="12:05:10">Connected to redis.internal</Line>
               <Line time="12:05:11">Listening on :8080</Line>
               <Line time="12:05:14">GET /health 200</Line>
-              <Line time="12:05:22">GET /products 200</Line>
-              <Line time="12:05:23">GET /products/42 200</Line>
-              <Line time="12:05:27">POST /cart 201</Line>
-              <Line time="12:05:31">GET /cart 200</Line>
             </div>
           </div>
         </div>

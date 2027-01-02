@@ -1,6 +1,6 @@
 // Checks of redesign worker A: pages (projects, auth, landing, 404).
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import {
   cardSummary, createdText, createPreviewLoader, MINI, miniLayout, parseCanvas, previewKind, serviceStates, visibleProjects,
   type CanvasPreview, type Project,
@@ -128,8 +128,10 @@ await check("projects: leaving the page drops waiting requests, and they can be 
 });
 
 await check("landing: none of the removed claims came back (F9)", () => {
-  const src = readFileSync(new URL("../../src/pages/LandingPage.tsx", import.meta.url), "utf8");
-  for (const claim of [/websocket/i, /metric/i, /pricing/i, /automatically/i, /monitor/i, /full build/i, /free/i]) {
+  const dir = new URL("../../src/components/landing/", import.meta.url);
+  const files = [new URL("../../src/pages/LandingPage.tsx", import.meta.url), ...readdirSync(dir).map((f) => new URL(f, dir))];
+  const src = files.map((f) => readFileSync(f, "utf8")).join("\n");
+  for (const claim of [/websocket/i, /metric/i, /pricing/i, /automatically/i, /monitor/i, /full build/i, /free/i, /autoscal/i, /multi-region/i, /custom domain/i, /uptime/i]) {
     // Comments may explain; the page's text may not claim.
     assert.ok(!claim.test(src.replace(/^\s*\/\/.*$/gm, "")), String(claim));
   }

@@ -283,7 +283,7 @@ flowchart TB
 
 ## 8. Production topology (one VM)
 
-From `docker-compose.yml` + `docker-compose.prod.yml`; runbook `docs/superpowers/runbook/prod-compose.md`.
+From `docker-compose.yml` + `docker-compose.prod.yml`.
 
 ```mermaid
 flowchart TB

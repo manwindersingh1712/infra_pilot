@@ -2,7 +2,7 @@
 #
 #   docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.production up -d --build
 #
-# Runbook: docs/superpowers/runbook/prod-compose.md. Needs Docker Compose
+# Topology: docs/architecture.md. Needs Docker Compose
 # v2.24.4 or newer for the !reset / !override tags.
 #
 # What changes against the dev base file:
@@ -27,8 +27,8 @@
 # - The GitHub App (Plan 5) is optional and off without GITHUB_APP_ID. Its
 #   private key is a file secret: one host copy for the API (uid 65532), one
 #   for the worker (root without capabilities), since neither can read the
-#   other's 0400 file and a key others can read is refused (CTO-7). Runbook:
-#   docs/superpowers/runbook/github-app.md.
+#   other's 0400 file and a key others can read is refused (CTO-7). Setup:
+#   README "GitHub App".
 services:
   postgres:
     environment:

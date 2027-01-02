@@ -132,7 +132,7 @@ Put `$HOME/bin` on your `PATH`, or set `RAILPACK_BIN=$HOME/bin/railpack` for the
 
 ### 2. Configure
 
-**control-plane-go/.env** (read by the API, worker and migrate; full list in `.claude/CLAUDE.md` and `control-plane-go/internal/config/config.go`):
+**control-plane-go/.env** (read by the API, worker and migrate; full list in `control-plane-go/internal/config/config.go`):
 ```
 APP_ENV=development
 API_PORT=8080
@@ -215,11 +215,20 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.
 * **Caddy** is the only public listener (80/443, Let's Encrypt): `https://API_HOST` → the API, `https://APP_HOST` → the built UI, any other host over plain HTTP → nginx (tenant apps at `http://<serviceId>.<SERVICE_BASE_DOMAIN>/`).
 * Temporal runs on the shared Postgres; a one-shot `migrate` service applies migrations before the API and worker start.
 * `control-plane-go/scripts/smoke-prod.sh` tests the production overlay on a dev machine in an isolated compose project.
-* Runbook (DNS, requirements, first bring-up, upgrades): `docs/superpowers/runbook/prod-compose.md`.
+* Every setting is explained in `control-plane-go/.env.production.example`; the topology is in `docs/architecture.md`.
+
+## GitHub App
+
+Optional. It adds private repositories, a repository picker, deploy on push and "Continue with GitHub". Create one under GitHub > **Settings** > **Developer settings** > **GitHub Apps**:
+
+* Callback URL `https://APP_HOST/github/callback` (`http://localhost:5173/github/callback` in development). Keep **Expire user authorization tokens** and **Request user authorization (OAuth) during installation** on, and "Only on this account".
+* Permissions: **Contents** and **Metadata** read-only; **Email addresses** read-only is optional (new users whose GitHub email is private).
+* Webhook: `https://API_HOST/webhooks/github` with a secret, event **Push**. Leave it off in development.
+* Set `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_WEBHOOK_SECRET` and `GITHUB_APP_PRIVATE_KEY_FILE` (the `.pem`, outside the repository, readable by you only). In production the compose file reads two copies of the key, see `control-plane-go/.env.production.example`.
 
 ## API
 
-All routes except `/healthz`, `/readyz`, `/auth/*` and `/dev/login` need `Authorization: Bearer <access token>`. The full list is in `.claude/CLAUDE.md`.
+All routes except `/healthz`, `/readyz`, `/auth/*` and `/dev/login` need `Authorization: Bearer <access token>`. The full list is in `control-plane-go/internal/api/server.go`.
 
 ### Authentication
 

@@ -1,5 +1,5 @@
 // Design tokens of the console ("night flight": dark blue surfaces, one cyan
-// accent). Inline styles only (CLAUDE.md "UI Architecture"): components
+// accent). Inline styles only: components
 // import these values instead of repeating hex codes, and index.css reads
 // them as --cp-* variables (cssVars). Pure module: no React, so
 // scripts/check-api-logic.ts can import it and check the contrast ratios.

@@ -1,2 +1,2 @@
 Mounted at /run/secrets/github-app.pem by docker-compose.prod.yml while the
-GitHub integration is off. Never put a key here: runbook/github-app.md.
+GitHub integration is off. Never put a key here: README "GitHub App".

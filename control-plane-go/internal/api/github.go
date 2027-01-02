@@ -201,6 +201,7 @@ type skippedInstallation struct {
 const (
 	skipLinkedElsewhere = "linked_elsewhere"    // another workspace holds it
 	skipDisconnected    = "disconnected"        // it was removed from this workspace; naming its id restores it
+	skipNeedsChoice     = "needs_choice"        // may be linked to this shared workspace, by its id
 	skipNotOwner        = "not_account_owner"   // someone else's personal account
 	skipUnsupported     = "unsupported_account" // neither a user nor an organisation
 	skipNotOrgAdmin     = "not_org_admin"       // the GitHub user is no administrator of the organisation
@@ -243,8 +244,9 @@ func (s *Server) linkRefusal(ctx context.Context, f foundInstallations, i github
 // connectGitHub is POST /github/installations {code, state, installationId?},
 // sent by the callback page. It proves with the code which installations the
 // caller's GitHub user can access, then links installationId, or without it
-// every one it may (Q4), listing the others as skipped. The workspace is the
-// one the state was made for. What that workspace holds already is refreshed,
+// every one it may (Q4), listing the others as skipped. In a shared workspace
+// nothing new is linked without its id. The workspace is the one the state was
+// made for. What that workspace holds already is refreshed,
 // without asking again who may link it. The user token lives in this handler
 // only (CTO-2). GitHub is read first, so its failure links nothing.
 func (s *Server) connectGitHub(w http.ResponseWriter, r *http.Request) {
@@ -321,6 +323,11 @@ func (s *Server) connectGitHub(w http.ResponseWriter, r *http.Request) {
 				s.githubError(w, r, err)
 				return
 			}
+		}
+		if reason == "" && !byID && !ws.Personal {
+			// The other members get its private repositories, so the user
+			// names it first.
+			reason = skipNeedsChoice
 		}
 		if reason == "" {
 			continue

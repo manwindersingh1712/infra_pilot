@@ -304,7 +304,11 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 			if err != nil && time.Since(checked) < maxUnchecked {
 				continue // the database did not answer; the next round decides
 			}
-			_ = send("end", map[string]string{"reason": "access_removed"})
+			reason := "access_removed"
+			if err != nil {
+				reason = "unavailable" // not known: the client may try again
+			}
+			_ = send("end", map[string]string{"reason": reason})
 			return
 		case <-ping.C:
 			if arm() != nil {

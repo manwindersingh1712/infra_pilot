@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -573,6 +574,65 @@ func TestDeleteWorkspaceTakesMembersInvitesAndLinks(t *testing.T) {
 
 // An installation serves the services of its own workspace only, also when one
 // user is in both.
+// Who leaves takes their personal GitHub account along, and only that.
+func TestLeavingDisconnectsThePersonalAccount(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	ws := sharedWorkspace(t, st, f.UserID)
+	u := newAccount(t, st)
+	addMember(t, ws, u.ID, store.RoleAdmin)
+	org := installation(102, "acme")
+	org.AccountType = "Organization"
+	link := func(user, workspace string, in store.GithubInstallation) {
+		t.Helper()
+		if err := st.LinkInstallation(ctx, user, workspace, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link(u.ID, ws, installation(101, "octo"))
+	link(u.ID, ws, org)
+	link(f.UserID, ws, installation(103, "other"))
+	link(u.ID, store.PersonalWorkspaceID(u.ID), installation(104, "second"))
+	p := must(st.CreateProject(ctx, "shared", f.UserID, ws, store.RoleMember))
+	repo, inst := int64(55), int64(101)
+	svc := must(st.CreateService(ctx, store.NewService{ProjectID: p.ID, Name: "x", ServiceType: store.TypeApp, Branch: "main", GithubRepoID: &repo, GithubInstallationID: &inst}))
+	if svc.GithubInstallationID == nil {
+		t.Fatal("not linked")
+	}
+	if err := st.RemoveMember(ctx, ws, u.ID, u.ID, store.RoleViewer); err != nil {
+		t.Fatal(err)
+	}
+	if got := must(st.RemovedInstallationIDs(ctx, ws)); !slices.Equal(got, []int64{101}) {
+		t.Fatalf("removed %v", got)
+	}
+	if n := countRows(t, `SELECT count(*)::int FROM "Service" WHERE "id" = $1 AND "githubInstallationId" IS NULL AND "githubRepoId" = 55`, svc.ID); n != 1 {
+		t.Error("the service keeps the installation")
+	}
+	link(u.ID, store.PersonalWorkspaceID(u.ID), installation(101, "octo")) // theirs again
+}
+
+// A user of an older API gets the missing workspace, once.
+func TestEnsurePersonalWorkspace(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	u := newAccount(t, st)
+	ws := store.PersonalWorkspaceID(u.ID)
+	if _, err := pool.Exec(ctx, `DELETE FROM "Workspace" WHERE "id" = $1`, ws); err != nil {
+		t.Fatal(err)
+	}
+	ensure := func() error { return st.EnsurePersonalWorkspace(ctx, u.ID) }
+	for _, err := range race(ensure, ensure, ensure) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if w, err := st.WorkspaceFor(ctx, ws, u.ID, store.RoleOwner); err != nil || !w.Personal {
+		t.Fatalf("%+v %v", w, err)
+	}
+	if err := st.EnsurePersonalWorkspace(ctx, "gone"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestInstallationStaysInItsWorkspace(t *testing.T) {
 	st, ctx := newStore(t), context.Background()
 	f := testutil.Seed(t, st, store.TypeApp)

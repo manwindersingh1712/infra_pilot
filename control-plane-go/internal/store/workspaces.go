@@ -253,6 +253,8 @@ func (s *Store) SetMemberRole(ctx context.Context, workspaceID, actorID, targetI
 
 // RemoveMember removes the target, who may be the actor (leaving), and revokes
 // the open invites they made: an invite must not outlive its maker's access.
+// Their own GitHub account goes with them: they could not disconnect it any
+// more. An organisation's stays.
 func (s *Store) RemoveMember(ctx context.Context, workspaceID, actorID, targetID string, minRole Role) error {
 	return s.inWorkspace(ctx, workspaceID, actorID, minRole, func(tx *Store, w Workspace) error {
 		t, err := tx.lockedMember(ctx, w, targetID)
@@ -265,6 +267,9 @@ func (s *Store) RemoveMember(ctx context.Context, workspaceID, actorID, targetID
 		// Nor may one that is still open for them bring them back.
 		if _, err := tx.db.Exec(ctx, `UPDATE "WorkspaceInvite" SET "revokedAt" = now()
 			WHERE "workspaceId" = $1 AND "email" = $2 AND "acceptedAt" IS NULL AND "revokedAt" IS NULL`, workspaceID, InviteEmail(t.Email)); err != nil {
+			return err
+		}
+		if err := tx.unlinkPersonalInstallations(ctx, workspaceID, targetID); err != nil {
 			return err
 		}
 		return tx.revokeInvitesOf(ctx, workspaceID, targetID)

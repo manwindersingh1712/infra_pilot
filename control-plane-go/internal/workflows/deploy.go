@@ -125,6 +125,12 @@ func DeployWorkflow(ctx workflow.Context, deploymentID string) error {
 
 	var job store.Job
 	if err := workflow.ExecuteActivity(short, a.LoadJob, deploymentID).Get(ctx, &job); err != nil {
+		// Nothing starts this deployment again, so it must not stay queued.
+		cleanup, _ := workflow.NewDisconnectedContext(ctx)
+		cleanup = workflow.WithActivityOptions(cleanup, shortOptions())
+		if cerr := workflow.ExecuteActivity(cleanup, a.MarkFailed, deploymentID).Get(cleanup, nil); cerr != nil {
+			workflow.GetLogger(ctx).Warn("MarkFailed failed", "deploymentId", deploymentID, "err", cerr)
+		}
 		return err
 	}
 	if job.Status != store.StatusQueued {

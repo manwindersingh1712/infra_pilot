@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -335,6 +336,38 @@ func TestConnectBelongsToTheWorkspace(t *testing.T) {
 	}
 	if !strings.Contains(h.logs.String(), "workspaceId="+w.ws) {
 		t.Error("the log does not name the workspace")
+	}
+}
+
+// A shared workspace gets no account its user did not name: the other members
+// would read its private repositories.
+func TestConnectASharedWorkspaceAsksFirst(t *testing.T) {
+	g := newGithubHarness(t)
+	uid, tok := g.user("a@x.co")
+	g.gh.visible = []int64{77, 79}
+	expectStatus(t, g.connect(tok, g.state(tok), 77), 200)
+	expectStatus(t, g.do("DELETE", "/github/installations/77", tok, nil), 204)
+	rec := g.do("POST", "/workspaces", tok, map[string]string{"name": "Team"})
+	expectStatus(t, rec, 200)
+	ws := decode[map[string]any](t, rec)["id"].(string)
+	state := func() string {
+		t.Helper()
+		m := decode[map[string]any](t, g.do("GET", "/github/status?workspaceId="+ws, tok, nil))
+		u, err := url.Parse(m["authorizeUrl"].(string))
+		if err != nil || u.Query().Get("state") == "" {
+			t.Fatalf("no state for %s: %v", uid, m)
+		}
+		return u.Query().Get("state")
+	}
+	rec = g.connect(tok, state(), nil)
+	expectStatus(t, rec, 200)
+	if st := decode[ghStatus](t, rec); len(st.Linked) != 0 || !slices.Equal(st.Skipped, []ghSkipped{{77, "acct-77", "needs_choice"}, {79, "acct-79", "needs_choice"}}) {
+		t.Fatalf("without an id: %+v", st)
+	}
+	expectStatus(t, g.connect(tok, state(), 79), 200)
+	rec = g.connect(tok, state(), nil) // held now: refreshed
+	if st := decode[ghStatus](t, rec); !slices.Equal(st.Linked, []int64{79}) {
+		t.Fatalf("held: %+v", st)
 	}
 }
 

@@ -30,6 +30,18 @@ func withPersonalWorkspace(insertUser string) string {
 		 SELECT ` + userCols + ` FROM u`
 }
 
+// EnsurePersonalWorkspace makes the personal workspace of a user who has none:
+// an API older than migration 00011 made them while or after it ran.
+func (s *Store) EnsurePersonalWorkspace(ctx context.Context, userID string) error {
+	_, err := s.db.Exec(ctx,
+		`WITH w AS (INSERT INTO "Workspace" ("id", "name", "personal")
+		   SELECT 'ws_' || u."id", 'Personal', true FROM "User" u
+		   WHERE u."id" = $1 AND NOT EXISTS (SELECT 1 FROM "Workspace" WHERE "id" = 'ws_' || u."id")
+		   ON CONFLICT DO NOTHING RETURNING "id")
+		 INSERT INTO "WorkspaceMember" ("workspaceId", "userId", "role") SELECT "id", $1, 'owner' FROM w`, userID)
+	return err
+}
+
 // CreateUser makes a user and their personal workspace. It returns ErrConflict
 // when the email is already registered.
 func (s *Store) CreateUser(ctx context.Context, email, passwordHash string, name *string) (User, error) {

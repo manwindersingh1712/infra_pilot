@@ -66,7 +66,9 @@ CREATE INDEX "GithubInstallation_workspaceId_idx" ON "GithubInstallation"("works
 
 -- +goose Down
 -- Members and invites are lost. A project or an installation of a shared
--- workspace goes back to the user who made or linked it.
+-- workspace goes back to the user who made or linked it, EVEN IF THEY WERE
+-- REMOVED FROM IT, with its variables and secrets, and the remaining owners lose
+-- it. Once shared workspaces exist, restore a backup instead.
 ALTER TABLE "GithubInstallation" DROP COLUMN "workspaceId";
 ALTER TABLE "Project" DROP COLUMN "workspaceId";
 DROP TABLE "WorkspaceInvite";

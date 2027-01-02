@@ -71,6 +71,7 @@ func (s *Server) issueTokens(ctx context.Context, userID string) (string, string
 }
 
 func (s *Server) writeAuth(w http.ResponseWriter, r *http.Request, u store.User) {
+	s.ensureWorkspace(r, u.ID)
 	access, refresh, err := s.issueTokens(r.Context(), u.ID)
 	if err != nil {
 		s.internalError(w, r, err)
@@ -167,6 +168,14 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 // all get the same 401 body. The store rotates in one transaction. A replay
 // inside auth.RefreshGrace (two tabs racing) revokes nothing; a replay after it
 // revokes the token's family (the store does this). The token is never logged.
+// ensureWorkspace runs at every sign-in and refresh. The session works without
+// it, so a failure is only logged; the next one tries again.
+func (s *Server) ensureWorkspace(r *http.Request, userID string) {
+	if err := s.Store.EnsurePersonalWorkspace(r.Context(), userID); err != nil {
+		s.Log.Warn("checking the personal workspace failed", "userId", userID, "requestId", requestID(r), "error", err)
+	}
+}
+
 func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		RefreshToken string `json:"refreshToken"`
@@ -201,6 +210,7 @@ func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
+	s.ensureWorkspace(r, userID)
 	access, err := s.Signer.Sign(userID)
 	if err != nil {
 		s.internalError(w, r, err)

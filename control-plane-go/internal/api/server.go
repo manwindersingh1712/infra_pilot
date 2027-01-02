@@ -87,8 +87,10 @@ type Server struct {
 	githubLinkLimit *ipLimiter
 	// POST /workspaces, keyed by user; the two invite routes, per address.
 	workspaceLimit *ipLimiter
-	inviteLimit    *ipLimiter
-	githubTokens   *githubCache // tokens and lists; nil while GitHub is off
+	// POST /workspaces/{id}/invites, per user.
+	makeInviteLimit *ipLimiter
+	inviteLimit     *ipLimiter
+	githubTokens    *githubCache // tokens and lists; nil while GitHub is off
 	// POST /webhooks/github (Plan 5 Task 6): webhookLimit counts bad
 	// signatures only. The two logs are written at most once a minute.
 	webhookLimit   *ipLimiter
@@ -133,6 +135,7 @@ func newServer(d Deps) *Server {
 		githubListLimit:    newIPLimiter(githubListBurst, githubListEvery),
 		githubLinkLimit:    newIPLimiter(githubLinkBurst, githubLinkEvery),
 		workspaceLimit:     newIPLimiter(workspaceBurst, workspaceEvery),
+		makeInviteLimit:    newIPLimiter(makeInviteBurst, makeInviteEvery),
 		inviteLimit:        lim(inviteBurst, strictEvery),
 		githubTokens:       tokens,
 		webhookLimit:       lim(webhookBadBurst, webhookBadEvery),
@@ -193,7 +196,7 @@ func (s *Server) routes(mux router) {
 	mux.Handle("PATCH /workspaces/{id}/members/{userId}", s.private(s.setMemberRole))
 	mux.Handle("DELETE /workspaces/{id}/members/{userId}", s.private(s.removeMember))
 	mux.Handle("GET /workspaces/{id}/invites", s.private(s.listInvites))
-	mux.Handle("POST /workspaces/{id}/invites", s.private(s.createInvite))
+	mux.Handle("POST /workspaces/{id}/invites", s.private(userLimited(s.makeInviteLimit, s.createInvite)))
 	mux.Handle("DELETE /workspaces/{id}/invites/{inviteId}", s.private(s.revokeInvite))
 	mux.Handle("POST /invites/preview", s.inviteLimit.wrap(s.private(s.previewInvite)))
 	mux.Handle("POST /invites/accept", s.inviteLimit.wrap(s.private(s.acceptInvite)))

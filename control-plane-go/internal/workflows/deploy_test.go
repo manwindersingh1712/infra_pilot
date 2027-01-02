@@ -773,14 +773,15 @@ func TestDeploySkipsWhenNotQueued(t *testing.T) {
 	}
 }
 
-func TestDeployLoadJobFailureEndsWithoutCleanup(t *testing.T) {
+// The event is used up, so the row must not stay queued for ever.
+func TestDeployLoadJobFailureMarksFailedOnly(t *testing.T) {
 	env, tr := newWorkflowEnv(), &trace{}
 	var a *Activities
 	env.OnActivity(a.LoadJob, mock.Anything, mock.Anything).Return(store.Job{}, nonRetryable("deployment not found", "NotFound")).Once()
 	mockAll(env, tr, appJob())
 	env.ExecuteWorkflow(DeployWorkflow, "d1")
 
-	if env.GetWorkflowError() == nil || len(tr.get()) != 0 {
+	if env.GetWorkflowError() == nil || !slices.Equal(tr.get(), []string{"failed"}) {
 		t.Fatalf("err=%v steps=%v", env.GetWorkflowError(), tr.get())
 	}
 }

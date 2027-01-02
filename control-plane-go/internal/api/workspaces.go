@@ -15,7 +15,11 @@ import (
 const (
 	workspaceEvery = 6 * time.Second // POST /workspaces: 10/min per user
 	workspaceBurst = 10
-	inviteBurst    = 10 // the two invite routes together, 10/min per address
+	// POST …/invites per user, a little above the exact store.MaxInvitesPerHour,
+	// which forgets the invites of a deleted workspace.
+	makeInviteEvery = 3 * time.Minute
+	makeInviteBurst = 25
+	inviteBurst     = 10 // the two invite routes together, 10/min per address
 )
 
 // workspaceOr404 returns the workspace id names when the caller's role there

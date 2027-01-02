@@ -195,6 +195,19 @@ func (s *Store) UnlinkInstallation(ctx context.Context, workspaceID string, inst
 	return nil
 }
 
+// unlinkPersonalInstallations disconnects, like UnlinkInstallation, the
+// personal GitHub accounts that the user linked to the workspace.
+func (s *Store) unlinkPersonalInstallations(ctx context.Context, workspaceID, userID string) error {
+	_, err := s.db.Exec(ctx,
+		`WITH inst AS (
+		   UPDATE "GithubInstallation" SET "removedAt" = now(), "updatedAt" = now()
+		   WHERE "workspaceId" = $1 AND "userId" = $2 AND "accountType" = 'User' AND "removedAt" IS NULL
+		   RETURNING "installationId")
+		 UPDATE "Service" SET "githubInstallationId" = NULL
+		 WHERE "githubInstallationId" IN (SELECT "installationId" FROM inst)`, workspaceID, userID)
+	return err
+}
+
 // MarkInstallation applies an installation webhook: InstallationRemoved (the
 // App was uninstalled; the services change as in UnlinkInstallation),
 // InstallationSuspended or InstallationUnsuspended (services unchanged). An

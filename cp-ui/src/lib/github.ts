@@ -20,6 +20,8 @@ export interface GitHubStatus {
   installUrl: string;
   authorizeUrl: string;
   installations: GitHubInstallation[];
+  // The GitHub account the user signs in to Infra Pilot with, null when off.
+  signInLogin: string | null;
 }
 
 // POST /github/installations.
@@ -186,6 +188,30 @@ export function readReconnect(raw: string | null, user: string): number | null {
   try {
     const v = JSON.parse(raw ?? "null") as { id?: unknown; user?: unknown } | null;
     return v && v.user === user && validId(v.id) ? v.id : null;
+  } catch {
+    return null;
+  }
+}
+
+// What a sign-in with GitHub, or turning it on, keeps while the browser is at
+// GitHub. The verifier is what makes this browser the only one that can finish
+// it; the state tells its callback from a connect's. readPending is null for
+// anything else, an older one than GitHub's state (10 minutes) included.
+export interface PendingSignIn {
+  kind: "signin" | "link";
+  state: string;
+  verifier: string;
+  at: number;
+}
+
+const PENDING_MS = 10 * 60_000;
+
+export function readPending(raw: string | null, now: number): PendingSignIn | null {
+  try {
+    const v = JSON.parse(raw ?? "null") as Partial<PendingSignIn> | null;
+    if (!v || (v.kind !== "signin" && v.kind !== "link") || typeof v.at !== "number" || now - v.at > PENDING_MS || v.at > now) return null;
+    if (typeof v.state !== "string" || !v.state || typeof v.verifier !== "string" || !v.verifier) return null;
+    return { kind: v.kind, state: v.state, verifier: v.verifier, at: v.at };
   } catch {
     return null;
   }

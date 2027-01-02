@@ -79,6 +79,7 @@ type Server struct {
 	githubStatusLimit  *ipLimiter
 	githubConnectLimit *ipLimiter
 	githubUserLimit    *ipLimiter
+	githubSignInLimit  *ipLimiter // POST /auth/github/*, per address; not the login bucket
 	// Plan 5 Task 4, keyed by user: the two picker lists together, and the
 	// creates and links that read from GitHub.
 	githubListLimit *ipLimiter
@@ -124,6 +125,7 @@ func newServer(d Deps) *Server {
 		githubStatusLimit:  newIPLimiter(githubStatusBurst, githubStatusEvery),
 		githubConnectLimit: lim(defaultStrictBurst, strictEvery), // the login routes' numbers, not their bucket (T3-3)
 		githubUserLimit:    newIPLimiter(githubConnectBurst, githubConnectEvery),
+		githubSignInLimit:  lim(githubSignInBurst, strictEvery),
 		githubListLimit:    newIPLimiter(githubListBurst, githubListEvery),
 		githubLinkLimit:    newIPLimiter(githubLinkBurst, githubLinkEvery),
 		githubTokens:       tokens,
@@ -168,6 +170,10 @@ func (s *Server) routes(mux router) {
 	mux.Handle("POST /auth/login", strict(s.login))
 	mux.Handle("POST /auth/refresh", refresh(s.refresh))
 	mux.Handle("POST /auth/logout", refresh(s.logout))
+	// Sign in with GitHub.
+	mux.HandleFunc("GET /auth/methods", s.authMethods)
+	mux.Handle("POST /auth/github/start", s.githubSignInLimit.wrap(s.needsGitHub(s.startGitHubSignIn)))
+	mux.Handle("POST /auth/github/finish", s.githubSignInLimit.wrap(s.needsGitHub(s.finishGitHubSignIn)))
 	if s.DevLogin {
 		mux.HandleFunc("POST /dev/login", devHostOnly(s.devLogin))
 	}
@@ -211,6 +217,10 @@ func (s *Server) routes(mux router) {
 	mux.Handle("GET /github/status", s.private(s.needsGitHub(userLimited(s.githubStatusLimit, s.githubStatus))))
 	mux.Handle("POST /github/installations", s.githubConnectLimit.wrap(s.private(s.needsGitHub(userLimited(s.githubUserLimit, s.connectGitHub)))))
 	mux.Handle("DELETE /github/installations/{installationId}", s.private(s.needsGitHub(s.disconnectGitHub)))
+
+	mux.Handle("POST /github/signin/start", s.private(s.needsGitHub(userLimited(s.githubUserLimit, s.startGitHubSignInLink))))
+	mux.Handle("POST /github/signin", s.private(s.needsGitHub(userLimited(s.githubUserLimit, s.linkGitHubSignIn))))
+	mux.Handle("DELETE /github/signin", s.private(s.needsGitHub(s.unlinkGitHubSignIn)))
 
 	mux.Handle("GET /github/repos", s.private(s.needsGitHub(userLimited(s.githubListLimit, s.listGithubRepos))))
 	mux.Handle("GET /github/repos/{repoId}/branches", s.private(s.needsGitHub(userLimited(s.githubListLimit, s.listGithubBranches))))

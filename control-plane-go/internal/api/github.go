@@ -75,6 +75,8 @@ type githubStatusBody struct {
 	InstallURL    string               `json:"installUrl"`
 	AuthorizeURL  string               `json:"authorizeUrl"`
 	Installations []githubInstallation `json:"installations"`
+	// SignInLogin is the GitHub account the user signs in with, null when off.
+	SignInLogin *string `json:"signInLogin"`
 }
 
 // manageURL is GitHub's page for changing or uninstalling an installation.
@@ -104,6 +106,10 @@ func (s *Server) newGitHubStatus(ctx context.Context, uid string) (githubStatusB
 	if err != nil {
 		return githubStatusBody{}, err
 	}
+	signIn, err := s.Store.GithubSignIn(ctx, uid)
+	if err != nil {
+		return githubStatusBody{}, err
+	}
 	nonce, err := s.GitHub.States.Issue(ctx, uid)
 	if err != nil {
 		return githubStatusBody{}, err
@@ -113,7 +119,8 @@ func (s *Server) newGitHubStatus(ctx context.Context, uid string) (githubStatusB
 		Configured: true,
 		InstallURL: "https://github.com/apps/" + s.GitHub.Slug + "/installations/new?" + url.Values{"state": {state}}.Encode(),
 		// No redirect_uri: GitHub then uses the App's registered callback.
-		AuthorizeURL:  "https://github.com/login/oauth/authorize?" + url.Values{"client_id": {s.GitHub.ClientID}, "state": {state}}.Encode(),
+		AuthorizeURL:  s.GitHub.authorizeURL(state),
+		SignInLogin:   signIn,
 		Installations: make([]githubInstallation, 0, len(rows)),
 	}
 	for _, i := range rows {
@@ -123,6 +130,10 @@ func (s *Server) newGitHubStatus(ctx context.Context, uid string) (githubStatusB
 		})
 	}
 	return out, nil
+}
+
+func (g *GitHub) authorizeURL(state string) string {
+	return "https://github.com/login/oauth/authorize?" + url.Values{"client_id": {g.ClientID}, "state": {state}}.Encode()
 }
 
 // redeemGitHubState reports whether state was issued to the caller and is

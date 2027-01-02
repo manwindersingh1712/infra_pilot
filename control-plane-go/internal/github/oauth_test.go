@@ -100,6 +100,35 @@ func TestUser(t *testing.T) {
 	}
 }
 
+// The primary verified address, else the public one; a missing permission (403)
+// is not an error, an outage is.
+func TestUserEmail(t *testing.T) {
+	for _, c := range []struct {
+		name, emails, profile, want string
+		status                      int
+		fails                       bool
+	}{
+		{name: "primary", status: 200, emails: `[{"email":"a@x.co","verified":true},{"email":"b@x.co","primary":true,"verified":true}]`, want: "b@x.co"},
+		{name: "unverified primary", status: 200, emails: `[{"email":"b@x.co","primary":true,"verified":false}]`, profile: `{"email":null}`, want: ""},
+		{name: "no permission", status: 403, emails: `{}`, profile: `{"email":"pub@x.co"}`, want: "pub@x.co"},
+		{name: "outage", status: 500, emails: `{}`, profile: `{"email":"pub@x.co"}`, fails: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a := fakeApp(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/user/emails" {
+					writeJSON(w, c.status, c.emails)
+					return
+				}
+				writeJSON(w, 200, c.profile)
+			})
+			got, err := a.UserEmail(context.Background(), NewToken(fakeUser, time.Time{}))
+			if got != c.want || (err != nil) != c.fails {
+				t.Fatalf("%q %v", got, err)
+			}
+		})
+	}
+}
+
 // Only this App's installations count, over every page, each with the account
 // as the list describes it.
 func TestUserInstallations(t *testing.T) {

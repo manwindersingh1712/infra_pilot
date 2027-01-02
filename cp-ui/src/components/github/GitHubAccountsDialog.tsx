@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { disconnectGitHub, humanizeApiError } from "../../lib/api";
+import { disconnectGitHub, humanizeApiError, turnOffGitHubSignIn } from "../../lib/api";
 import { ApiError } from "../../lib/errors";
 import { accountTypeLabel, type GitHubInstallation } from "../../lib/github";
+import { beginGitHubSignIn, saveReturnPath } from "../../lib/githubCallback";
 import { color, fontSize, helpStyle, radius, weight } from "../../lib/theme";
 import { loadGitHub, useGitHub } from "../../hooks/useGitHub";
 import { ConfirmDialog } from "../ConfirmDialog";
@@ -58,6 +59,7 @@ export function GitHubAccountsDialog({ open, onClose, leave }: { open: boolean; 
             ))}
           </ul>
         )}
+        <SignInRow leave={leave} />
         <p style={{ ...helpStyle, marginTop: 12 }}>Infra Pilot reads the repositories you choose on GitHub. It cannot change them.</p>
       </Dialog>
       <ConfirmDialog
@@ -69,5 +71,44 @@ export function GitHubAccountsDialog({ open, onClose, leave }: { open: boolean; 
         onConfirm={() => asked && void disconnect(asked)}
       />
     </>
+  );
+}
+
+// SignInRow turns "Continue with GitHub" on and off for the signed-in account.
+// It is apart from the accounts above: those give repositories, this one gives
+// access to everything here.
+function SignInRow({ leave = (go) => go() }: { leave?: LeaveGuard }) {
+  const { signInLogin } = useGitHub();
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  async function run(what: () => Promise<void>, failed: string) {
+    setBusy(true);
+    try {
+      await what();
+    } catch (err) {
+      toast({ tone: "danger", title: failed, detail: humanizeApiError(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+  const turnOn = () => run(() => beginGitHubSignIn("link", (go) => leave(() => {
+    saveReturnPath(window.location.pathname);
+    go();
+  }, true)), "Could not open GitHub");
+  const turnOff = () => run(async () => {
+    await turnOffGitHubSignIn();
+    await loadGitHub().catch(() => undefined);
+    toast({ tone: "success", title: "GitHub sign-in turned off" });
+  }, "Could not turn off GitHub sign-in");
+  return (
+    <div data-testid="github-signin-row" style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 16, padding: "12px 14px", border: `1px solid ${color.border}`, borderRadius: radius.card }}>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ fontWeight: weight.medium }}>Sign in with GitHub</div>
+        <div style={{ fontSize: fontSize.sm, color: color.textSubtle, overflowWrap: "anywhere" }}>
+          {signInLogin ? `On: @${signInLogin} can sign in to this Infra Pilot account.` : "Off. Turn it on to sign in to this account without your password."}
+        </div>
+      </div>
+      <Button size="sm" loading={busy} data-testid="github-signin-toggle" aria-label={signInLogin ? "Turn off GitHub sign-in" : "Turn on GitHub sign-in"} onClick={() => void (signInLogin ? turnOff() : turnOn())}>{signInLogin ? "Turn off" : "Turn on"}</Button>
+    </div>
   );
 }

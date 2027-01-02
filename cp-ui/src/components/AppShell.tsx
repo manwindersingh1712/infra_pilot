@@ -89,6 +89,8 @@ export function AppShell({ crumbs, railItems, status, commands = [], leave = (go
           { id: "github", label: "Connect GitHub", icon: <GitHubMark size={16} />, testId: "account-github", onSelect: () => goToGitHub("install") },
           // For an app that is installed already: see FinishConnecting.
           { id: "github-finish", label: "Finish connecting GitHub", icon: <GitHubMark size={16} />, testId: "account-github-finish", onSelect: () => goToGitHub("authorize") },
+          // With accounts, the GitHub accounts dialog has it.
+          { id: "github-signin", label: "GitHub sign-in", hint: github.signInLogin ? "On" : "Off", icon: <GitHubMark size={16} />, testId: "account-github-signin", onSelect: () => setAccountsOpen(true) },
         ]
       : [{ id: "github", label: "GitHub accounts", hint: accounts.length === 1 ? `@${accounts[0].accountLogin}` : String(accounts.length), icon: <GitHubMark size={16} />, testId: "account-github", onSelect: () => setAccountsOpen(true) }];
 

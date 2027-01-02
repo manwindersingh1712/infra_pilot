@@ -96,7 +96,7 @@ export function GitHubCallback() {
 
 // Frame is the page: one card in the middle. Its text is announced when it
 // changes.
-function Frame({ title, alert = false, actions, children }: { title: string; alert?: boolean; actions?: ReactNode; children: ReactNode }) {
+export function Frame({ title, alert = false, actions, children }: { title: string; alert?: boolean; actions?: ReactNode; children: ReactNode }) {
   return (
     <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column", background: color.bg, color: color.text, fontFamily: font.sans }}>
       <header style={{ padding: 24 }}><Logo variant="lockup" size={30} /></header>

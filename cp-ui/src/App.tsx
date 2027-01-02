@@ -13,9 +13,11 @@ import { EmptyState } from "./components/ui/states";
 import { ToastProvider } from "./components/ui/ToastProvider";
 import { useDialogFocus } from "./hooks/useDialogFocus";
 import { getToken, setSessionNotice } from "./lib/api";
+import { pendingSignIn } from "./lib/githubCallback";
 import { color, font, space, z } from "./lib/theme";
 import { LoginPage, SignupPage } from "./pages/AuthPages";
 import { GitHubCallback } from "./pages/GitHubCallback";
+import { GitHubSignInCallback } from "./pages/GitHubSignInCallback";
 import { LandingPage } from "./pages/LandingPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 import { LazyProjectCanvasPage } from "./pages/LazyProjectCanvasPage";
@@ -139,7 +141,7 @@ function AppRoutes() {
         />
         <Route
           path="/github/callback"
-          element={
+          element={pendingSignIn() ? <GitHubSignInCallback /> :
             <ProtectedRoute notice="Sign in first. Then open the account menu and finish connecting GitHub.">
               <GitHubCallback />
             </ProtectedRoute>

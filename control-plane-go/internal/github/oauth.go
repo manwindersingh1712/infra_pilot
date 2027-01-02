@@ -82,6 +82,34 @@ func (a *App) User(ctx context.Context, userTok Token) (id int64, login string, 
 	return out.ID, out.Login, nil
 }
 
+// UserEmail is the user's primary verified address, or else the address on
+// their public profile (GitHub shows verified ones only there), or "". Reading
+// the first needs the App's account permission "Email addresses"; without it
+// GitHub refuses, which is not an error here.
+func (a *App) UserEmail(ctx context.Context, userTok Token) (string, error) {
+	var emails []struct {
+		Email    string `json:"email"`
+		Primary  bool   `json:"primary"`
+		Verified bool   `json:"verified"`
+	}
+	_, err := a.do(ctx, call{op: "get user emails", method: http.MethodGet, path: "/user/emails", query: pageQuery(1), want: http.StatusOK, token: userTok.Value(), out: &emails})
+	if err != nil && !errors.Is(err, ErrAccessRevoked) {
+		return "", err
+	}
+	for _, e := range emails {
+		if e.Primary && e.Verified {
+			return e.Email, nil
+		}
+	}
+	var user struct {
+		Email string `json:"email"`
+	}
+	if _, err := a.do(ctx, call{op: "get user", method: http.MethodGet, path: "/user", want: http.StatusOK, token: userTok.Value(), out: &user}); err != nil {
+		return "", err
+	}
+	return user.Email, nil
+}
+
 // UserInstallation is an installation as GET /user/installations describes it.
 type UserInstallation struct {
 	ID        int64

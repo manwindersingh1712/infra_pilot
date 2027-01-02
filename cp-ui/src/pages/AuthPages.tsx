@@ -5,13 +5,15 @@ import { RunwayScene } from "../components/brand/RunwayScene";
 import { Button } from "../components/ui/Button";
 import { Field } from "../components/ui/Field";
 import { Input, type InputProps } from "../components/ui/Input";
-import { ApiError, apiFetch, clearSessionNotice, humanizeApiError, readSessionNotice, setSession, setUserEmail } from "../lib/api";
+import { GitHubMark } from "../components/brand/icons";
+import { ApiError, apiFetch, clearSessionNotice, getAuthMethods, humanizeApiError, readSessionNotice, setSession, setUserEmail, type AuthResult } from "../lib/api";
+import { beginGitHubSignIn } from "../lib/githubCallback";
 import { color, font, fontSize, noticeStyle, radius, shadow, weight } from "../lib/theme";
 
 // useAuth signs in or registers and stores the session.
 function useAuth() {
   const login = async (email: string, password: string) => {
-    const r = await apiFetch<{ token: string; refreshToken: string; user: { id: string; email: string; name: string | null } }>(`/auth/login`, {
+    const r = await apiFetch<AuthResult>(`/auth/login`, {
       method: "POST",
       body: JSON.stringify({ email, password }),
     });
@@ -21,7 +23,7 @@ function useAuth() {
   };
 
   const register = async (email: string, password: string, name?: string) => {
-    const r = await apiFetch<{ token: string; refreshToken: string; user: { id: string; email: string; name: string | null } }>(`/auth/register`, {
+    const r = await apiFetch<AuthResult>(`/auth/register`, {
       method: "POST",
       body: JSON.stringify({ email, password, name }),
     });
@@ -102,6 +104,45 @@ function AuthSwitch({ text, linkLabel, to }: { text: string; linkLabel: string; 
   );
 }
 
+// GitHubSignIn is "Continue with GitHub" under the form. It shows nothing
+// until the server said that it has a GitHub App. A new GitHub user gets an
+// account, so both pages have the same button.
+function GitHubSignIn({ disabled, onError }: { disabled: boolean; onError: (text: string | null) => void }) {
+  const [offered, setOffered] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let live = true;
+    getAuthMethods().then((m) => live && setOffered(m.github), () => undefined);
+    // Back from GitHub, the browser may show this page as it was left.
+    const reset = () => setBusy(false);
+    window.addEventListener("pageshow", reset);
+    return () => {
+      live = false;
+      window.removeEventListener("pageshow", reset);
+    };
+  }, []);
+  if (!offered) return null;
+  const go = async () => {
+    setBusy(true);
+    onError(null);
+    try {
+      await beginGitHubSignIn("signin");
+    } catch (err) {
+      setBusy(false);
+      onError(humanizeApiError(err));
+    }
+  };
+  const line = <span aria-hidden="true" style={{ flex: 1, height: 1, background: color.border }} />;
+  return (
+    <>
+      <div style={{ display: "flex", alignItems: "center", gap: 12, margin: "18px 0", fontSize: fontSize.sm, color: color.textSubtle }}>{line}or{line}</div>
+      <Button type="button" size="lg" loading={busy} disabled={disabled} icon={<GitHubMark size={17} />} data-testid="github-signin" onClick={() => void go()} style={{ width: "100%" }}>
+        {busy ? "Opening GitHub…" : "Continue with GitHub"}
+      </Button>
+    </>
+  );
+}
+
 // Login page
 export function LoginPage() {
   const navigate = useNavigate();
@@ -142,6 +183,7 @@ export function LoginPage() {
       <AuthField id="email" label="Email" type="email" autoComplete="email" placeholder="john@doe.com" value={email} onChange={(e) => setEmail(e.target.value)} />
       <AuthField id="password" label="Password" type="password" autoComplete="current-password" placeholder="Enter your password" value={password} onChange={(e) => setPassword(e.target.value)} />
       <AuthSubmit loading={loading} label="Sign in" busyLabel="Signing in…" />
+      <GitHubSignIn disabled={loading} onError={setError} />
       <AuthSwitch text="No account yet?" linkLabel="Sign up" to="/signup" />
     </AuthLayout>
   );
@@ -196,6 +238,7 @@ export function SignupPage() {
       <AuthField id="password" label="Password" type="password" autoComplete="new-password" placeholder="At least 8 characters" value={password} onChange={(e) => setPassword(e.target.value)} />
       <AuthField id="confirm-password" label="Confirm password" type="password" autoComplete="new-password" placeholder="Confirm your password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} />
       <AuthSubmit loading={loading} label="Create account" busyLabel="Creating account…" />
+      <GitHubSignIn disabled={loading} onError={setError} />
       <AuthSwitch text="Already have an account?" linkLabel="Sign in" to="/login" />
     </AuthLayout>
   );

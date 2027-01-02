@@ -12,9 +12,10 @@ interface GitHubState {
   configured: boolean;
   failed: boolean;
   installations: GitHubInstallation[];
+  signInLogin: string | null;
 }
 
-const NONE: GitHubState = { configured: false, failed: false, installations: [] };
+const NONE: GitHubState = { configured: false, failed: false, installations: [], signInLogin: null };
 let state = NONE;
 // The server has said whether it has a GitHub App.
 let answered = false;
@@ -47,7 +48,7 @@ export function useGitHub(): GitHubState {
 // state is one-time and short-lived.
 export function noteGitHubStatus(s: GitHubStatus): void {
   answered = true;
-  set({ configured: true, failed: false, installations: s.installations });
+  set({ configured: true, failed: false, installations: s.installations, signInLogin: s.signInLogin });
 }
 
 // loadGitHub reads the status. A failure other than "not configured" keeps

@@ -244,6 +244,48 @@ export function connectGitHub(body: { code: string; state: string; installationI
   return apiFetch<GitHubConnectResult>("/github/installations", { method: "POST", body: JSON.stringify(body) });
 }
 
+// ---- signing in with GitHub
+
+export interface AuthResult {
+  token: string;
+  refreshToken: string;
+  user: { id: string; email: string; name: string | null };
+}
+
+export interface GitHubSignInStart {
+  authorizeUrl: string;
+  state: string;
+  verifier: string;
+}
+
+export interface GitHubSignInFinish {
+  code: string;
+  state: string;
+  verifier: string;
+}
+
+export function getAuthMethods(): Promise<{ password: boolean; github: boolean }> {
+  return apiFetch(`/auth/methods`);
+}
+
+// startGitHubSignIn: "signin" on the sign-in page, "link" lets a GitHub
+// account sign in to the account that is signed in now.
+export function startGitHubSignIn(kind: "signin" | "link"): Promise<GitHubSignInStart> {
+  return apiFetch(kind === "signin" ? `/auth/github/start` : `/github/signin/start`, { method: "POST", body: "{}" });
+}
+
+export function finishGitHubSignIn(body: GitHubSignInFinish): Promise<AuthResult> {
+  return apiFetch(`/auth/github/finish`, { method: "POST", body: JSON.stringify(body) });
+}
+
+export function linkGitHubSignIn(body: GitHubSignInFinish): Promise<{ signInLogin: string }> {
+  return apiFetch(`/github/signin`, { method: "POST", body: JSON.stringify(body) });
+}
+
+export function turnOffGitHubSignIn(): Promise<void> {
+  return apiFetch(`/github/signin`, { method: "DELETE" });
+}
+
 export function disconnectGitHub(installationId: number): Promise<void> {
   return apiFetch<void>(`/github/installations/${installationId}`, { method: "DELETE" });
 }

@@ -93,6 +93,8 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprintf(w, `{"access_token":%q,"token_type":"bearer","expires_in":28800,"refresh_token":"ghr_fake"}`, ghUser)
 	case "/user":
 		_, _ = io.WriteString(w, `{"id":2001,"login":"octo-dev"}`)
+	case "/user/emails":
+		_, _ = io.WriteString(w, `[{"email":"old@octo.dev","primary":false,"verified":true},{"email":"octo@octo.dev","primary":true,"verified":true}]`)
 	case "/user/installations":
 		list := []string{`{"id":9999,"app_id":5,"account":{"id":2001,"login":"octo-dev","type":"User"}}`} // another App's
 		for _, id := range f.visible {

@@ -7,7 +7,7 @@ import { failedOutcome } from "../../src/lib/detect.ts";
 import { ApiError, codeMessage, humanizeApiError } from "../../src/lib/errors.ts";
 import {
   accountTypeLabel, branchChoices, callbackView, commitByline, connectLines, findRepo, findRepoById, githubCreateError, githubLinkUrl, githubRepoName, lastPushText,
-  matchingInstallation, readCallbackParams, readReconnect, reconnectValue, relativePushed, safeReturnPath, shortSha, sourceCardState, unlinkedNotice,
+  matchingInstallation, readCallbackParams, readPending, readReconnect, reconnectValue, relativePushed, safeReturnPath, shortSha, sourceCardState, unlinkedNotice,
   type GitHubInstallation, type ServiceGithub,
 } from "../../src/lib/github.ts";
 import { formFromService, rebaseForm, settingsDiff, type ServiceJSON } from "../../src/lib/settings.ts";
@@ -47,7 +47,7 @@ await check("the account to connect again is a positive integer of the same user
 
 await check("connectLines names the accounts that can be connected again", () => {
   const r = {
-    configured: true as const, installUrl: "", authorizeUrl: "", installations: [], linked: [],
+    configured: true as const, installUrl: "", authorizeUrl: "", signInLogin: null, installations: [], linked: [],
     skipped: [{ installationId: 77, accountLogin: "acme", reason: "disconnected" }, { installationId: 78, accountLogin: "globex", reason: "linked_elsewhere" }, { installationId: 0, accountLogin: "bad", reason: "disconnected" }],
   };
   assert.deepEqual(connectLines(r).again.map((a) => a.installationId), [77]);
@@ -160,7 +160,7 @@ await check("githubLinkUrl: only https://github.com is opened", () => {
 });
 
 await check("connectLines: linked, one sentence per skip reason, and nothing found", () => {
-  const base = { configured: true as const, installUrl: "", authorizeUrl: "", installations: [inst(), inst({ installationId: 78, accountLogin: "octocat", accountType: "User" })] };
+  const base = { configured: true as const, installUrl: "", authorizeUrl: "", signInLogin: null, installations: [inst(), inst({ installationId: 78, accountLogin: "octocat", accountType: "User" })] };
   const skip = (reason: string) => ({ installationId: 9, accountLogin: "x", reason });
   assert.deepEqual(connectLines({ ...base, linked: [77, 78], skipped: [] }), { connected: "Connected @acme, @octocat.", accounts: "@acme, @octocat", skipped: [], again: [], nothing: false });
   const r = connectLines({ ...base, linked: [77], skipped: ["linked_elsewhere", "disconnected", "not_account_owner", "unsupported_account", "new_reason"].map(skip) });
@@ -265,4 +265,18 @@ await check("githubCreateError: the branch answer carries no message", () => {
   assert.equal(githubCreateError(new ApiError(400, "invalid_settings", undefined, "branch", "branch does not exist in this repository")), "This branch no longer exists in the repository. Choose another one.");
   assert.equal(githubCreateError(new ApiError(400, "invalid_request")), null);
   assert.equal(githubCreateError(new ApiError(404, "github_repo_not_found")), null);
+});
+
+await check("readPending: a sign-in is finished only by the tab that began it, within 10 minutes", () => {
+  const p = { kind: "signin", state: "s", verifier: "v", at: 1000 };
+  const read = (o: object, now = 2000) => readPending(JSON.stringify({ ...p, ...o }), now);
+  assert.deepEqual(read({}), p);
+  assert.equal(read({ kind: "link" })?.kind, "link");
+  for (const bad of [{ kind: "connect" }, { state: "" }, { verifier: "" }, { verifier: 1 }, { at: "x" }, { at: 3000 }]) assert.equal(read(bad), null);
+  assert.equal(read({}, 1000 + 10 * 60_000 + 1), null);
+  for (const raw of [null, "", "x", "null", "[]", "1"]) assert.equal(readPending(raw, 2000), null);
+});
+
+await check("every sign-in error code has its own sentence", () => {
+  for (const c of ["github_email_missing", "github_email_in_use", "github_signin_taken", "github_signin_only"]) assert.ok(codeMessage(c), c);
 });

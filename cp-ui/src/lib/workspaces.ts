@@ -3,11 +3,13 @@
 // scripts/checks/workspaces.ts.
 import { ApiError, humanizeApiError } from "./errors.ts";
 import { isValidProjectName } from "./projectName.ts";
+import type { InviteGrant } from "./access.ts";
 
-export type Role = "viewer" | "member" | "admin" | "owner";
+export type Role = "guest" | "viewer" | "member" | "admin" | "owner";
 
-// From the least to the most.
-export const ROLES: readonly Role[] = ["viewer", "member", "admin", "owner"];
+// From the least to the most. A guest is in the workspace and reaches nothing
+// in it but what was shared with them.
+export const ROLES: readonly Role[] = ["guest", "viewer", "member", "admin", "owner"];
 
 export interface Workspace {
   id: string;
@@ -15,8 +17,9 @@ export interface Workspace {
   personal: boolean;
   // The signed-in user's role.
   role: Role;
-  memberCount: number;
-  createdAt: string;
+  // Not told to a guest.
+  memberCount?: number;
+  createdAt?: string;
 }
 
 export interface WorkspaceMember {
@@ -32,6 +35,8 @@ export interface WorkspaceInvite {
   id: string;
   email: string;
   role: Role;
+  // What the person gets besides the role.
+  grants?: InviteGrant[];
   invitedByEmail: string;
   createdAt: string;
   expiresAt: string;
@@ -45,6 +50,7 @@ export interface CreatedInvite extends WorkspaceInvite {
 export interface InvitePreview {
   workspaceName: string;
   role: Role;
+  grants?: InviteGrant[];
   invitedByEmail: string;
   invitedByName: string | null;
   expiresAt: string;
@@ -53,16 +59,21 @@ export interface InvitePreview {
 // ---- roles. The server decides; these only choose what a screen offers. An
 // unknown role (not loaded yet, or newer than this page) may do nothing.
 
-const rank = (role: string | null | undefined) => ROLES.indexOf(role as Role);
+export const roleRank = (role: string | null | undefined): number => ROLES.indexOf(role as Role);
+const rank = roleRank;
 
+// canSee: a role on the thing itself. A guest sees only parts of it.
+export const canSee = (role: string | null | undefined): boolean => rank(role) >= rank("viewer");
+export const isGuest = (role: string | null | undefined): boolean => role === "guest";
 // canEdit: projects, services, variables, deploys.
 export const canEdit = (role: string | null | undefined): boolean => rank(role) >= rank("member");
 // canManage: the workspace's name, members, invites and GitHub accounts.
 export const canManage = (role: string | null | undefined): boolean => rank(role) >= rank("admin");
 export const isOwner = (role: string | null | undefined): boolean => role === "owner";
 
-export const ROLE_LABELS: Record<Role, string> = { viewer: "Viewer", member: "Member", admin: "Admin", owner: "Owner" };
+export const ROLE_LABELS: Record<Role, string> = { guest: "Guest", viewer: "Viewer", member: "Member", admin: "Admin", owner: "Owner" };
 export const ROLE_TEXTS: Record<Role, string> = {
+  guest: "Sees only what was shared: a project, one service or one deployment.",
   viewer: "Sees projects, settings, build and start commands, and logs. Secret values stay hidden.",
   member: "Creates, changes and deploys services, and can show secret values.",
   admin: "Everything a member can do, and manages members, invites and GitHub accounts.",
@@ -74,7 +85,6 @@ export const roleLabel = (role: string): string => ROLE_LABELS[role as Role] ?? 
 // "an admin", "a member".
 export const aRole = (role: string): string => `${/^[aeiou]/.test(role) ? "an" : "a"} ${roleLabel(role).toLowerCase()}`;
 
-export const VIEWER_NOTE = "You can view this project";
 export const ASK_ADMIN_GITHUB = "Only an admin or owner of this workspace can connect GitHub accounts. Ask one of them.";
 
 // ---- the chosen workspace, kept per user in localStorage cp_workspace
@@ -139,11 +149,16 @@ export function memberRules(w: Workspace, list: Workspace[], members: WorkspaceM
   return { roles: isOwner(w.role) ? [...ROLES] : ROLES.filter((r) => r !== "owner"), canRemove: true, note: null };
 }
 
+const GUEST_GITHUB_TEXT = "A personal GitHub account they connected to this workspace is disconnected, as when someone leaves.";
+
 // roleChangeQuestion asks before a change that is hard to take back: giving
-// ownership, or lowering one's own role. null: no question.
+// ownership, making a guest, or lowering one's own role. null: no question.
 export function roleChangeQuestion(m: WorkspaceMember, to: Role): { title: string; message: string } | null {
   if (m.you && rank(to) < rank(m.role)) {
-    return { title: `Change your own role to ${roleLabel(to).toLowerCase()}?`, message: "You lose rights in this workspace at once. Only someone with a higher role can give them back." };
+    return { title: `Change your own role to ${roleLabel(to).toLowerCase()}?`, message: `You lose rights in this workspace at once. Only someone with a higher role can give them back.${to === "guest" ? " A personal GitHub account you connected to this workspace is disconnected, as when you leave." : ""}` };
+  }
+  if (to === "guest") {
+    return { title: `Make ${m.email} a guest?`, message: "They keep only what was shared with them. Every other project of this workspace closes for them at once. " + GUEST_GITHUB_TEXT };
   }
   if (to === "owner") {
     return { title: `Make ${m.email} an owner?`, message: "An owner can delete the workspace, and change or remove every member, you included." };

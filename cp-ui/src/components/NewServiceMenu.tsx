@@ -406,7 +406,7 @@ export function NewServiceMenu({ projectId, isOpen, onClose, onCreated, onOpenSe
         {step === "menu" && (
           <SourceList
             // Without an answer the row stays and its step offers Retry.
-            github={github.configured || github.failed}
+            github={!github.guest && (github.configured || github.failed)}
             inputRef={searchInput}
             onPick={(to) => {
               if (to.database) setDatabase(to.database);

@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
+import { RENAME_LIMITED_HELP, renameRefusedText } from "../../lib/access";
 import { humanizeApiError, renameService } from "../../lib/api";
 import { ApiError } from "../../lib/errors";
-import { NAME_TOO_SHORT, nameProblem, nameTakenMessage, renamedMessage, renameNote, reservedProblem } from "../../lib/serviceName";
+import { NAME_TOO_SHORT, nameProblem, nameTakenMessage, nextSlug, privateDomain, renamedMessage, renameNote, reservedProblem } from "../../lib/serviceName";
 import { color, fontSize, helpStyle, labelStyle } from "../../lib/theme";
 import { HelpText } from "../HelpText";
 import { Button } from "../ui/Button";
@@ -9,7 +10,9 @@ import { Input } from "../ui/Input";
 
 // NameField renames the service (PATCH /services/:id, Plan 4 P2-1). It has
 // its own Rename button: a name is not a build setting and has its own 409.
-export function NameField({ viewOnly = false, serviceId, name, slug, runningSlug, onRenamed, onSlugChanged }: { viewOnly?: boolean; serviceId: string; name: string; slug?: string; runningSlug?: string; onRenamed?: (id: string, name: string) => void; onSlugChanged?: (slug: string, oldSlug?: string) => void }) {
+// serviceOnly: the user has no role on the project, which a rename that
+// changes the address needs.
+export function NameField({ viewOnly = false, serviceOnly = false, serviceId, name, slug, runningSlug, onRenamed, onSlugChanged }: { viewOnly?: boolean; serviceOnly?: boolean; serviceId: string; name: string; slug?: string; runningSlug?: string; onRenamed?: (id: string, name: string) => void; onSlugChanged?: (slug: string, oldSlug?: string) => void }) {
   const [draft, setDraft] = useState(name);
   const [saved, setSaved] = useState({ name, slug });
   const [busy, setBusy] = useState(false);
@@ -24,7 +27,8 @@ export function NameField({ viewOnly = false, serviceId, name, slug, runningSlug
   useEffect(() => {
     setSaved((cur) => (cur.slug === undefined && slug !== undefined ? { ...cur, slug } : cur));
   }, [slug]);
-  const problem = draft.trim() === saved.name ? null : nameProblem(draft) ?? reservedProblem(draft, saved.slug);
+  const refusal = renameRefusedText(saved.slug && privateDomain(saved.slug));
+  const problem = draft.trim() === saved.name ? null : nameProblem(draft) ?? reservedProblem(draft, saved.slug) ?? (serviceOnly && saved.slug && nextSlug(saved.slug, draft) !== saved.slug ? refusal : null);
   // PROD-R1-3: only the too-short message waits for blur; a reserved or
   // too-long name says why Rename is disabled at once.
   const shownProblem = touched || (problem !== null && problem !== NAME_TOO_SHORT) ? problem : null;
@@ -45,7 +49,7 @@ export function NameField({ viewOnly = false, serviceId, name, slug, runningSlug
       onRenamed?.(serviceId, updated.name);
       if (updated.slug) onSlugChanged?.(updated.slug, oldSlug);
     } catch (err) {
-      setMsg({ tone: "error", text: err instanceof ApiError && err.code === "name_taken" ? nameTakenMessage(draft) : humanizeApiError(err) });
+      setMsg({ tone: "error", text: err instanceof ApiError && err.code === "name_taken" ? nameTakenMessage(draft) : serviceOnly && err instanceof ApiError && (err.code === "role_forbidden" || err.code === "reference_forbidden") ? refusal : humanizeApiError(err) });
     } finally {
       setBusy(false);
     }
@@ -87,7 +91,7 @@ export function NameField({ viewOnly = false, serviceId, name, slug, runningSlug
         </div>
       )}
       <div id="setting-name-help" style={helpStyle}>
-        <HelpText text={renameNote(saved.slug, draft, saved.name, runningSlug)} />
+        <HelpText text={serviceOnly ? RENAME_LIMITED_HELP : renameNote(saved.slug, draft, saved.name, runningSlug)} />
       </div>
     </div>
   );

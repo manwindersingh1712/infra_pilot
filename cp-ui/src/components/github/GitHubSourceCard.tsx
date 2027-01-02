@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { getService, humanizeApiError, listGitHubRepos, updateSettings } from "../../lib/api";
 import { findRepo, findRepoById, githubCreateError, githubRepoName, lastPushText, matchingInstallation, sourceCardState } from "../../lib/github";
+import { GITHUB_LOCKED_TEXT } from "../../lib/access";
 import { settingsError, type GithubPatch, type ServiceJSON } from "../../lib/settings";
 import { color, fontSize, helpStyle, noticeStyle, radius, weight } from "../../lib/theme";
 import { ASK_ADMIN_GITHUB } from "../../lib/workspaces";
@@ -19,10 +20,12 @@ const UNSAVED = "Save or discard your changes to the repository first.";
 // GitHubSourceCard is the service's GitHub link in Settings > Source. Its
 // actions are saved at once, apart from the form's Save; onChanged hands the
 // service the API answered to the tab, which keeps unsaved edits.
-export function GitHubSourceCard({ service, viewOnly = false, deployments, sourceDirty, leave, onChanged, onSaving }: {
+export function GitHubSourceCard({ service, viewOnly = false, locked = false, deployments, sourceDirty, leave, onChanged, onSaving }: {
   service: ServiceJSON;
   // A viewer sees how the service is connected and changes nothing.
   viewOnly?: boolean;
+  // Auto-deploy can be changed and the repository cannot.
+  locked?: boolean;
   // This service's deployments: they tell how the last push ended.
   deployments: Deployment[];
   // The repository or branch field has unsaved changes.
@@ -31,6 +34,7 @@ export function GitHubSourceCard({ service, viewOnly = false, deployments, sourc
   onChanged: (svc: ServiceJSON, sourceChanged: boolean) => void;
   onSaving?: (saving: boolean) => void;
 }) {
+  const fixed = viewOnly || locked;
   const { configured, failed, installations, canManage } = useGitHub();
   const [busy, setBusy] = useState<"auto" | "link" | "unlink" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -83,14 +87,14 @@ export function GitHubSourceCard({ service, viewOnly = false, deployments, sourc
   // Where the linked repository can be, the likely accounts first.
   const likely = [inst, match].filter((i) => i !== null);
   const accounts = [...new Set([...likely, ...installations])];
-  const found = useFoundRepo(configured && !viewOnly && (state === "lost" || state === "suspended"), github?.repoId ?? null, name, accounts, returns);
+  const found = useFoundRepo(configured && !fixed && (state === "lost" || state === "suspended"), github?.repoId ?? null, name, accounts, returns);
   // The stored link can look fine while GitHub refuses it: its event may not
   // have arrived. Then only the last build knows.
   const newest = deployments[0];
   const lostAccess = useLostAccess(state === "linked" && newest?.status === "failed" && !newest.builtCommitSha ? newest.id : null);
   // The newest deployment when the repository was reconnected here.
   const [reconnected, setReconnected] = useState<string | null>(null);
-  if (state === "none" || (viewOnly && (failed || !github))) return null;
+  if (state === "none" || (fixed && (failed || !github))) return null;
   if (failed) return <GitHubUnknown />;
   if (!configured) return null;
 
@@ -204,8 +208,8 @@ export function GitHubSourceCard({ service, viewOnly = false, deployments, sourc
 
   const pushed = service.lastPush?.deploymentId ? deployments.find((d) => d.id === service.lastPush?.deploymentId) : undefined;
   const push = lastPushText(service.lastPush, pushed);
-  const canReconnect = !viewOnly && (Boolean(found) || (state === "lost" && match !== null && !match.suspended));
-  const connectFirst = canManage && state === "lost" && !match && found === null;
+  const canReconnect = !fixed && (Boolean(found) || (state === "lost" && match !== null && !match.suspended));
+  const connectFirst = !fixed && canManage && state === "lost" && !match && found === null;
   const reconnectButton = <Button size="sm" data-testid="github-relink" loading={busy === "link"} disabled={busy !== null} onClick={() => void reconnect()}>{busy === "link" ? "Reconnecting…" : "Reconnect repository"}</Button>;
   return (
     <div ref={box} tabIndex={-1} data-testid="github-source" data-state={state} role="group" aria-label="GitHub" style={card}>
@@ -215,7 +219,7 @@ export function GitHubSourceCard({ service, viewOnly = false, deployments, sourc
           <div title={name} style={{ fontSize: fontSize.base, fontWeight: weight.medium, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name || "GitHub repository"} · {service.branch}</div>
           {state === "linked" && <div style={{ fontSize: fontSize.sm, color: color.textSubtle }}>Connected through @{github.accountLogin}</div>}
         </div>
-        {!viewOnly && <Button size="sm" data-testid="github-unlink" loading={busy === "unlink"} disabled={busy !== null} onClick={() => setAsking(true)}>Disconnect repository</Button>}
+        {!fixed && <Button size="sm" data-testid="github-unlink" loading={busy === "unlink"} disabled={busy !== null} onClick={() => setAsking(true)}>Disconnect repository</Button>}
       </div>
       {state !== "linked" && (
         <div role="note" data-testid="github-lost" style={{ ...noticeStyle("warning"), display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
@@ -226,22 +230,23 @@ export function GitHubSourceCard({ service, viewOnly = false, deployments, sourc
               ? `Access to @${github.accountLogin} is suspended on GitHub, so this repository cannot be read. Unsuspend the Infra Pilot app there.`
               : "Infra Pilot can no longer read this repository. Reconnect GitHub or give the app access to it."}
           </span>
-          {!viewOnly && !found && state === "suspended" && inst && <ManageOnGitHub look="button" href={inst.manageUrl} />}
-          {!viewOnly && !found && state === "lost" && match && <ManageOnGitHub look="button" href={match.manageUrl} />}
+          {!fixed && !found && state === "suspended" && inst && <ManageOnGitHub look="button" href={inst.manageUrl} />}
+          {!fixed && !found && state === "lost" && match && <ManageOnGitHub look="button" href={match.manageUrl} />}
           {canReconnect && reconnectButton}
           {connectFirst && <ConnectGitHubButton size="sm" leave={leave} testId="github-connect">Connect GitHub</ConnectGitHubButton>}
-          {!viewOnly && state === "lost" && !match && found === undefined && <span role="status" style={{ color: color.textMuted }}>Looking in your connected accounts…</span>}
+          {!fixed && state === "lost" && !match && found === undefined && <span role="status" style={{ color: color.textMuted }}>Looking in your connected accounts…</span>}
           {connectFirst && <FinishConnecting leave={leave} />}
         </div>
       )}
       {state === "linked" && lostAccess && reconnected !== newest?.id && (
         <div role="note" data-testid="github-last-build" style={{ ...noticeStyle("warning"), display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
           <span style={{ flex: "1 1 240px" }}>The last build could not read this repository. Give the app access to it on GitHub, then reconnect it.</span>
-          {!viewOnly && inst && <ManageOnGitHub look="button" href={inst.manageUrl} />}
-          {!viewOnly && reconnectButton}
+          {!fixed && inst && <ManageOnGitHub look="button" href={inst.manageUrl} />}
+          {!fixed && reconnectButton}
         </div>
       )}
       {state === "linked" && reconnected === (newest?.id ?? "") && <div role="status" data-testid="github-reconnected" style={{ fontSize: fontSize.sm, color: color.textMuted }}>Repository reconnected. Deploy the service to build it.</div>}
+      {locked && <div data-testid="github-locked" style={{ fontSize: fontSize.sm, color: color.textMuted }}>{GITHUB_LOCKED_TEXT}</div>}
       <AutoDeployCheckbox
         checked={service.autoDeploy === true}
         // Without the connection it can only be turned off.

@@ -15,7 +15,7 @@ const linkButton = { background: "none", border: 0, padding: 0, color: color.acc
 
 // DeploymentsTab: the live URL and Deploy on top, the newest deployment, the
 // live one when that is another, then the history.
-export function DeploymentsTab({ serviceType, branch, deployments, loaded, loadError, deployError, starting, blocked, noRepo, readOnly, onDeploy, onRetry, onOpenSettings, onViewLogs, onSetTargetPort, portAction }: {
+export function DeploymentsTab({ serviceType, branch, deployments, loaded, loadError, deployError, starting, blocked, noRepo, readOnly, onDeploy, onRetry, onOpenSettings, onViewLogs, onSetTargetPort, onShare, portAction }: {
   serviceType: string;
   branch?: string;
   // This service's deployments, newest first.
@@ -37,6 +37,8 @@ export function DeploymentsTab({ serviceType, branch, deployments, loaded, loadE
   onOpenSettings: () => void;
   onViewLogs: (id: string) => void;
   onSetTargetPort: (port: number) => void;
+  // For admins and owners: share one deployment.
+  onShare?: (deployment: Deployment, title: string) => void;
   portAction: PortAction | null;
 }) {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
@@ -54,7 +56,7 @@ export function DeploymentsTab({ serviceType, branch, deployments, loaded, loadE
   const deploying = deployments.some((d) => isInProgress(d.status));
   const redeploy = { deploying, onRedeploy: !readOnly && !blocked && !noRepo && !deploying ? onDeploy : undefined, redeploying: starting };
   const setPort = readOnly ? undefined : onSetTargetPort;
-  const common = { serviceType, branch, onViewLogs, portAction };
+  const common = { serviceType, branch, onViewLogs, onShare, portAction };
 
   return (
     <div style={{ padding: layout.panelBody, display: "flex", flexDirection: "column", gap: 14 }}>

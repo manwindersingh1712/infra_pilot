@@ -13,8 +13,11 @@ import {
 } from "../lib/serviceActions";
 import { ConnectTab } from "./ConnectTab";
 import { VariablesTab } from "./VariablesTab";
-import { CloseIcon } from "./brand/icons";
+import { ShareDialog, type ShareTarget } from "./access/ShareDialog";
+import { canEdit, canManage, canSee } from "../lib/workspaces";
+import { CloseIcon, ShareIcon } from "./brand/icons";
 import { Badge } from "./ui/Badge";
+import { Button } from "./ui/Button";
 import { IconButton } from "./ui/IconButton";
 import { TabPanel, Tabs, type TabItem } from "./ui/Tabs";
 import { DeploymentsTab } from "./deployments/DeploymentsTab";
@@ -48,8 +51,14 @@ export type PanelTab = "deployments" | "logs" | "env" | "settings" | "connection
 
 interface ServiceDetailsPanelProps {
   service: Service | null;
-  // The user is a viewer: everything is shown, nothing can be changed.
-  readOnly: boolean;
+  // The user's role on this service, and on its project: that one is needed
+  // to delete it, and to change where its code comes from.
+  role: string | undefined;
+  projectRole: string | undefined;
+  projectName: string;
+  workspaceId: string | undefined;
+  // The services whose variables the user may reference; null for all.
+  changeable: ReadonlySet<string> | null;
   isOpen: boolean;
   onClose: () => void;
   // A click on the backdrop over another canvas node opens that node's
@@ -84,7 +93,12 @@ interface ServiceDetailsPanelProps {
   onRenamed?: (id: string, name: string) => void;
 }
 
-export function ServiceDetailsPanel({ service, readOnly, isOpen, onClose, onSwitchService, leaveRef, onDeleted, onDeleteFailed, connectedNames = [], announcement = "", projectId, initialTab, presetDetect, onDeploymentsChanged, liveKey = "", onConverted, onRenamed }: ServiceDetailsPanelProps) {
+export function ServiceDetailsPanel({ service, role, projectRole, projectName, workspaceId, changeable, isOpen, onClose, onSwitchService, leaveRef, onDeleted, onDeleteFailed, connectedNames = [], announcement = "", projectId, initialTab, presetDetect, onDeploymentsChanged, liveKey = "", onConverted, onRenamed }: ServiceDetailsPanelProps) {
+  // A viewer: everything is shown, nothing can be changed.
+  const readOnly = !canEdit(role);
+  const wholeProject = canEdit(projectRole);
+  const mayShare = canManage(role) && workspaceId !== undefined;
+  const [sharing, setSharing] = useState<ShareTarget | null>(null);
   // The service converted in this panel: its banner stays to offer Deploy.
   const [convertedId, setConvertedId] = useState<string | null>(null);
   // PROD-G3: no Deploy for a nodejs/nextjs/react service until it is
@@ -152,6 +166,7 @@ export function ServiceDetailsPanel({ service, readOnly, isOpen, onClose, onSwit
       setLoadedFor(null);
       setActiveTab(initialTab ?? "deployments");
       setDeleteOpen(false);
+      setSharing(null);
       setPortAction(null);
     }
   }, [service?.id, initialTab]);
@@ -341,7 +356,8 @@ export function ServiceDetailsPanel({ service, readOnly, isOpen, onClose, onSwit
           discard?.go();
         }}
       />
-      {open && deleteOpen && !readOnly && (
+      {open && sharing && mayShare && <ShareDialog workspaceId={workspaceId} target={sharing} onClose={() => setSharing(null)} />}
+      {open && deleteOpen && wholeProject && (
         <DeleteServiceDialog
           key={service.id}
           service={service}
@@ -384,7 +400,7 @@ export function ServiceDetailsPanel({ service, readOnly, isOpen, onClose, onSwit
     // Choosing the newest follows it again; an older one stays open whatever
     // is deployed meanwhile (F4).
     // Another role starts a tab again: a shown value or an open form goes.
-    const tabKey = `${service.id}-${readOnly}`;
+    const tabKey = `${service.id}-${readOnly}-${wholeProject}`;
     const pickLog = (id: string) => setChosenLogId(id === own[0]?.id ? null : id);
 
     return (
@@ -397,7 +413,8 @@ export function ServiceDetailsPanel({ service, readOnly, isOpen, onClose, onSwit
           <span className="sr-only">{typeLabel}</span>
           {status && <StatusBadge variant="dot" tone={status.tone} label={status.label} style={{ flexShrink: 0, marginLeft: 4 }} />}
           {readOnly && <Badge style={{ flexShrink: 0 }}>View only</Badge>}
-          <IconButton label="Close panel" tooltipSide="bottom" icon={<CloseIcon />} data-autofocus onClick={() => leave(onClose)} style={{ marginLeft: "auto" }} />
+          {mayShare && <Button size="sm" data-testid="share-service" icon={<ShareIcon size={14} />} aria-haspopup="dialog" onClick={() => setSharing({ type: "service", id: service.id, name: service.name, place: projectName })} style={{ marginLeft: "auto", flexShrink: 0 }}>Share</Button>}
+          <IconButton label="Close panel" tooltipSide="bottom" icon={<CloseIcon />} data-autofocus onClick={() => leave(onClose)} style={{ marginLeft: mayShare ? 0 : "auto" }} />
         </div>
 
         {!readOnly && (isLegacyBuildType(service.serviceType) || convertedId === service.id) && (
@@ -444,22 +461,24 @@ export function ServiceDetailsPanel({ service, readOnly, isOpen, onClose, onSwit
                 pickLog(id);
                 setActiveTab("logs");
               }}
+              onShare={mayShare ? (d, title) => setSharing({ type: "deployment", id: d.id, name: title, place: `${service.name} in ${projectName}` }) : undefined}
               onSetTargetPort={(p) => void setTargetPort(p)}
               portAction={portAction}
             />
           ) : activeTab === "env" ? (
-            <VariablesTab key={tabKey} viewOnly={readOnly} serviceId={service.id} serviceType={service.serviceType} projectId={projectId} onDirtyChange={setSettingsDirty} />
+            <VariablesTab key={tabKey} viewOnly={readOnly} changeable={changeable} partial={!canSee(projectRole)} serviceId={service.id} serviceType={service.serviceType} projectId={projectId} onDirtyChange={setSettingsDirty} />
           ) : activeTab === "settings" ? (
             <ServiceSettingsTab
               key={tabKey}
               viewOnly={readOnly}
+              serviceOnly={!readOnly && !wholeProject}
               projectId={projectId}
               service={service}
               latestBuildInfo={own.find((d) => d.buildInfo)?.buildInfo}
               publicUrl={liveDeployment?.runtimeUrl ?? null}
               initialPreview={presetDetect ?? null}
               onRenamed={onRenamed}
-              onDelete={readOnly ? undefined : () => setDeleteOpen(true)}
+              onDelete={!wholeProject ? undefined : () => setDeleteOpen(true)}
               onDirtyChange={setSettingsDirty}
               deployments={own}
               onLeave={leave}

@@ -18,6 +18,7 @@ import { color, font, space, z } from "./lib/theme";
 import { LoginPage, SignupPage } from "./pages/AuthPages";
 import { GitHubCallback } from "./pages/GitHubCallback";
 import { GitHubSignInCallback } from "./pages/GitHubSignInCallback";
+import { DeploymentPage } from "./pages/DeploymentPage";
 import { LandingPage } from "./pages/LandingPage";
 import { InvitePage } from "./pages/InvitePage";
 import { NotFoundPage } from "./pages/NotFoundPage";
@@ -122,6 +123,11 @@ function WorkspaceSettingsRoute() {
   return <WorkspaceSettingsPage key={workspaceId} workspaceId={workspaceId} />;
 }
 
+function DeploymentRoute() {
+  const { deploymentId = "" } = useParams<{ deploymentId: string }>();
+  return <DeploymentPage key={deploymentId} deploymentId={deploymentId} />;
+}
+
 // Main app with router
 function AppRoutes() {
   return (
@@ -152,6 +158,14 @@ function AppRoutes() {
           element={
             <ProtectedRoute>
               <WorkspaceSettingsRoute />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/deployments/:deploymentId"
+          element={
+            <ProtectedRoute>
+              <DeploymentRoute />
             </ProtectedRoute>
           }
         />

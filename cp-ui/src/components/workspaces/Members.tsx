@@ -2,10 +2,12 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { refreshGitHub } from "../../hooks/useGitHub";
 import { forgetWorkspace, refreshWorkspaces } from "../../hooks/useWorkspaces";
-import { humanizeApiError, listMembers, removeMember, setMemberRole } from "../../lib/api";
+import { grantsSummary, type MemberAccess } from "../../lib/access";
+import { humanizeApiError, listMembers, listWorkspaceAccess, removeMember, setMemberRole } from "../../lib/api";
 import { relativeTime } from "../../lib/relativeTime";
 import { color, fontSize, noticeStyle, radius, weight } from "../../lib/theme";
-import { memberRules, roleChangeQuestion, roleLabel, type Role, type Workspace, type WorkspaceMember } from "../../lib/workspaces";
+import { canManage, isGuest, isOwner, memberRules, roleChangeQuestion, roleLabel, type Role, type Workspace, type WorkspaceMember } from "../../lib/workspaces";
+import { MemberAccessDialog } from "../access/MemberAccessDialog";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { ChevronDownIcon } from "../brand/icons";
 import { Badge } from "../ui/Badge";
@@ -28,6 +30,11 @@ export function Members({ workspace, workspaces, changes, onChanged }: { workspa
   const [busyId, setBusyId] = useState<string | null>(null);
   const [question, setQuestion] = useState<Question | null>(null);
   const [now] = useState(Date.now);
+  // What each member was given besides their role, for who may change it.
+  const manage = canManage(workspace.role);
+  const [access, setAccess] = useState<MemberAccess[] | null>(null);
+  const [accessError, setAccessError] = useState<string | null>(null);
+  const [accessOf, setAccessOf] = useState<WorkspaceMember | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -39,10 +46,18 @@ export function Members({ workspace, workspaces, changes, onChanged }: { workspa
       },
       (err) => live && setLoadError(humanizeApiError(err)),
     );
+    if (manage) listWorkspaceAccess(workspace.id).then(
+      (list) => {
+        if (!live) return;
+        setAccess(list);
+        setAccessError(null);
+      },
+      (err) => live && setAccessError(humanizeApiError(err)),
+    );
     return () => {
       live = false;
     };
-  }, [workspace.id, changes]);
+  }, [workspace.id, changes, manage]);
 
   async function change(m: WorkspaceMember, role: Role) {
     setQuestion(null);
@@ -52,6 +67,8 @@ export function Members({ workspace, workspaces, changes, onChanged }: { workspa
       await setMemberRole(workspace.id, m.userId, role);
       toast({ tone: "success", title: `${m.you ? "Your role is" : `${m.email} is`} now ${roleLabel(role).toLowerCase()}` });
       if (m.you) refreshWorkspaces();
+      // A new guest reaches nothing yet: what they may open comes next.
+      else if (isGuest(role)) setAccessOf({ ...m, role });
     } catch (err) {
       setError(humanizeApiError(err));
     } finally {
@@ -105,6 +122,10 @@ export function Members({ workspace, workspaces, changes, onChanged }: { workspa
         {members.map((m, n) => {
           const rules = memberRules(workspace, workspaces, members, m);
           const busy = busyId === m.userId;
+          const grants = access?.find((a) => a.userId === m.userId)?.grants;
+          // Who can change everything needs nothing shared; only an owner
+          // changes what an owner has.
+          const canShare = manage && (canManage(m.role) ? !!grants?.length && (!isOwner(m.role) || isOwner(workspace.role)) : true);
           return (
             <li key={m.userId} data-testid="member" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px 10px", padding: "12px 14px", borderTop: n > 0 ? `1px solid ${color.border}` : undefined }}>
               <div style={{ flex: "1 1 220px", minWidth: 0 }}>
@@ -113,8 +134,10 @@ export function Members({ workspace, workspaces, changes, onChanged }: { workspa
                   {m.you && <Badge>You</Badge>}
                 </div>
                 <div style={{ fontSize: fontSize.sm, color: color.textSubtle, overflowWrap: "anywhere" }}>{[m.name, `joined ${relativeTime(m.joinedAt, now)}`].filter(Boolean).join(" · ")}</div>
+                {grants && (grants.length > 0 || isGuest(m.role)) && <div data-testid="member-grants" style={{ marginTop: 4, fontSize: fontSize.sm, color: color.textMuted, overflowWrap: "anywhere" }}>{grants.length === 0 ? "Nothing is shared with this guest yet." : `${isGuest(m.role) ? "Can open" : "Also shared"}: ${grantsSummary(grants)}`}</div>}
                 {rules.note && <div style={{ marginTop: 4, fontSize: fontSize.sm, color: color.textMuted }}>{rules.note}</div>}
               </div>
+              {canShare && <Button size="sm" variant="ghost" data-testid="member-access" disabled={busyId !== null} aria-label={`Access of ${m.email}`} onClick={() => setAccessOf(m)}>Access</Button>}
               {rules.roles.length > 1 ? (
                 <Menu
                   label={`Role of ${m.email}`}
@@ -135,6 +158,16 @@ export function Members({ workspace, workspaces, changes, onChanged }: { workspa
           );
         })}
       </ul>
+      {accessOf && (
+        <MemberAccessDialog
+          workspaceId={workspace.id}
+          email={accessOf.email}
+          access={access?.find((a) => a.userId === accessOf.userId) ?? null}
+          loadError={accessError ?? (access && !access.some((a) => a.userId === accessOf.userId) ? "That person is no longer a member of this workspace." : null)}
+          onChanged={onChanged}
+          onClose={() => setAccessOf(null)}
+        />
+      )}
       <ConfirmDialog open={question !== null} title={question?.title ?? ""} message={question?.message ?? ""} confirmLabel={question?.label ?? ""} onCancel={() => setQuestion(null)} onConfirm={() => question?.run()} />
     </>
   );

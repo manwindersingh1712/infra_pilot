@@ -1,6 +1,8 @@
 import { createOnce, envRecord, notSavedText, rebaseStored, variablesDirty, withoutKey } from "../lib/variableDrafts";
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { limitedChecks, writableRefs } from "../lib/access";
 import { apiFetch, humanizeApiError } from "../lib/api";
+import { ApiError } from "../lib/errors";
 import {
   RAILPACK_BOOLEAN_NOTE, RAILPACK_BOOLEAN_VARS, RAILPACK_OTHER_VARS, RAILPACK_VERSION_NOTE, RAILPACK_VERSION_VARS,
   VARIABLES_HELP_BAKED, VARIABLES_HELP_DOCKERFILE, VARIABLES_HELP_DOCKERFILE_LEAD, VARIABLES_HELP_INTRO,
@@ -75,7 +77,8 @@ function VariablesHelp({ serviceType }: { serviceType: string }) {
 
 // RefHints lists each reference of a value and whether the project has it,
 // plus warnings (a malformed ${{, open question 2).
-function RefHints({ checks, warnings = [] }: { checks: RefCheck[]; warnings?: string[] }) {
+// limited: the user may use only some of them (refCheckText).
+function RefHints({ checks, warnings = [], limited = false }: { checks: RefCheck[]; warnings?: string[]; limited?: boolean }) {
   if (checks.length === 0 && warnings.length === 0) return null;
   const warn = { fontSize: fontSize.sm, color: color.warningText, lineHeight: 1.5 } as const;
   return (
@@ -83,7 +86,7 @@ function RefHints({ checks, warnings = [] }: { checks: RefCheck[]; warnings?: st
       {checks.map((c, i) => (
         <li key={`${c.label}-${i}`} style={c.status === "ok" ? { ...warn, color: color.textMuted } : warn}>
           <span aria-hidden="true" style={{ marginRight: space.xs }}>{c.status === "ok" ? "→" : "!"}</span>
-          {refCheckText(c)}
+          {refCheckText(c, limited)}
         </li>
       ))}
       {warnings.map((w, i) => (
@@ -94,6 +97,13 @@ function RefHints({ checks, warnings = [] }: { checks: RefCheck[]; warnings?: st
       ))}
     </ul>
   );
+}
+
+const refusedBorder: CSSProperties = { border: `1px solid ${color.danger}` };
+
+// Refused is the reference_forbidden of a field, in words below it.
+function Refused({ id, text }: { id: string; text: string }) {
+  return <div id={id} role="alert" data-testid="reference-refused" style={{ marginTop: 6, fontSize: fontSize.sm, color: color.dangerText, lineHeight: 1.5, overflowWrap: "anywhere" }}>{text}</div>;
 }
 
 // RefValue shows a revealed value with its references highlighted.
@@ -120,8 +130,11 @@ function RefValue({ value }: { value: string }) {
 // with ${{ autocomplete and reference hints, and a raw .env editor.
 // onDirtyChange reports text that is not saved yet (a new variable, an edited
 // row, the raw editor), so the panel can ask before it goes. viewOnly: a viewer
-// sees the names and copies references, and nothing else.
-export function VariablesTab({ serviceId, serviceType, projectId, viewOnly = false, onDirtyChange }: { serviceId: string; viewOnly?: boolean; serviceType: string; projectId: string; onDirtyChange?: (dirty: boolean) => void }) {
+// sees the names and copies references, and nothing else. changeable: the
+// services whose variables the user may reference, null for all of them and the
+// shared ones. partial: the user sees only parts of the project, so a
+// reference to what they cannot see is not reported as a mistake.
+export function VariablesTab({ serviceId, serviceType, projectId, viewOnly = false, changeable = null, partial = false, onDirtyChange }: { changeable?: ReadonlySet<string> | null; partial?: boolean; serviceId: string; viewOnly?: boolean; serviceType: string; projectId: string; onDirtyChange?: (dirty: boolean) => void }) {
   const [envVars, setEnvVars] = useState<EnvVar[]>([]);
   const [loading, setLoading] = useState(false);
   // False until the first answer: no empty state before it.
@@ -136,6 +149,14 @@ export function VariablesTab({ serviceId, serviceType, projectId, viewOnly = fal
   const [newValue, setNewValue] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // A reference the user may not use, at the field it was typed in: "add",
+  // "raw" or "edit". Typing clears it.
+  const [refused, setRefused] = useState<{ at: "add" | "edit" | "raw"; text: string } | null>(null);
+  const refusedId = `refused-${serviceId}`;
+  function saveFailed(err: unknown, at: "add" | "edit") {
+    if (err instanceof ApiError && err.code === "reference_forbidden") setRefused({ at, text: humanizeApiError(err) });
+    else setError(humanizeApiError(err));
+  }
   const [visible, setVisible] = useState<Set<string>>(new Set());
   // Plain values: Show fetches only that key (?reveal=true&keys=KEY, SEC-2);
   // the raw editor fetches all of them, into rawBase. The list endpoint
@@ -190,6 +211,7 @@ export function VariablesTab({ serviceId, serviceType, projectId, viewOnly = fal
   }, [gone]);
 
   function closeAdd() {
+    setRefused(null);
     setGone((n) => n + 1);
     setAdding(false);
     setNewKey("");
@@ -197,6 +219,7 @@ export function VariablesTab({ serviceId, serviceType, projectId, viewOnly = fal
   }
 
   function closeEdit(key: string) {
+    setRefused(null);
     refocusKey.current = key;
     setEditing(null);
   }
@@ -292,6 +315,7 @@ export function VariablesTab({ serviceId, serviceType, projectId, viewOnly = fal
     if (!sent) return;
     void once(`edit:${sent.key}`, async () => {
       setError(null);
+      setRefused(null);
       setNotice(null);
       setEditBusy(sent.key);
       try {
@@ -301,7 +325,7 @@ export function VariablesTab({ serviceId, serviceType, projectId, viewOnly = fal
         else setEditing((cur) => (cur?.key === sent.key ? { ...cur, stored: sent.value } : cur));
         setNotice(`Saved ${sent.key}. Redeploy to apply it.`);
       } catch (err) {
-        setError(humanizeApiError(err));
+        saveFailed(err, "edit");
         return;
       } finally {
         setEditBusy(null);
@@ -316,6 +340,7 @@ export function VariablesTab({ serviceId, serviceType, projectId, viewOnly = fal
     if (!key) return;
     void once("add", async () => {
       setError(null);
+      setRefused(null);
       setNotice(null);
       setAddBusy(true);
       try {
@@ -328,7 +353,7 @@ export function VariablesTab({ serviceId, serviceType, projectId, viewOnly = fal
         }
         setNotice(`Saved ${key}. Redeploy to apply it.`);
       } catch (err) {
-        setError(humanizeApiError(err));
+        saveFailed(err, "add");
         return;
       } finally {
         setAddBusy(false);
@@ -403,6 +428,7 @@ export function VariablesTab({ serviceId, serviceType, projectId, viewOnly = fal
 
   // Closing the raw editor drops its plain values.
   function closeRaw() {
+    setRefused(null);
     setRaw(null);
     setRawBase({});
     setRawStart(null);
@@ -429,12 +455,15 @@ export function VariablesTab({ serviceId, serviceType, projectId, viewOnly = fal
     await once("raw", async () => {
       setSaving(true);
       setError(null);
+      setRefused(null);
       setNotice(null);
       const summary = diffSummary(diff, rawBase);
       let done = rawBase;
       let failure: unknown = null;
+      let at = "";
       try {
         for (const v of diff.set) {
+          at = v.key;
           await apiFetch(`/services/${serviceId}/env`, { method: "POST", body: JSON.stringify(v) });
           done = { ...done, [v.key]: v.value };
         }
@@ -461,7 +490,8 @@ export function VariablesTab({ serviceId, serviceType, projectId, viewOnly = fal
       } else {
         setRawBase(done);
         setRawStart(null);
-        setError(`${humanizeApiError(failure)} ${notSavedText(left)}`);
+        if (failure instanceof ApiError && failure.code === "reference_forbidden") setRefused({ at: "raw", text: `${at}: ${humanizeApiError(failure)} ${notSavedText(left)}` });
+        else setError(`${humanizeApiError(failure)} ${notSavedText(left)}`);
       }
       setSaving(false);
       await loadEnvVars();
@@ -469,7 +499,14 @@ export function VariablesTab({ serviceId, serviceType, projectId, viewOnly = fal
   }
 
   const keyIssue = newKey.trim() ? keyProblem(newKey.trim()) : null;
-  const newChecks = checkRefs(newValue, refData);
+  const writable = writableRefs(refData, changeable);
+  const limited = changeable !== null;
+  // What the stored value of a key already references stays allowed.
+  const problems = (key: string, value: string) => {
+    const checks = checkRefs(value, writable);
+    return limited ? limitedChecks(checks, envVars.find((v) => v.key === key)?.references ?? []) : checks;
+  };
+  const newChecks = problems(newKey.trim(), newValue);
   const self = refData.services.find((x) => x.id === serviceId);
   const provided = (self?.variables ?? []).filter((x) => x.source === "system").map((x) => x.key);
   const rawBlocked = !parsed || !diff || parsed.errors.length > 0 || (diff.set.length === 0 && diff.remove.length === 0);
@@ -524,19 +561,26 @@ export function VariablesTab({ serviceId, serviceType, projectId, viewOnly = fal
             data-autofocus
             value={raw}
             readOnly={saving}
-            onChange={(e) => setRaw(e.target.value)}
+            aria-invalid={refused?.at === "raw" || undefined}
+            aria-describedby={refused?.at === "raw" ? refusedId : undefined}
+            onChange={(e) => {
+              setRaw(e.target.value);
+              setRefused(null);
+            }}
             {...SECRET_INPUT_PROPS}
             className="cp-input"
             rows={Math.min(Math.max(raw.split("\n").length + 2, 8), 24)}
-            style={{ ...inputStyle, ...mono, lineHeight: 1.6, resize: "vertical", whiteSpace: "pre", overflowX: "auto" }}
+            style={{ ...inputStyle, ...mono, lineHeight: 1.6, resize: "vertical", whiteSpace: "pre", overflowX: "auto", ...(refused?.at === "raw" ? refusedBorder : {}) }}
           />
+          {refused?.at === "raw" && <Refused id={refusedId} text={refused.text} />}
           {parsed.errors.length > 0 && (
             <ul style={{ ...noticeStyle("error"), listStyle: "none", margin: `${space.sm}px 0 0` }}>
               {parsed.errors.slice(0, 10).map((e) => <li key={e.line}>Line {e.line}: {e.message}</li>)}
             </ul>
           )}
           <RefHints
-            checks={parsed.vars.flatMap((v) => checkRefs(v.value, refData)).filter((c) => c.status !== "ok")}
+            checks={parsed.vars.flatMap((v) => problems(v.key, v.value)).filter((c) => c.status !== "ok")}
+            limited={limited}
             warnings={parsed.vars.filter((v) => hasMalformedRef(v.value)).map((v) => `${v.key}: ${MALFORMED_REF_TEXT}`)}
           />
           <div style={{ display: "flex", alignItems: "center", gap: space.sm, marginTop: space.md }}>
@@ -578,8 +622,13 @@ export function VariablesTab({ serviceId, serviceType, projectId, viewOnly = fal
                 />
                 <ReferenceInput
                   value={newValue}
-                  onChange={setNewValue}
-                  refData={refData}
+                  onChange={(v) => {
+                    setNewValue(v);
+                    setRefused(null);
+                  }}
+                  invalid={refused?.at === "add"}
+                  describedBy={refused?.at === "add" ? refusedId : undefined}
+                  refData={writable}
                   ariaLabel="Value"
                   placeholder="value or ${{service.VARIABLE}}"
                   excludeId={serviceId}
@@ -591,9 +640,10 @@ export function VariablesTab({ serviceId, serviceType, projectId, viewOnly = fal
                 </div>
               </div>
               {keyIssue && <div role="status" style={{ fontSize: fontSize.sm, color: color.warningText, marginTop: 6 }}>{keyIssue}</div>}
-              <RefHints checks={newChecks} warnings={hasMalformedRef(newValue) ? [MALFORMED_REF_TEXT] : []} />
+              {refused?.at === "add" && <Refused id={refusedId} text={refused.text} />}
+              <RefHints limited={limited} checks={refused?.at === "add" ? newChecks.filter((c) => c.status === "ok") : newChecks} warnings={hasMalformedRef(newValue) ? [MALFORMED_REF_TEXT] : []} />
               <div style={{ fontSize: fontSize.sm, color: color.textSubtle, marginTop: 6 }}>
-                Names: letters, digits, <code style={{ fontFamily: font.mono }}>_ . -</code>. Values: one line, up to 32 KiB. Type <code style={{ fontFamily: font.mono }}>{"${{"}</code> to reference another service.
+                Names: letters, digits, <code style={{ fontFamily: font.mono }}>_ . -</code>. Values: one line, up to 32 KiB. Type <code style={{ fontFamily: font.mono }}>{"${{"}</code> to reference {limited ? "a service you can change" : "another service"}.
               </div>
             </form>
           )}
@@ -619,7 +669,7 @@ export function VariablesTab({ serviceId, serviceType, projectId, viewOnly = fal
                   // PROD-1: checked while masked too, from the names the API
                   // lists. A resolved reference is already highlighted in the
                   // value, so its line is for masked values and problems only.
-                  const checks = savedRowChecks(v, revealedHere ? plain : undefined, refData).filter((c) => !shown || c.status !== "ok");
+                  const checks = savedRowChecks(v, revealedHere ? plain : undefined, refData).filter((c) => (!shown || c.status !== "ok") && (!partial || c.status === "ok"));
                   const warnings = shown && plain !== undefined && hasMalformedRef(plain) ? [MALFORMED_REF_TEXT] : [];
                   const editingHere = editing?.key === v.key;
                   return (
@@ -644,9 +694,14 @@ export function VariablesTab({ serviceId, serviceType, projectId, viewOnly = fal
                             {...SECRET_INPUT_PROPS}
                             aria-label={`New value for ${v.key}`}
                             value={editing.value}
-                            onChange={(e) => setEditing({ ...editing, value: e.target.value })}
+                            aria-invalid={refused?.at === "edit" || undefined}
+                            aria-describedby={refused?.at === "edit" ? refusedId : undefined}
+                            onChange={(e) => {
+                              setEditing({ ...editing, value: e.target.value });
+                              setRefused(null);
+                            }}
                             className="cp-input"
-                            style={{ ...inputStyle, ...mono, flex: 1, minWidth: 0, minHeight: 32, padding: "4px 10px" }}
+                            style={{ ...inputStyle, ...mono, flex: 1, minWidth: 0, minHeight: 32, padding: "4px 10px", ...(refused?.at === "edit" ? refusedBorder : {}) }}
                           />
                           <Button type="submit" size="sm" variant="primary" loading={editBusy === v.key}>Save</Button>
                           <Button size="sm" variant="ghost" onClick={() => closeEdit(v.key)}>Cancel</Button>
@@ -660,6 +715,7 @@ export function VariablesTab({ serviceId, serviceType, projectId, viewOnly = fal
                           {shown ? (plain === undefined ? "…" : <RefValue value={plain} />) : MASK}
                         </span>
                       )}
+                      {editingHere && refused?.at === "edit" && <Refused id={refusedId} text={refused.text} />}
                       <RefHints checks={checks} warnings={warnings} />
                     </VariableRow>
                   );

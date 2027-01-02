@@ -7,7 +7,7 @@ import { Section, SettingsSections } from "../components/settings/Sections";
 import { buttonLinkProps } from "../components/ui/buttonLink";
 import { Skeleton, SkeletonGroup } from "../components/ui/Skeleton";
 import { ErrorState, EmptyState } from "../components/ui/states";
-import { DeleteWorkspace, RenameWorkspace } from "../components/workspaces/GeneralSettings";
+import { DeleteWorkspace, GuestAccess, RenameWorkspace } from "../components/workspaces/GeneralSettings";
 import { Invites } from "../components/workspaces/Invites";
 import { Members } from "../components/workspaces/Members";
 import { pageRail } from "../components/workspaces/pageRail";
@@ -15,7 +15,8 @@ import { refreshWorkspaces, selectWorkspace, useWorkspaces } from "../hooks/useW
 import { listProjects } from "../lib/api";
 import type { Project } from "../lib/projectsView";
 import { color, fontSize, weight } from "../lib/theme";
-import { ROLES, ROLE_LABELS, ROLE_TEXTS, canManage, isOwner } from "../lib/workspaces";
+import { ADDS_ONLY_TEXT } from "../lib/access";
+import { ROLES, ROLE_LABELS, ROLE_TEXTS, canManage, isGuest, isOwner } from "../lib/workspaces";
 
 // WorkspaceSettingsPage is /workspace/:id/settings. Opening it makes the
 // workspace the current one.
@@ -65,10 +66,10 @@ export function WorkspaceSettingsPage({ workspaceId }: { workspaceId: string }) 
             </div>
             <SettingsSections
               testId="workspace-settings-page"
-              sections={[{ id: "general", title: "General" }, { id: "members", title: "Members" }, ...(manage ? [{ id: "invites", title: "Invites" }] : []), ...(removable ? [{ id: "danger", title: "Danger zone" }] : [])]}
+              sections={[{ id: "general", title: "General" }, { id: "members", title: isGuest(workspace.role) ? "Your access" : "Members" }, ...(manage ? [{ id: "invites", title: "Invites" }] : []), ...(removable ? [{ id: "danger", title: "Danger zone" }] : [])]}
             >
               <Section id="general" title="General" headingLevel="h2"><RenameWorkspace key={workspace.name} workspace={workspace} /></Section>
-              <Section id="members" title="Members" headingLevel="h2" purpose={manage ? "The people who can open this workspace's projects." : "The people who can open this workspace's projects. An admin or owner manages them."}>
+              {isGuest(workspace.role) ? <Section id="members" title="Your access" headingLevel="h2"><GuestAccess workspace={workspace} /></Section> : <Section id="members" title="Members" headingLevel="h2" purpose={manage ? "The people of this workspace, and what they can open." : "The people who can open this workspace's projects. An admin or owner manages them."}>
                 <Members workspace={workspace} workspaces={list ?? []} changes={changes} onChanged={changed} />
                 <dl aria-label="Roles" style={{ display: "grid", gridTemplateColumns: "72px minmax(0, 1fr)", gap: "6px 12px", margin: 0, fontSize: fontSize.md, color: color.textMuted }}>
                   {ROLES.map((r) => (
@@ -78,7 +79,8 @@ export function WorkspaceSettingsPage({ workspaceId }: { workspaceId: string }) 
                     </div>
                   ))}
                 </dl>
-              </Section>
+                {manage && <p style={{ margin: 0, fontSize: fontSize.md, color: color.textMuted }}>{ADDS_ONLY_TEXT}</p>}
+              </Section>}
               {manage && <Section id="invites" title="Invites" headingLevel="h2" purpose="Infra Pilot sends no email. You make a link here and send it yourself."><Invites workspace={workspace} changes={changes} /></Section>}
               {removable && <Section id="danger" title="Danger zone" headingLevel="h2" tone="danger"><DeleteWorkspace workspace={workspace} projects={projects?.length ?? null} /></Section>}
             </SettingsSections>

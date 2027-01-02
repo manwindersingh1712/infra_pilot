@@ -25,6 +25,7 @@ interface DeploymentStageTrackerProps {
   // The service's configured branch, for the title (PROD-3).
   branch?: string;
   onSetTargetPort?: (port: number) => void;
+  onShare?: (deployment: Deployment, title: string) => void;
   portAction?: PortAction | null;
   // Deploys the service again, offered when the live container does not run;
   // absent while that is not possible or already under way.
@@ -40,7 +41,7 @@ interface DeploymentStageTrackerProps {
 
 // DeploymentStageTracker is one deployment: a card on the Deployments tab, or
 // a row of its history.
-export function DeploymentStageTracker({ deployment, onViewLogs, serviceType, branch, onSetTargetPort, portAction, onRedeploy, deploying, redeploying, isExpanded, onToggle, compact = false }: DeploymentStageTrackerProps) {
+export function DeploymentStageTracker({ deployment, onViewLogs, serviceType, branch, onSetTargetPort, onShare, portAction, onRedeploy, deploying, redeploying, isExpanded, onToggle, compact = false }: DeploymentStageTrackerProps) {
   const detailsId = useId();
   const isDb = isManagedDb(serviceType);
   const info = parseDetectResult(deployment.buildInfo);
@@ -79,7 +80,7 @@ export function DeploymentStageTracker({ deployment, onViewLogs, serviceType, br
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
           {!isDb && <Button size="sm" variant={compact ? "ghost" : "secondary"} aria-label={`View logs of ${title}`} onClick={() => onViewLogs(deployment.id)}>View logs</Button>}
-          <DeploymentMenu deployment={deployment} title={title} url={live && !isDb ? deployment.runtimeUrl : null} />
+          <DeploymentMenu deployment={deployment} title={title} url={live && !isDb ? deployment.runtimeUrl : null} onShare={onShare && (() => onShare(deployment, title))} />
           {onToggle && (
             <IconButton
               label={open ? "Hide details" : "Show details"}

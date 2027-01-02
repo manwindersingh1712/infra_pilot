@@ -12,6 +12,7 @@ import "./checks/variablesLogs.ts";
 import "./checks/canvasFixes.ts";
 import "./checks/containerState.ts";
 import "./checks/workspaces.ts";
+import "./checks/access.ts";
 import { readFileSync } from "node:fs";
 import { refreshSession, withStorageLock, type RefreshCallResult, type RefreshDeps } from "../src/lib/refresh.ts";
 import { isValidProjectName, projectNameTooLong } from "../src/lib/projectName.ts";

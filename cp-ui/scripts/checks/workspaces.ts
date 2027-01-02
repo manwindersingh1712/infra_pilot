@@ -16,7 +16,7 @@ const mine = ws({ id: "ws_me", name: "Personal", personal: true });
 const member = (userId: string, role: Role, you = false): WorkspaceMember => ({ userId, email: `${userId}@x.dev`, name: null, role, joinedAt: "2027-01-01T00:00:00Z", you });
 
 await check("workspaces: what each role is offered, and an unknown role gets nothing", () => {
-  assert.deepEqual(ROLES.map((r) => [canEdit(r), canManage(r), isOwner(r)]), [[false, false, false], [true, false, false], [true, true, false], [true, true, true]]);
+  assert.deepEqual(ROLES.map((r) => [canEdit(r), canManage(r), isOwner(r)]), [[false, false, false], [false, false, false], [true, false, false], [true, true, false], [true, true, true]]);
   for (const r of [undefined, null, "", "root"]) assert.deepEqual([canEdit(r), canManage(r), isOwner(r)], [false, false, false]);
   for (const r of ROLES) assert.ok(ROLE_TEXTS[r].length < 100, r);
   assert.equal(aRole("admin"), "an admin");
@@ -58,7 +58,7 @@ await check("workspaces: members an actor may change, remove or leave as", () =>
   assert.deepEqual(rules("owner", owner, two), { roles: [...ROLES], canRemove: true, note: null });
   assert.deepEqual(rules("admin", owner, two), { roles: ["owner"], canRemove: false, note: "Only an owner can change an owner." });
   // An admin never offers ownership.
-  assert.deepEqual(rules("admin", people[1]), { roles: ["viewer", "member", "admin"], canRemove: true, note: null });
+  assert.deepEqual(rules("admin", people[1]), { roles: ["guest", "viewer", "member", "admin"], canRemove: true, note: null });
   // Below admin: nothing but leaving.
   for (const role of ["viewer", "member"] as const) {
     assert.deepEqual(rules(role, { ...people[1], you: true }), { roles: ["member"], canRemove: true, note: null });

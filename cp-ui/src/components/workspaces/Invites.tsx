@@ -1,12 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import { accessError, grantText, grantsSummary, inviteGrantsProblem, newGrants, sameTarget, withGrant, type InviteGrant } from "../../lib/access";
 import { createInvite, humanizeApiError, listInvites, revokeInvite } from "../../lib/api";
 import { ApiError } from "../../lib/errors";
-import { SECRET_INPUT_PROPS, color, font, fontSize, inputStyle, noticeStyle, radius, weight } from "../../lib/theme";
-import { ROLES, ROLE_LABELS, ROLE_TEXTS, expiresText, inviteLink, looksLikeEmail, roleLabel, type CreatedInvite, type Role, type Workspace, type WorkspaceInvite } from "../../lib/workspaces";
+import { color, fontSize, noticeStyle, radius, weight } from "../../lib/theme";
+import { ROLES, ROLE_LABELS, ROLE_TEXTS, expiresText, isGuest, looksLikeEmail, roleLabel, type CreatedInvite, type Role, type Workspace, type WorkspaceInvite } from "../../lib/workspaces";
+import { AccessList, AccessRow } from "../access/AccessList";
+import { InviteLink } from "../access/InviteLink";
+import { TargetPicker } from "../access/TargetPicker";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { Button } from "../ui/Button";
 import { Card } from "../ui/Card";
-import { CopyButton } from "../ui/CopyButton";
 import { Field } from "../ui/Field";
 import { Input, Select } from "../ui/Input";
 import { Skeleton, SkeletonGroup } from "../ui/Skeleton";
@@ -21,6 +24,9 @@ export function Invites({ workspace, changes }: { workspace: Workspace; changes:
   const toast = useToast();
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<Role>("member");
+  // What a guest will be able to open.
+  const [grants, setGrants] = useState<InviteGrant[]>([]);
+  const [grantsError, setGrantsError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [emailError, setEmailError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -31,7 +37,6 @@ export function Invites({ workspace, changes }: { workspace: Workspace; changes:
   const [asked, setAsked] = useState<WorkspaceInvite | null>(null);
   const [revoking, setRevoking] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now);
-  const link = useRef<HTMLInputElement>(null);
   const reload = () => setAttempt((n) => n + 1);
 
   useEffect(() => {
@@ -50,29 +55,28 @@ export function Invites({ workspace, changes }: { workspace: Workspace; changes:
     };
   }, [workspace.id, changes, attempt]);
 
-  const createdId = created?.id;
-  useEffect(() => {
-    if (createdId === undefined) return;
-    link.current?.focus();
-    link.current?.select();
-  }, [createdId]);
-
   async function create() {
     if (busy) return;
     if (!looksLikeEmail(email)) {
       setEmailError("Enter the person's email address.");
       return;
     }
+    const missing = isGuest(role) ? inviteGrantsProblem(role, grants) : null;
+    if (missing) {
+      setGrantsError(missing);
+      return;
+    }
     setBusy(true);
     setError(null);
     setEmailError(null);
     try {
-      setCreated(await createInvite(workspace.id, email.trim(), role));
+      setCreated(await createInvite(workspace.id, email.trim(), role, isGuest(role) ? newGrants(grants) : []));
       setEmail("");
+      setGrants([]);
       reload();
     } catch (err) {
       if (err instanceof ApiError && err.field === "email") setEmailError("This is not an email address Infra Pilot can use.");
-      else setError(humanizeApiError(err));
+      else setError(accessError(err));
     } finally {
       setBusy(false);
     }
@@ -108,7 +112,10 @@ export function Invites({ workspace, changes }: { workspace: Workspace; changes:
           </div>
           <div style={{ flex: "1 1 140px" }}>
             <Field id="invite-role" label="Role">
-              <Select value={role} disabled={busy} aria-describedby="invite-role-text" onChange={(e) => setRole(e.target.value as Role)}>
+              <Select value={role} disabled={busy} aria-describedby="invite-role-text" onChange={(e) => {
+                setRole(e.target.value as Role);
+                setGrantsError(null);
+              }}>
                 {INVITE_ROLES.map((r) => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}
               </Select>
             </Field>
@@ -116,22 +123,32 @@ export function Invites({ workspace, changes }: { workspace: Workspace; changes:
           <Button variant="primary" data-testid="invite-create" loading={busy} onClick={() => void create()} style={{ height: 36, marginTop: 26 }}>{busy ? "Creating…" : "Create invite link"}</Button>
         </div>
         <div style={{ marginTop: 8, fontSize: fontSize.sm, color: color.textMuted }}><span id="invite-role-text">{roleLabel(role)}: {ROLE_TEXTS[role]}</span> Only someone signed in with this email address can use the link. It works once, for 7 days.</div>
+        {isGuest(role) && (
+          <section aria-labelledby="invite-grants" data-testid="invite-grants" style={{ marginTop: 14, paddingTop: 14, borderTop: `1px solid ${color.border}` }}>
+            <h3 id="invite-grants" style={{ margin: "0 0 10px", fontSize: fontSize.base, fontWeight: weight.semibold }}>What they can open</h3>
+            {grants.length > 0 && (
+              <div style={{ marginBottom: 12 }}>
+                <AccessList label="Shared with this invite">
+                  {grants.map((g, n) => (
+                    <AccessRow key={`${g.target.type}-${g.target.id}`} first={n === 0} testId="invite-grant">
+                      <span style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{grantText(g)}</span>
+                      <Button size="sm" variant="ghost" disabled={busy} aria-label={`Remove ${grantText(g)}`} onClick={() => setGrants((list) => list.filter((x) => !sameTarget(x.target, g.target)))}>Remove</Button>
+                    </AccessRow>
+                  ))}
+                </AccessList>
+              </div>
+            )}
+            <TargetPicker workspaceId={workspace.id} grants={grants} onAdd={(g) => {
+              setGrants((list) => withGrant(list, g));
+              setGrantsError(null);
+            }} />
+            {grantsError && <div role="alert" style={{ marginTop: 4, fontSize: fontSize.sm, color: color.dangerText }}>{grantsError}</div>}
+          </section>
+        )}
         {error && <div role="alert" style={{ ...noticeStyle("error"), marginTop: 12, overflowWrap: "anywhere" }}>{error}</div>}
       </Card>
 
-      {created && (
-        <Card tone="info" data-testid="invite-created">
-          <div id="invite-link-note">
-            <div style={{ fontWeight: weight.medium, overflowWrap: "anywhere" }}>Send this link to {created.email}</div>
-            <div style={{ marginTop: 2, fontSize: fontSize.md, color: color.textMuted }}>No email was sent: copy the link and send it yourself. It is shown only now. If you lose it, create a new invite.</div>
-          </div>
-          <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
-            <input ref={link} type="text" readOnly aria-label="Invite link" aria-describedby="invite-link-note" data-testid="invite-link" value={inviteLink(window.location.origin, created.token)} className="cp-input" {...SECRET_INPUT_PROPS} onFocus={(e) => e.currentTarget.select()} style={{ ...inputStyle, flex: 1, minWidth: 0, fontFamily: font.mono, fontSize: fontSize.sm }} />
-            <CopyButton label="Copy link" variant="primary" testId="invite-copy" value={inviteLink(window.location.origin, created.token)} />
-            <Button variant="ghost" onClick={() => setCreated(null)}>Done</Button>
-          </div>
-        </Card>
-      )}
+      {created && <InviteLink invite={created} onDone={() => setCreated(null)} />}
 
       {loadError ? (
         <ErrorState headingLevel="h3" title="Could not load the open invites" message={loadError} onRetry={reload} />
@@ -146,6 +163,7 @@ export function Invites({ workspace, changes }: { workspace: Workspace; changes:
               <div style={{ flex: "1 1 220px", minWidth: 0 }}>
                 <div title={i.email} style={{ fontWeight: weight.medium, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{i.email}</div>
                 <div style={{ fontSize: fontSize.sm, color: color.textSubtle, overflowWrap: "anywhere" }}>{[roleLabel(i.role), expiresText(i.expiresAt, now), `invited by ${i.invitedByEmail}`].filter(Boolean).join(" · ")}</div>
+                {!!i.grants?.length && <div data-testid="invite-opens" style={{ marginTop: 2, fontSize: fontSize.sm, color: color.textMuted, overflowWrap: "anywhere" }}>Can open: {grantsSummary(i.grants)}</div>}
               </div>
               <Button size="sm" data-testid="invite-revoke" aria-label={`Revoke the invite for ${i.email}`} loading={revoking === i.id} disabled={revoking !== null} onClick={() => setAsked(i)}>{revoking === i.id ? "Revoking…" : "Revoke"}</Button>
             </li>

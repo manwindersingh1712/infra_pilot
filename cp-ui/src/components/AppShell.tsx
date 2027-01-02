@@ -5,6 +5,7 @@ import { openGitHub, refreshGitHub, setGitHubWorkspace, useGitHub } from "../hoo
 import { refreshWorkspaces, takeLost, useWorkspaces } from "../hooks/useWorkspaces";
 import { dropInvite } from "../lib/invite";
 import type { Project } from "../lib/projectsView";
+import { isGuest } from "../lib/workspaces";
 import { color, font, fontSize, layout, radius, weight, z } from "../lib/theme";
 import { AccountMenu } from "./AccountMenu";
 import { ChevronDownIcon, GitHubMark, ProjectsIcon, SearchIcon } from "./brand/icons";
@@ -64,12 +65,17 @@ export function AppShell({ crumbs, workspaceId, railItems, status, commands = []
   const toast = useToast();
   const github = useGitHub();
   const [accountsOpen, setAccountsOpen] = useState(false);
-  const { current, lost } = useWorkspaces();
+  const { list, current, lost, error: workspacesError } = useWorkspaces();
   const shownId = workspaceId === undefined ? current?.id ?? null : workspaceId;
   useEffect(refreshWorkspaces, []);
+  // A guest must not ask for the workspace's GitHub accounts, so their role is
+  // known first.
+  const shownRole = list?.find((w) => w.id === shownId)?.role;
+  const asked = shownRole !== undefined || workspacesError !== null;
+  const guest = isGuest(shownRole);
   useEffect(() => {
-    if (shownId !== null) setGitHubWorkspace(shownId);
-  }, [shownId]);
+    if (shownId !== null && asked) setGitHubWorkspace(shownId, guest);
+  }, [shownId, asked, guest]);
   useEffect(() => {
     if (lost && takeLost()) toast({ tone: "warning", title: "Your workspace is no longer available", detail: "It was deleted, or you are no longer a member. Another one of yours is shown." });
   }, [lost, toast]);

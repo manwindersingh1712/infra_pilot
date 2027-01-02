@@ -14,11 +14,13 @@ import { pageRail } from "../components/workspaces/pageRail";
 import { Input } from "../components/ui/Input";
 import { Segmented } from "../components/ui/Segmented";
 import { EmptyState, ErrorState } from "../components/ui/states";
+import { SharedDeploymentList } from "../components/access/SharedDeploymentList";
+import { useSharedDeployments } from "../hooks/useSharedDeployments";
 import { refreshWorkspaces, useWorkspaces } from "../hooks/useWorkspaces";
 import { apiFetch, humanizeApiError, listProjects, logout } from "../lib/api";
 import { ApiError } from "../lib/errors";
 import { dropInvite } from "../lib/invite";
-import { aRole, canEdit, canManage } from "../lib/workspaces";
+import { aRole, canEdit, canManage, canSee, isGuest } from "../lib/workspaces";
 import { createPreviewLoader, FILTER_FROM, serviceStates, visibleProjects, type MiniStatus, type Project, type ProjectSort } from "../lib/projectsView";
 import type { DeploymentLike } from "../lib/serviceActions";
 import { color, fontSize, layout, radius, weight } from "../lib/theme";
@@ -33,9 +35,22 @@ export function ProjectsPage() {
   // An answer counts for the workspace it was asked for only.
   const [answer, setAnswer] = useState<{ workspaceId: string; projects?: Project[]; error?: string } | null>(null);
   const mine = answer?.workspaceId === workspaceId ? answer : null;
-  const projects = mine?.projects ?? null;
-  const error = workspace ? mine?.error ?? null : workspacesError;
   const [attempt, setAttempt] = useState(0);
+  // A guest may have single deployments, which are in no project's canvas: a
+  // project with nothing else to open is not listed, its deployments are.
+  const guest = isGuest(workspace?.role);
+  const { shared, error: sharedError } = useSharedDeployments(guest, attempt);
+  const alone = useMemo(() => {
+    const ids = new Set(mine?.projects?.map((p) => p.id));
+    return guest ? shared?.deployments.filter((d) => ids.has(d.service.projectId)) ?? [] : [];
+  }, [guest, shared, mine]);
+  const projects = useMemo(() => {
+    if (!mine?.projects || !guest) return mine?.projects ?? null;
+    if (!shared) return sharedError === null ? null : mine.projects;
+    const only = new Set(alone.map((d) => d.service.projectId));
+    return mine.projects.filter((p) => canSee(p.role) || shared.projects.has(p.id) || !only.has(p.id));
+  }, [mine, guest, shared, sharedError, alone]);
+  const error = workspace ? mine?.error ?? null : workspacesError;
   const [states, setStates] = useState(NO_STATES);
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<ProjectSort>("newest");
@@ -90,7 +105,7 @@ export function ProjectsPage() {
   );
 
   const count = projects?.length ?? 0;
-  const empty = projects !== null && count === 0;
+  const empty = projects !== null && count === 0 && alone.length === 0;
 
   return (
     <AppShell
@@ -129,23 +144,30 @@ export function ProjectsPage() {
           <div style={{ display: "grid", placeItems: "center", minHeight: 420, border: `1px dashed ${color.borderStrong}`, borderRadius: radius.xl }}>
             <EmptyState
               art={<EmptyArt kind="projects" width={190} />}
-              title="No projects yet"
-              detail={!editable ? `You are ${aRole(workspace?.role ?? "viewer")} of this workspace. A member can create a project.` : workspace?.memberCount === 1 && !workspace.personal ? "Create a project to plan your first flight, and invite people to work on it with you." : "Create a project to plan your first flight."}
-              action={editable && <><Button variant="primary" icon={<PlusIcon size={15} />} onClick={() => setCreating(true)}>New project</Button>{canManage(workspace?.role) && !workspace?.personal && <Link to={`/workspace/${workspaceId}/settings`} {...buttonLinkProps("secondary")}>Invite people</Link>}</>}
+              title={guest ? "Nothing is shared with you here" : "No projects yet"}
+              detail={guest ? `You are a guest of ${workspace?.name ?? "this workspace"}. Projects, services and deployments someone shares with you are listed here. If you could open something before, it is no longer shared: ask an admin or owner of the workspace.` : !editable ? `You are ${aRole(workspace?.role ?? "viewer")} of this workspace. A member can create a project.` : workspace?.memberCount === 1 && !workspace.personal ? "Create a project to plan your first flight, and invite people to work on it with you." : "Create a project to plan your first flight."}
+              action={guest ? <Button onClick={() => setAttempt((n) => n + 1)}>Check again</Button> : editable && <><Button variant="primary" icon={<PlusIcon size={15} />} onClick={() => setCreating(true)}>New project</Button>{canManage(workspace?.role) && !workspace?.personal && <Link to={`/workspace/${workspaceId}/settings`} {...buttonLinkProps("secondary")}>Invite people</Link>}</>}
             />
           </div>
-        ) : shown.length === 0 ? (
+        ) : count > 0 && shown.length === 0 ? (
           <div style={{ display: "grid", placeItems: "center", minHeight: 300, overflowWrap: "anywhere" }}>
             <EmptyState title="No matching projects" detail={`No project name contains “${query.trim()}”.`} action={<Button onClick={() => setQuery("")}>Clear filter</Button>} />
           </div>
         ) : (
-          <ul aria-label="Projects" style={PROJECT_GRID}>
+          count > 0 && <ul aria-label="Projects" style={PROJECT_GRID}>
             {shown.map((p) => (
               <li key={p.id} style={{ minWidth: 0 }}>
                 <ProjectCard project={p} loader={loader} states={states} />
               </li>
             ))}
           </ul>
+        )}
+        {sharedError && !error && <p role="alert" style={{ margin: "24px 0 0", fontSize: fontSize.md, color: color.dangerText }}>Could not check for single deployments shared with you. {sharedError}</p>}
+        {alone.length > 0 && projects !== null && !error && (
+          <section aria-labelledby="shared-deployments" style={{ marginTop: count > 0 ? 36 : 0 }}>
+            <h2 id="shared-deployments" style={{ margin: "0 0 12px", fontSize: fontSize.lg, fontWeight: weight.semibold }}>Deployments shared with you</h2>
+            <SharedDeploymentList deployments={alone} projectName={(id) => mine?.projects?.find((p) => p.id === id)?.name} />
+          </section>
         )}
         <div role="status" className="sr-only">{query.trim() && count > 0 ? `${shown.length} of ${count} projects` : ""}</div>
       </div>

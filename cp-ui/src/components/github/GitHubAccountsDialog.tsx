@@ -18,7 +18,7 @@ import { ConnectGitHubButton, FinishConnecting, ManageOnGitHub, type LeaveGuard 
 // GitHubAccountsDialog lists the connected GitHub accounts; it opens from the
 // account menu.
 export function GitHubAccountsDialog({ open, workspaceId, onClose, leave }: { open: boolean; workspaceId: string | null; onClose: () => void; leave?: LeaveGuard }) {
-  const { installations, configured, canManage } = useGitHub();
+  const { installations, configured, canManage, guest } = useGitHub();
   const { list, current } = useWorkspaces();
   const workspace = list?.find((w) => w.id === workspaceId) ?? current;
   const toast = useToast();
@@ -42,7 +42,8 @@ export function GitHubAccountsDialog({ open, workspaceId, onClose, leave }: { op
 
   return (
     <>
-      <Dialog open={open} busy={busyId !== null} onClose={() => busyId === null && onClose()} title="GitHub accounts" width={560} testId="github-accounts" footer={canManage && <><span style={{ marginRight: "auto", alignSelf: "center" }}><FinishConnecting leave={leave} /></span><ConnectGitHubButton leave={leave} testId="github-add-account">{installations.length > 0 ? "Add account" : "Connect GitHub"}</ConnectGitHubButton></>}>
+      <Dialog open={open} busy={busyId !== null} onClose={() => busyId === null && onClose()} title={guest ? "GitHub sign-in" : "GitHub accounts"} width={560} testId="github-accounts" footer={canManage && <><span style={{ marginRight: "auto", alignSelf: "center" }}><FinishConnecting leave={leave} /></span><ConnectGitHubButton leave={leave} testId="github-add-account">{installations.length > 0 ? "Add account" : "Connect GitHub"}</ConnectGitHubButton></>}>
+        {guest ? null : <>
         {workspace && <p style={{ margin: "0 0 12px", color: color.textMuted, overflowWrap: "anywhere" }}>These accounts belong to the workspace {workspace.name}. Everyone who can change its projects can use their repositories.</p>}
         {installations.length === 0 ? (
           <p style={{ margin: 0, color: color.textMuted }}>No GitHub account is connected.</p>
@@ -65,8 +66,9 @@ export function GitHubAccountsDialog({ open, workspaceId, onClose, leave }: { op
           </ul>
         )}
         {configured && !canManage && <p data-testid="github-ask-admin" style={{ ...helpStyle, marginTop: 12 }}>{ASK_ADMIN_GITHUB}</p>}
+        </>}
         <SignInRow leave={leave} />
-        <p style={{ ...helpStyle, marginTop: 12 }}>Infra Pilot reads the repositories you choose on GitHub. It cannot change them.</p>
+        {!guest && <p style={{ ...helpStyle, marginTop: 12 }}>Infra Pilot reads the repositories you choose on GitHub. It cannot change them.</p>}
       </Dialog>
       <ConfirmDialog
         open={asked !== null}

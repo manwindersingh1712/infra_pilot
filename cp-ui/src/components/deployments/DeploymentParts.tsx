@@ -31,8 +31,9 @@ export function DeploymentTime({ deployment }: { deployment: Deployment }) {
   );
 }
 
-// DeploymentMenu is the kebab: copies the id, and the URL while it is served.
-export function DeploymentMenu({ deployment, title, url }: { deployment: Deployment; title: string; url: string | null }) {
+// DeploymentMenu is the kebab: copies the id, a link to the deployment's own
+// page, and the URL while it is served; shares it for who may.
+export function DeploymentMenu({ deployment, title, url, onShare }: { deployment: Deployment; title: string; url: string | null; onShare?: () => void }) {
   const toast = useToast();
   async function copy(what: string, value: string) {
     try {
@@ -42,7 +43,7 @@ export function DeploymentMenu({ deployment, title, url }: { deployment: Deploym
       toast({ tone: "danger", title: `Could not copy the ${what.toLowerCase().replace("url", "URL")}`, detail: value });
     }
   }
-  const items: MenuItem[] = [{ id: "id", label: "Copy deployment ID", testId: "copy-deployment-id", onSelect: () => void copy("Deployment ID", deployment.id) }];
+  const items: MenuItem[] = [...(onShare ? [{ id: "share", label: "Share…", testId: "share-deployment", onSelect: onShare }] : []), { id: "link", label: "Copy link to deployment", testId: "copy-deployment-link", onSelect: () => void copy("Link", `${window.location.origin}/deployments/${deployment.id}`) }, { id: "id", label: "Copy deployment ID", testId: "copy-deployment-id", onSelect: () => void copy("Deployment ID", deployment.id) }];
   if (url) items.push({ id: "url", label: "Copy URL", testId: "copy-url", onSelect: () => void copy("URL", url) });
   return (
     <Menu

@@ -4,6 +4,8 @@ import type { DetectRunJSON } from "./detect";
 import type { GitHubBranchPage, GitHubConnectResult, GitHubRepoPage, GitHubStatus } from "./github";
 import type { Project } from "./projectsView";
 import type { GithubPatch, ServiceJSON, SettingsPatch } from "./settings";
+import type { Grant, MemberAccess, NewGrant, TargetAccess, TargetType } from "./access";
+import type { Deployment } from "../components/deployments/types";
 import type { CreatedInvite, InvitePreview, Role, Workspace, WorkspaceInvite, WorkspaceMember } from "./workspaces";
 import { deployRequestBody } from "./serviceActions";
 import { refreshSession, withStorageLock, type RefreshDeps, type RefreshOutcome } from "./refresh";
@@ -198,7 +200,7 @@ export async function apiFetch<T>(path: string, opts: RequestInit = {}): Promise
   if (!res.ok) {
     const body = parseErrorBody(await res.text());
     if (body.code === "role_forbidden") for (const fn of [...forbiddenListeners]) fn();
-    throw new ApiError(res.status, body.code, parseRetryAfter(res.headers.get("Retry-After")), body.field, body.message);
+    throw new ApiError(res.status, body.code, parseRetryAfter(res.headers.get("Retry-After")), body.field, body.message, body.reference);
   }
   const text = await res.text();
   return (text ? JSON.parse(text) : undefined) as T;
@@ -262,8 +264,27 @@ export const setMemberRole = (id: string, userId: string, role: Role) => apiFetc
 export const removeMember = (id: string, userId: string) => apiFetch<void>(workspacePath(id, `/members/${encodeURIComponent(userId)}`), { method: "DELETE" });
 
 export const listInvites = (id: string) => apiFetch<WorkspaceInvite[]>(workspacePath(id, "/invites"));
-export const createInvite = (id: string, email: string, role: Role) => apiFetch<CreatedInvite>(workspacePath(id, "/invites"), json("POST", { email, role }));
+export const createInvite = (id: string, email: string, role: Role, grants: NewGrant[] = []) => apiFetch<CreatedInvite>(workspacePath(id, "/invites"), json("POST", { email, role, ...(grants.length > 0 ? { grants } : {}) }));
 export const revokeInvite = (id: string, inviteId: string) => apiFetch<void>(workspacePath(id, `/invites/${encodeURIComponent(inviteId)}`), { method: "DELETE" });
+
+// ---- access by project, service and deployment
+
+export const listWorkspaceAccess = (id: string) => apiFetch<MemberAccess[]>(workspacePath(id, "/access"));
+export const listTargetAccess = (type: TargetType, id: string) => apiFetch<TargetAccess[]>(`/${type}s/${encodeURIComponent(id)}/access`);
+const grantsPath = (id: string, userId: string) => workspacePath(id, `/members/${encodeURIComponent(userId)}/grants`);
+// setGrant also changes the role of a grant on the same target.
+export const setGrant = (id: string, userId: string, grant: NewGrant) => apiFetch<Grant>(grantsPath(id, userId), json("PUT", grant));
+export const removeGrant = (id: string, userId: string, grantId: string) => apiFetch<void>(`${grantsPath(id, userId)}/${encodeURIComponent(grantId)}`, { method: "DELETE" });
+
+// listServices: only those the user can see, each with their role on it.
+export const listServices = (projectId?: string) => apiFetch<ServiceJSON[]>(`/services${projectId === undefined ? "" : `?${new URLSearchParams({ projectId })}`}`);
+export const listDeployments = (serviceId?: string) => apiFetch<Deployment[]>(`/deployments${serviceId === undefined ? "" : `?${new URLSearchParams({ serviceId })}`}`);
+
+// A deployment with what its viewers know of its service.
+export interface DeploymentDetails extends Deployment {
+  service: { id: string; projectId: string; name: string; slug: string; serviceType: string };
+}
+export const getDeployment = (id: string) => apiFetch<DeploymentDetails>(`/deployments/${encodeURIComponent(id)}`);
 
 // The token travels in the body, never in an address.
 export const previewInvite = (token: string) => apiFetch<InvitePreview>("/invites/preview", json("POST", { token }));
@@ -391,6 +412,18 @@ export async function getService(serviceId: string): Promise<ServiceJSON | null>
   } catch (err) {
     if (err instanceof ApiError && err.status === 404) return null;
     throw err;
+  }
+}
+
+// signedInUserId is the subject of the access token, "" when it cannot be
+// read. Only to name oneself in a path: the API checks every request.
+export function signedInUserId(): string {
+  try {
+    const body = getToken().split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    const { sub } = JSON.parse(atob(body)) as { sub?: unknown };
+    return typeof sub === "string" ? sub : "";
+  } catch {
+    return "";
   }
 }
 

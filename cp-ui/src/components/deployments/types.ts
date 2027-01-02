@@ -23,6 +23,8 @@ export interface Deployment extends ContainerFields {
   commitMessage?: string | null;
   commitAuthor?: string | null;
   commitUrl?: string | null;
+  // The signed-in user's role on this deployment.
+  role?: string;
 }
 
 // The state of the "Set Target port to <p>" button on a discovery warning

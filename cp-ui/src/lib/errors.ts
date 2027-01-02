@@ -12,8 +12,10 @@ export class ApiError extends Error {
   retryAfter?: number;
   field?: string;
   detail?: string;
+  // The "reference" of a 403 reference_forbidden: "db.DATABASE_URL".
+  reference?: string;
 
-  constructor(status: number, code: string, retryAfter?: number, field?: string, detail?: string) {
+  constructor(status: number, code: string, retryAfter?: number, field?: string, detail?: string, reference?: string) {
     super(code ? `${status}: ${code}` : String(status));
     this.name = "ApiError";
     this.status = status;
@@ -21,18 +23,20 @@ export class ApiError extends Error {
     this.retryAfter = retryAfter;
     this.field = field;
     this.detail = detail;
+    this.reference = reference;
   }
 }
 
-// parseErrorBody reads {error, field?, message?}. Missing or non-string
+// parseErrorBody reads {error, field?, message?, reference?}. Missing or non-string
 // members are "" (error) or undefined (field, message).
-export function parseErrorBody(body: string): { code: string; field?: string; message?: string } {
-  const out: { code: string; field?: string; message?: string } = { code: parseErrorCode(body) };
+export function parseErrorBody(body: string): { code: string; field?: string; message?: string; reference?: string } {
+  const out: ReturnType<typeof parseErrorBody> = { code: parseErrorCode(body) };
   try {
     const v: unknown = JSON.parse(body);
     if (v && typeof v === "object") {
       if ("field" in v && typeof v.field === "string") out.field = v.field;
       if ("message" in v && typeof v.message === "string") out.message = v.message;
+      if ("reference" in v && typeof v.reference === "string") out.reference = v.reference;
     }
   } catch {
     // not JSON
@@ -136,8 +140,13 @@ const CODE_MESSAGES: Record<string, string> = {
   name_taken:
     "Another service in this project already has this name, or a name that gives the same private domain. Choose another name.",
   name_reserved: 'The name "shared" is reserved for the project\'s shared variables. Choose another name.',
+  // Access by project, service and deployment.
+  target_not_found: "That project, service or deployment no longer exists. Reload the page.",
+  grant_not_found: "That was not shared any more. Reload the page.",
+  grant_limit: "This person already has 200 shared things, the most one person can have. Remove one first.",
+  reference_forbidden: "You cannot use one of these references here: it does not exist, or was not shared with you.",
   // Workspaces, members and invites.
-  role_forbidden: "Your role in this workspace does not allow that. Ask an admin or owner of the workspace.",
+  role_forbidden: "Your access does not allow that. Ask an admin or owner of the workspace.",
   workspace_not_found: "That workspace no longer exists, or you no longer have access to it.",
   member_not_found: "That person is no longer a member of this workspace.",
   invalid_role: "That role cannot be given here.",
@@ -240,9 +249,14 @@ export function codeMessage(code: string): string | null {
   return null;
 }
 
+// The same for a hidden service as for one that does not exist.
+export const referenceForbiddenText = (ref: string): string =>
+  `You cannot use \${{${ref}}} here: it does not exist, or was not shared with you. Use a variable of a service you can change, or ask a member of the project to add this one.`;
+
 export function humanizeApiError(err: unknown, overrides: Record<string, string> = {}): string {
   if (err instanceof ApiError) {
     const base = codeOf(err.code);
+    if (base === "reference_forbidden" && err.reference) return referenceForbiddenText(err.reference);
     if (err.code && Object.hasOwn(overrides, err.code)) return overrides[err.code];
     if (base && Object.hasOwn(overrides, base)) return overrides[base];
     if (base === "too_many_requests") return rateLimitMessage(err.retryAfter);

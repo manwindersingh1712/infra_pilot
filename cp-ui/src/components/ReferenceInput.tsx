@@ -11,7 +11,7 @@ import { SECRET_INPUT_PROPS, color, font, fontSize, inputStyle, radius, shadow, 
 // never the panel). ARIA combobox pattern with a listbox. excludeId is the
 // service being edited, left out of the list (PROD-5).
 export function ReferenceInput({
-  value, onChange, refData, placeholder, ariaLabel, style, excludeId,
+  value, onChange, refData, placeholder, ariaLabel, style, excludeId, invalid, describedBy,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -20,6 +20,8 @@ export function ReferenceInput({
   ariaLabel: string;
   style?: CSSProperties;
   excludeId?: string;
+  invalid?: boolean;
+  describedBy?: string;
 }) {
   const ref = useRef<HTMLInputElement>(null);
   const listId = useId();
@@ -82,6 +84,8 @@ export function ReferenceInput({
         type="text"
         role="combobox"
         aria-label={ariaLabel}
+        aria-invalid={invalid || undefined}
+        aria-describedby={describedBy}
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
         aria-autocomplete="list"
@@ -100,7 +104,7 @@ export function ReferenceInput({
         onBlur={() => setFocused(false)}
         onKeyDown={onKeyDown}
         className="cp-input"
-        style={{ ...inputStyle, fontFamily: font.mono, fontSize: fontSize.md }}
+        style={{ ...inputStyle, fontFamily: font.mono, fontSize: fontSize.md, ...(invalid ? { border: `1px solid ${color.danger}` } : {}) }}
       />
       {open && (
         <ul

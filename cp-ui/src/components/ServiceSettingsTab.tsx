@@ -1,3 +1,4 @@
+import { SOURCE_LOCKED_TEXT } from "../lib/access";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { getService, humanizeApiError, updateSettings } from "../lib/api";
 import { privateDomain } from "../lib/serviceName";
@@ -60,6 +61,9 @@ interface ServiceSettingsTabProps {
   service: { id: string; name: string; serviceType: string };
   // A viewer: every field is shown and none can be changed.
   viewOnly?: boolean;
+  // The user can change this service but not its project: where its code comes
+  // from is fixed for them.
+  serviceOnly?: boolean;
   // The newest deployment's buildInfo (origins, ignored keys, warnings of the
   // last build) and the live public URL, if any.
   latestBuildInfo?: unknown;
@@ -84,7 +88,7 @@ interface ServiceSettingsTabProps {
   onLeave?: LeaveGuard;
 }
 
-export function ServiceSettingsTab({ projectId, service, viewOnly = false, latestBuildInfo, publicUrl, initialPreview, onRenamed, runningSlug, onSlugRenamed, onDelete, onDirtyChange, deployments = [], onLeave }: ServiceSettingsTabProps) {
+export function ServiceSettingsTab({ projectId, service, viewOnly = false, serviceOnly = false, latestBuildInfo, publicUrl, initialPreview, onRenamed, runningSlug, onSlugRenamed, onDelete, onDirtyChange, deployments = [], onLeave }: ServiceSettingsTabProps) {
   const serving = pickConnectionDeployment(deployments);
   const notAnswering = serving !== null && downState(serving) !== null;
   const [loaded, setLoaded] = useState<ServiceJSON | null>(null);
@@ -149,7 +153,7 @@ export function ServiceSettingsTab({ projectId, service, viewOnly = false, lates
   // serviceType: a conversion (Plan 4 Task 13) changed the stored settings.
   }, [projectId, service.id, service.serviceType, attempt]);
 
-  const nameField = <NameField key={service.id} viewOnly={viewOnly} serviceId={service.id} name={service.name} slug={loaded?.slug} runningSlug={runningSlug} onRenamed={onRenamed}
+  const nameField = <NameField key={service.id} viewOnly={viewOnly} serviceOnly={serviceOnly} serviceId={service.id} name={service.name} slug={loaded?.slug} runningSlug={runningSlug} onRenamed={onRenamed}
     onSlugChanged={(slug, oldSlug) => {
       setLoaded((cur) => (cur ? { ...cur, slug } : cur));
       if (oldSlug && oldSlug !== slug) onSlugRenamed?.(oldSlug);
@@ -254,7 +258,9 @@ export function ServiceSettingsTab({ projectId, service, viewOnly = false, lates
   // refused value shows one message, not two.
   function field(k: FieldName, opts: { help?: string[]; placeholder?: string; mono?: boolean; disabled?: boolean; multiline?: boolean; choices?: [string, string][]; problem?: string | null } = {}) {
     const badge = originBadge(origin[k]);
-    const disabled = viewOnly || opts.disabled || readOnly.has(k) || saving;
+    const fixed = serviceOnly && (k === "repoUrl" || k === "image");
+    const help = fixed ? [SOURCE_LOCKED_TEXT] : opts.help;
+    const disabled = viewOnly || fixed || opts.disabled || readOnly.has(k) || saving;
     const serverErr = fieldError?.field === k ? fieldError.text : null;
     const err = opts.problem ?? serverErr;
     const value = form ? displayValue(form, effective, readOnly, k) : "";
@@ -264,7 +270,7 @@ export function ServiceSettingsTab({ projectId, service, viewOnly = false, lates
       disabled,
       invalid: err !== null,
       mono: opts.mono,
-      "aria-describedby": [err && `setting-${k}-error`, opts.help && `setting-${k}-help`].filter(Boolean).join(" ") || undefined,
+      "aria-describedby": [err && `setting-${k}-error`, help && `setting-${k}-help`].filter(Boolean).join(" ") || undefined,
       style: { maxWidth: SHORT.has(k) ? 220 : undefined },
     };
     return (
@@ -289,9 +295,9 @@ export function ServiceSettingsTab({ projectId, service, viewOnly = false, lates
             {err}
           </div>
         )}
-        {opts.help && (
+        {help && (
           <div id={`setting-${k}-help`} style={helpStyle}>
-            {opts.help.map((h, i) => <div key={i}><HelpText text={h} /></div>)}
+            {help.map((h, i) => <div key={i}><HelpText text={h} /></div>)}
           </div>
         )}
       </div>
@@ -417,6 +423,7 @@ export function ServiceSettingsTab({ projectId, service, viewOnly = false, lates
               <GitHubSourceCard
                 service={loaded}
                 viewOnly={viewOnly}
+                locked={serviceOnly}
                 deployments={deployments}
                 sourceDirty={patch.repoUrl !== undefined || patch.branch !== undefined}
                 leave={onLeave}
@@ -434,7 +441,7 @@ export function ServiceSettingsTab({ projectId, service, viewOnly = false, lates
               />
             }
           >
-            {emptySource && !viewOnly && (
+            {emptySource && !viewOnly && !serviceOnly && (
               <div role="note" data-testid="settings-empty-source" style={noticeStyle("info")}>
                 {githubOn ? EMPTY_SERVICE_GITHUB_NOTE : EMPTY_SERVICE_NOTE}
               </div>

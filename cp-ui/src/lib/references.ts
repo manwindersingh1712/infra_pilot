@@ -64,6 +64,9 @@ export interface RefService {
 export interface RefData {
   services: RefService[];
   shared: string[];
+  // Only what the user may reference, not the whole project (lib/access.ts
+  // writableRefs).
+  limited?: boolean;
 }
 
 export function parseRefData(raw: unknown): RefData {
@@ -130,7 +133,8 @@ export function savedRowChecks(v: SavedVar, plain: string | undefined, data: Ref
   return checks.filter((c) => c.status !== "ok");
 }
 
-export function refCheckText(c: RefCheck): string {
+export function refCheckText(c: RefCheck, limited = false): string {
+  if (limited && c.status !== "ok") return `You cannot use ${c.label} here: it does not exist, or was not shared with you.`;
   switch (c.status) {
     case "ok":
       return `${c.label} resolves when this service deploys.`;
@@ -187,7 +191,7 @@ export function completions(ctx: CompletionContext, data: RefData, opts: { limit
   const p = ctx.partial.toLowerCase();
   if (ctx.stage === "namespace") {
     const out: Completion[] = [];
-    if (SHARED_NAMESPACE.startsWith(p)) {
+    if (!data.limited && SHARED_NAMESPACE.startsWith(p)) {
       out.push({ label: SHARED_NAMESPACE, detail: "Shared variables of the project", insert: `${REF_OPEN}${SHARED_NAMESPACE}.`, complete: false });
     }
     for (const s of data.services) {

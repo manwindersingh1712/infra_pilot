@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { forgetWorkspace, noteWorkspace } from "../../hooks/useWorkspaces";
-import { deleteWorkspace, humanizeApiError, renameWorkspace } from "../../lib/api";
+import { deleteWorkspace, humanizeApiError, removeMember, renameWorkspace, signedInUserId } from "../../lib/api";
 import { color, fontSize, radius, weight } from "../../lib/theme";
 import { canManage, deleteBlocked, workspaceNameProblem, type Workspace } from "../../lib/workspaces";
 import { ConfirmDialog } from "../ConfirmDialog";
@@ -9,6 +9,42 @@ import { Button } from "../ui/Button";
 import { Field } from "../ui/Field";
 import { Input } from "../ui/Input";
 import { useToast } from "../ui/toast";
+
+// GuestAccess is all a guest's settings say about members: their own role, and
+// the way out.
+export function GuestAccess({ workspace }: { workspace: Workspace }) {
+  const navigate = useNavigate();
+  const toast = useToast();
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function leave() {
+    setAsking(false);
+    setBusy(true);
+    setError(null);
+    try {
+      await removeMember(workspace.id, signedInUserId());
+      toast({ tone: "success", title: `You left ${workspace.name}` });
+      navigate("/projects");
+      forgetWorkspace(workspace.id);
+    } catch (err) {
+      setError(humanizeApiError(err));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 12 }}>
+        <p style={{ flex: "1 1 320px", margin: 0, color: color.textMuted }}>You are a guest here: you can open what was shared with you, listed under Projects. An admin or owner of the workspace changes what that is.</p>
+        <Button data-testid="guest-leave" loading={busy} onClick={() => setAsking(true)}>Leave workspace</Button>
+      </div>
+      {error && <div role="alert" style={{ fontSize: fontSize.md, color: color.dangerText }}>{error}</div>}
+      <ConfirmDialog open={asking} title={`Leave ${workspace.name}?`} message="You can no longer open what was shared with you here. To come back, you need a new invite." confirmLabel="Leave" onCancel={() => setAsking(false)} onConfirm={() => void leave()} />
+    </>
+  );
+}
 
 // RenameWorkspace is mounted again for a new name, which resets the field.
 export function RenameWorkspace({ workspace }: { workspace: Workspace }) {

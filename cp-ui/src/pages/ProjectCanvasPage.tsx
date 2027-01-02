@@ -5,9 +5,11 @@ import {
   type Connection, type Node, type ReactFlowInstance,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
+import { ShareDialog } from "../components/access/ShareDialog";
+import { SharedDeploymentList } from "../components/access/SharedDeploymentList";
 import { AppShell } from "../components/AppShell";
 import { EmptyArt } from "../components/brand/EmptyArt";
-import { ArrangeIcon, BracesIcon, CanvasIcon, CopyIcon, DatabaseIcon, EmptyServiceIcon, EyeIcon, FitIcon, GitHubMark, ImageIcon, LinkIcon, PlusIcon, ProjectsIcon, SignOutIcon } from "../components/brand/icons";
+import { ArrangeIcon, BracesIcon, CanvasIcon, CopyIcon, DatabaseIcon, EmptyServiceIcon, EyeIcon, FitIcon, GitHubMark, ImageIcon, LinkIcon, PlusIcon, ProjectsIcon, ShareIcon, SignOutIcon } from "../components/brand/icons";
 import { CanvasControls } from "../components/canvas/CanvasControls";
 import { CanvasSkeleton } from "../components/canvas/CanvasSkeleton";
 import { ChartGrid } from "../components/canvas/ChartBackground";
@@ -27,11 +29,13 @@ import { Button } from "../components/ui/Button";
 import { EmptyState, ErrorState } from "../components/ui/states";
 import { useToast } from "../components/ui/toast";
 import { usePrefersReducedMotion } from "../hooks/usePrefersReducedMotion";
+import { useSharedDeployments } from "../hooks/useSharedDeployments";
 import { selectWorkspace } from "../hooks/useWorkspaces";
-import { ApiError, apiFetch, humanizeApiError, listProjects, logout, onRoleForbidden } from "../lib/api";
+import { canvasNote, roleOnService } from "../lib/access";
+import { ApiError, apiFetch, humanizeApiError, listProjects, listServices, logout, onRoleForbidden } from "../lib/api";
 import { dropInvite } from "../lib/invite";
 import type { Project } from "../lib/projectsView";
-import { VIEWER_NOTE, canEdit } from "../lib/workspaces";
+import { canEdit, canManage, canSee } from "../lib/workspaces";
 import { CARD_FOOTPRINT, CARD_HEIGHT, CARD_WIDTH, VOLUME_STRIP_HEIGHT, freeSlotNear, initialView, newServiceOverlaps, panForPanel, type Rect } from "../lib/canvasLayout";
 import { CardPlaces, type Point } from "../lib/cardPlaces";
 import { flightsOf, mergeDeployments, needsOwnDeployments, nodeView, type CanvasDeployment, type NodeView } from "../lib/canvasStatus";
@@ -69,6 +73,10 @@ const VIEWER_ARIA_LABELS = {
   "edge.a11yDescription.default": "A connection between two services.",
 };
 
+const NO_ROLES: ReadonlyMap<string, string> = new Map();
+// The canvas does not say the user's role on a service; the list does.
+const readRoles = async (projectId: string): Promise<ReadonlyMap<string, string>> => new Map((await listServices(projectId)).map((s) => [s.id, s.role ?? ""]));
+
 const UNKNOWN_VIEW: NodeView = { label: "Status unknown", tone: "neutral", deploying: false, host: null };
 
 interface Service {
@@ -104,6 +112,11 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   const projectName = project?.name ?? "";
   // What the screen offers; the server checks every request itself.
   const editable = canEdit(project?.role);
+  // For someone below project member: their role on each service, which can
+  // be higher than the one on the project.
+  const [serviceRoles, setServiceRoles] = useState<ReadonlyMap<string, string>>(new Map());
+  const roleOf = useCallback((id: string) => roleOnService(project?.role, serviceRoles.get(id)), [project, serviceRoles]);
+  const [sharing, setSharing] = useState(false);
   const [services, setServices] = useState<Service[]>([]);
   const [connections, setConnections] = useState<ConnectionData[]>([]);
   const [loading, setLoading] = useState(true);
@@ -224,10 +237,23 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
     try {
       const fresh = await apiFetch<Project>(`/projects/${projectId}`);
       setProject((prev) => (JSON.stringify(prev) === JSON.stringify(fresh) ? prev : fresh));
+      if (canEdit(fresh.role)) return;
+      // What single services give changes without the project's role.
+      const seq = loadSeq.current;
+      const [canvas, roles] = await Promise.all([apiFetch<{ services: Service[]; connections: ConnectionData[] }>(`/projects/${projectId}/canvas`), readRoles(projectId)]);
+      if (seq !== loadSeq.current) return;
+      setServiceRoles((prev) => (JSON.stringify([...prev]) === JSON.stringify([...roles]) ? prev : roles));
+      const known = (list: Service[]) => list.map((s) => s.id).sort().join();
+      setServices((prev) => (known(prev) === known(canvas.services) ? prev : places.current.overlay(canvas.services, seq)));
+      setConnections((prev) => (JSON.stringify(prev) === JSON.stringify(canvas.connections) ? prev : canvas.connections));
+      if (panelFor.current !== null && !canvas.services.some((s) => s.id === panelFor.current)) {
+        closePanelRef.current();
+        toast({ tone: "warning", title: "That service is no longer available to you" });
+      }
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) setError(humanizeApiError(err));
     }
-  }, [projectId]);
+  }, [projectId, toast]);
   useEffect(() => onRoleForbidden(() => void checkAccess()), [checkAccess]);
 
   // background=true is a refresh while the page is already showing: it must
@@ -251,11 +277,13 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
       if (seq === loadSeq.current) setProject(project);
 
       // Load canvas data
-      const canvas = await apiFetch<{ services: Service[]; connections: ConnectionData[] }>(
-        `/projects/${projectId}/canvas`
-      );
+      const [canvas, roles] = await Promise.all([
+        apiFetch<{ services: Service[]; connections: ConnectionData[] }>(`/projects/${projectId}/canvas`),
+        canEdit(project.role) ? NO_ROLES : readRoles(projectId),
+      ]);
       loaded = places.current.overlay(canvas.services, seq);
       if (seq !== loadSeq.current) return loaded;
+      setServiceRoles(roles);
       setServices(loaded);
       setConnections(canvas.connections);
       void loadDeployments(canvas.services);
@@ -428,6 +456,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
       id: s.id,
       type: "service",
       position: { x: s.positionX, y: s.positionY },
+      draggable: canEdit(roleOf(s.id)),
       // The Delete key removes connections, never a service.
       deletable: false,
       ariaLabel: [s.name, serviceTypeLabel(s.serviceType), view?.label].filter(Boolean).join(", "),
@@ -438,7 +467,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
         volume: volumes.has(s.id),
       },
     };
-  }), [services, views, volumes]);
+  }), [services, views, volumes, roleOf]);
 
   const initialEdges: FlightEdgeType[] = useMemo(() => {
     const flights = flightsOf(connections, new Set(deployingKey.split(",")));
@@ -566,8 +595,8 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   // saveMoved saves the cards that are not where the services say: every
   // selected card moves with a dragged one, or with the arrow keys.
   function saveMoved(moved: Node[]) {
-    if (!editable) return;
     for (const n of moved) {
+      if (!canEdit(roleOf(n.id))) continue;
       const s = services.find((x) => x.id === n.id);
       if (s && (s.positionX !== n.position.x || s.positionY !== n.position.y)) void placeCard(n.id, n.position);
     }
@@ -586,6 +615,19 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
     if (focusedNodeId(e) && e.key.startsWith("Arrow")) saveMoved(flowRef.current?.getNodes() ?? []);
   }
 
+  // A project of which the user sees only parts, and none of its services.
+  const partly = project !== null && !canSee(project.role);
+  const { shared, error: sharedError } = useSharedDeployments(partly && !loading && services.length === 0, 0);
+  const alone = shared?.deployments.filter((d) => d.service.projectId === projectId) ?? [];
+  const note = canvasNote(project?.role, services.map((s) => roleOf(s.id)));
+  const movable = services.some((s) => canEdit(roleOf(s.id)));
+  // What the user may reference from a variable: null is everything.
+  const changeable = useMemo(() => (editable ? null : new Set(services.filter((s) => canEdit(roleOf(s.id))).map((s) => s.id))), [editable, services, roleOf]);
+
+  const closePanelRef = useRef(closePanel);
+  useEffect(() => {
+    closePanelRef.current = closePanel;
+  });
   function closePanel() {
     panelFor.current = null;
     setSaid({ text: "", inPanel: false });
@@ -693,7 +735,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   // The ⌘K palette. Nothing here deploys or deletes, and no variable value
   // appears: a mistyped Enter changes nothing that runs.
   const creating: Command[] = [
-    ...(github.configured ? [{ id: "new-github", group: "Create", label: "New service from a GitHub repository", keywords: ["create", "add", "repo", "deploy"], icon: <GitHubMark size={18} />, run: () => openMenu({ step: "github" }) } satisfies Command] : []),
+    ...(github.configured && !github.guest ? [{ id: "new-github", group: "Create", label: "New service from a GitHub repository", keywords: ["create", "add", "repo", "deploy"], icon: <GitHubMark size={18} />, run: () => openMenu({ step: "github" }) } satisfies Command] : []),
     { id: "new-repo", group: "Create", label: "New service from a public Git URL", keywords: ["create", "add", "repository", "github", "gitlab", "deploy"], icon: <LinkIcon size={18} />, run: () => openMenu({ step: "repo" }) },
     { id: "new-image", group: "Create", label: "New service from a Docker image", keywords: ["create", "add", "container"], icon: <ImageIcon size={18} />, run: () => openMenu({ step: "image" }) },
     { id: "new-database", group: "Create", label: "New database", keywords: ["create", "add"], icon: <DatabaseIcon size={18} />, run: () => openMenu({ step: "database" }) },
@@ -705,7 +747,8 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
     ...(editable ? creating : []),
     ...projects.filter((p) => p.id !== projectId).map((p): Command => ({ id: `project-${p.id}`, group: "Go to", label: p.name, hint: "Project", icon: <CanvasIcon size={18} />, run: () => navigate(`/projects/${p.id}`) })),
     { id: "projects", group: "Go to", label: "All projects", icon: <ProjectsIcon size={18} />, run: () => navigate("/projects") },
-    { id: "shared-variables", group: "Actions", label: "Shared variables", keywords: ["env", "environment"], icon: <BracesIcon size={18} />, run: () => setSharedOpen(true) },
+    ...(canManage(project?.role) ? [{ id: "share", group: "Actions", label: "Share project", keywords: ["access", "invite", "members", "people"], icon: <ShareIcon size={18} />, run: () => setSharing(true) } satisfies Command] : []),
+    ...(partly ? [] : [{ id: "shared-variables", group: "Actions", label: "Shared variables", keywords: ["env", "environment"], icon: <BracesIcon size={18} />, run: () => setSharedOpen(true) } satisfies Command]),
     ...(services.length > 0
       ? [
           { id: "fit", group: "Actions", label: "Fit all services", keywords: ["zoom", "view"], icon: <FitIcon size={18} />, run: fitAll },
@@ -723,7 +766,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   const guardedCommands = commands.map((c) => (c.group !== "Actions" || c.id === "sign-out" ? { ...c, run: () => leavePanel(c.run) } : c));
 
   const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-  const status = loading || error ? undefined : [count(services.length, "service"), connections.length > 0 && count(connections.length, "connection")].filter(Boolean).join(" · ");
+  const status = loading || error || (partly && services.length === 0) ? undefined : [count(services.length, "service"), connections.length > 0 && count(connections.length, "connection")].filter(Boolean).join(" · ");
 
   const shell = (content: ReactNode) => (
     <AppShell
@@ -732,7 +775,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
       crumbs={[{ label: projectName || (error ? "Project" : "Loading…"), heading: !error, projectId }]}
       railItems={[
         { id: "canvas", label: "Canvas", icon: <CanvasIcon />, href: `/projects/${projectId}`, current: true },
-        { id: "shared", label: "Shared variables", icon: <BracesIcon />, onSelect: () => setSharedOpen(true) },
+        ...(partly || !project ? [] : [{ id: "shared", label: "Shared variables", icon: <BracesIcon />, onSelect: () => setSharedOpen(true) }]),
       ]}
       status={status}
       commands={loading || error ? [] : guardedCommands}
@@ -773,7 +816,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
           onConnect={onConnect}
           onEdgesDelete={onEdgesDelete}
           onNodeClick={(_event, node) => void openServicePanel(node.id)}
-          nodesDraggable={editable}
+          nodesDraggable={movable}
           nodesConnectable={editable}
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
@@ -784,7 +827,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
           attributionPosition="bottom-right"
           deleteKeyCode={editable ? "Delete" : null}
           onBeforeDelete={async () => editable && canvasHasKeys()}
-          ariaLabelConfig={editable ? ARIA_LABELS : VIEWER_ARIA_LABELS}
+          ariaLabelConfig={editable ? ARIA_LABELS : movable ? { ...ARIA_LABELS, "edge.a11yDescription.default": VIEWER_ARIA_LABELS["edge.a11yDescription.default"] } : VIEWER_ARIA_LABELS}
           style={{ background: "transparent" }}
         >
           <ChartGrid />
@@ -807,12 +850,14 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
             </Panel>
           )}
           <Panel position="top-right" style={{ margin: 14 }}>
-            {!editable && (
+            <div style={{ display: "flex", gap: 8 }}>
+            {note && (
               <div role="note" data-testid="viewer-note" style={{ display: "flex", alignItems: "center", gap: 8, padding: "7px 12px", border: `1px solid ${color.borderStrong}`, borderRadius: radius.lg, background: color.surface, boxShadow: shadow.card, color: color.textMuted, fontSize: fontSize.md, fontFamily: font.sans }}>
                 <EyeIcon size={15} />
-                {VIEWER_NOTE}
+                {note}
               </div>
             )}
+            {canManage(project?.role) && <Button data-testid="share" icon={<ShareIcon size={15} />} aria-haspopup="dialog" onClick={() => setSharing(true)} style={{ boxShadow: shadow.card }}>Share</Button>}
             {editable && <Button
               ref={addButton}
               aria-haspopup="dialog"
@@ -827,6 +872,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
             >
               Add
             </Button>}
+            </div>
           </Panel>
         </ReactFlow>
         {/* D7: canvas empty state (a project with no services). */}
@@ -835,10 +881,11 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
             <div style={{ pointerEvents: "auto", padding: "20px 28px", borderRadius: radius.xl, background: color.canvas }}>
               <EmptyState
                 art={<EmptyArt kind="canvas" width={170} />}
-                title={editable ? "Deploy your first service" : "No services yet"}
-                detail={editable ? <>Add a repository, a Docker image or a database.<br />Clear skies so far.</> : "A member of the workspace can add the first one."}
+                title={partly ? (alone.length > 0 ? "Shared with you in this project" : shared || sharedError ? "Nothing to open here" : "Looking for what is shared with you…") : editable ? "Deploy your first service" : "No services yet"}
+                detail={partly ? (sharedError ?? (alone.length > 0 ? "Select a deployment to see its status and logs." : shared ? "Nothing in this project is shared with you now. Ask an admin or owner of the workspace." : undefined)) : editable ? <>Add a repository, a Docker image or a database.<br />Clear skies so far.</> : "A member of the workspace can add the first one."}
                 action={editable && <Button variant="primary" icon={<PlusIcon size={15} />} onClick={() => openMenu()}>Add a service</Button>}
               />
+              {alone.length > 0 && <div style={{ width: 460, maxWidth: "70vw" }}><SharedDeploymentList deployments={alone} projectName={() => undefined} /></div>}
             </div>
           </div>
         )}
@@ -855,6 +902,8 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
         onConfirm={() => void arrange()}
         onCancel={() => setArrangeOpen(false)}
       />
+
+      {sharing && project && canManage(project.role) && <ShareDialog workspaceId={project.workspaceId} target={{ type: "project", id: project.id, name: project.name }} onClose={() => setSharing(false)} />}
 
       <SharedVariablesDialog projectId={projectId} readOnly={!editable} open={sharedOpen} onClose={() => setSharedOpen(false)} />
 
@@ -891,7 +940,11 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
       {/* Service Details Panel */}
       <ServiceDetailsPanel
         service={selectedService}
-        readOnly={!editable}
+        role={selectedService ? roleOf(selectedService.id) : undefined}
+        projectRole={project?.role}
+        projectName={projectName}
+        workspaceId={workspaceId}
+        changeable={changeable}
         isOpen={isPanelOpen}
         leaveRef={panelLeave}
         onSwitchService={(id) => void openServicePanel(id)}

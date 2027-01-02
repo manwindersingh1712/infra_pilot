@@ -4,10 +4,11 @@ import { Button, Spinner } from "../components/ui/Button";
 import { buttonLinkProps } from "../components/ui/buttonLink";
 import { useToast } from "../components/ui/toast";
 import { noteWorkspace, refreshWorkspaces, selectWorkspace } from "../hooks/useWorkspaces";
+import { grantText } from "../lib/access";
 import { acceptInvite, getToken, getUserEmail, previewInvite } from "../lib/api";
 import { dropInvite, useInviteToken } from "../lib/invite";
 import { color, weight } from "../lib/theme";
-import { ROLE_TEXTS, aRole, expiresText, inviteProblem, inviterText, type InvitePreview, type InviteProblem } from "../lib/workspaces";
+import { ROLE_TEXTS, aRole, expiresText, inviteProblem, inviterText, isGuest, type InvitePreview, type InviteProblem } from "../lib/workspaces";
 import { Frame } from "./GitHubCallback";
 
 // InvitePage is where an invite link leads, signed in or not. The token is
@@ -98,7 +99,7 @@ function Invite({ token, onRefused }: { token: string; onRefused: (p: InviteProb
       const w = await acceptInvite(token);
       noteWorkspace(w);
       selectWorkspace(w.id);
-      toast({ tone: "success", title: `You joined ${w.name}`, detail: `You are ${aRole(w.role)} of this workspace.` });
+      toast({ tone: "success", title: `You joined ${w.name}`, detail: isGuest(w.role) ? "What was shared with you is listed here." : `You are ${aRole(w.role)} of this workspace.` });
       leave();
     } catch (err) {
       fail(err);
@@ -134,7 +135,14 @@ function Invite({ token, onRefused }: { token: string; onRefused: (p: InviteProb
       ]}
     >
       <p style={{ margin: 0 }}><strong style={{ color: color.text, fontWeight: weight.medium }}>{inviterText(preview)}</strong> invited you to this workspace as {aRole(preview.role)}.</p>
-      <p style={{ margin: "10px 0 0" }}>{ROLE_TEXTS[preview.role]}</p>
+      {!(isGuest(preview.role) && preview.grants?.length) && <p style={{ margin: "10px 0 0" }}>{ROLE_TEXTS[preview.role]}</p>}
+      {!!preview.grants?.length && (
+        <>
+          <p style={{ margin: "10px 0 0" }}>{isGuest(preview.role) ? "You will be able to open only this:" : "Also shared with you:"}</p>
+          <ul data-testid="invite-opens" style={{ margin: "4px 0 0", paddingLeft: 20, color: color.text, textAlign: "left", overflowWrap: "anywhere" }}>{preview.grants.map((g) => <li key={`${g.target.type}-${g.target.id}`}>{grantText(g)}</li>)}</ul>
+        </>
+      )}
+      {isGuest(preview.role) && preview.grants?.length === 0 && <p style={{ margin: "10px 0 0" }}>What was shared with this invite no longer exists. You can join, but there is nothing to open yet.</p>}
       <p style={{ margin: "10px 0 0", color: color.textSubtle }}>{[email && `Signed in as ${email}`, expiresText(preview.expiresAt, now)].filter(Boolean).join(" · ")}</p>
       {problem && <p role="alert" style={{ margin: "14px 0 0", color: color.dangerText }}>{problem.text}</p>}
     </Frame>

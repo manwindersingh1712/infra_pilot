@@ -8,9 +8,11 @@ import { pickConnectionDeployment, type DeploymentLike } from "./serviceActions.
 export interface Project {
   id: string;
   name: string;
-  createdAt: string;
+  // Absent for a workspace guest.
+  createdAt?: string;
   workspaceId: string;
-  // The signed-in user's role in that workspace.
+  // The signed-in user's role on the project; "guest" when they can open only
+  // something in it.
   role: string;
 }
 
@@ -32,7 +34,7 @@ export function visibleProjects<T extends Project>(projects: T[], query: string,
   return list.sort((a, b) =>
     sort === "name"
       ? a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" })
-      : Date.parse(b.createdAt) - Date.parse(a.createdAt)
+      : (Date.parse(b.createdAt ?? "") || 0) - (Date.parse(a.createdAt ?? "") || 0)
   );
 }
 
@@ -102,7 +104,7 @@ export function previewKind(canvas: CanvasPreview | null): "unknown" | "empty" |
 
 // cardSummary is the card's second line: "3 services · 1 deploying · Created
 // 17 Apr 2026". What is not known is left out.
-export function cardSummary(canvas: CanvasPreview | null, states: Map<string, MiniStatus>, createdAt: string): string {
+export function cardSummary(canvas: CanvasPreview | null, states: Map<string, MiniStatus>, createdAt: string | undefined): string {
   const parts: string[] = [];
   if (canvas) {
     const n = canvas.services.length;
@@ -110,7 +112,7 @@ export function cardSummary(canvas: CanvasPreview | null, states: Map<string, Mi
     const busy = canvas.services.filter((s) => states.get(s.id) === "deploying").length;
     if (busy > 0) parts.push(`${busy} deploying`);
   }
-  const created = createdText(createdAt);
+  const created = createdAt === undefined ? "" : createdText(createdAt);
   if (created) parts.push(created);
   return parts.join(" · ");
 }

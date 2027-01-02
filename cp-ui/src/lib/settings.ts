@@ -2,6 +2,7 @@
 // service JSON, the form model, the PATCH diff, inline field errors, the
 // derived service name and the help texts. No DOM, no React, no import.meta:
 // node runs them in scripts/check-api-logic.ts.
+import { SOURCE_LOCKED_TEXT } from "./access.ts";
 import { ApiError } from "./errors.ts";
 import type { LastPush, ServiceGithub } from "./github.ts";
 
@@ -35,6 +36,8 @@ export interface ServiceJSON {
   github?: ServiceGithub | null;
   autoDeploy?: boolean;
   lastPush?: LastPush | null;
+  // The signed-in user's role on this service.
+  role?: string;
 }
 
 // The form fields, in the order of the tab. Every value is a string while
@@ -164,6 +167,8 @@ export function settingsErrorText(field: string, message: string): string {
 // invalid_settings with a known field goes inline; null otherwise (the caller
 // shows humanizeApiError in the banner).
 export function settingsError(err: unknown): FieldError | null {
+  // The source needs a role on the project.
+  if (err instanceof ApiError && err.code === "role_forbidden" && err.field && isField(err.field)) return { field: err.field, text: SOURCE_LOCKED_TEXT };
   if (!(err instanceof ApiError) || err.status !== 400 || err.code !== "invalid_settings") return null;
   const message = err.detail ?? "";
   if (err.field && isField(err.field) && message) return { field: err.field, text: settingsErrorText(err.field, message) };
@@ -218,7 +223,7 @@ export function targetPortFromWarning(w: string): number | null {
 // ---- help texts (verbatim from the Task 6/8/9/10/11 Product reviews)
 
 export const HELP_BRANCH = "The branch to deploy (often main or master).";
-export const HELP_COMMAND_SECRET = "Visible to everyone in the workspace, viewers included, and stored in plain text. Keep secrets in Variables and use $VAR.";
+export const HELP_COMMAND_SECRET = "Visible to everyone who can open this service, viewers included, and stored in plain text. Keep secrets in Variables and use $VAR.";
 export const HELP_PREDEPLOY =
   'Runs once in the new image before it starts, for example database migrations. It gets your variables and can reach your databases, but not volumes; files it writes are not kept. Runs as `sh -c "<command>"` without the image\'s ENTRYPOINT, so the image needs `sh` (call an entrypoint script yourself if you need it). Limit: 10 minutes. If it fails, the deploy stops and the running version keeps serving.';
 export const HELP_HEALTHCHECK_PATH =

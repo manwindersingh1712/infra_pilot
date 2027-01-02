@@ -24,7 +24,7 @@ const clip = { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis
 // ServiceNode is one service on the chart: icon, name, public host (or type),
 // status, and the volume strip. Hover, selection and the handles are the
 // cp-node classes in index.css.
-export function ServiceNode({ data }: NodeProps<ServiceNodeType>) {
+export function ServiceNode({ data, isConnectable }: NodeProps<ServiceNodeType>) {
   const connecting = useConnection((c) => c.inProgress);
   const { name, serviceType, view, volume } = data;
   const second = view?.host ?? serviceTypeLabel(serviceType);
@@ -34,7 +34,7 @@ export function ServiceNode({ data }: NodeProps<ServiceNodeType>) {
       data-connecting={connecting || undefined}
       style={{ width: CARD_WIDTH, boxSizing: "border-box", borderWidth: 1, borderStyle: "solid", borderRadius: radius.xl, boxShadow: shadow.card, color: color.text }}
     >
-      <Handle type="target" position={Position.Left} className="cp-handle" />
+      <Handle isConnectable={isConnectable} type="target" position={Position.Left} className="cp-handle" />
       <div style={{ height: CARD_HEIGHT - 2, boxSizing: "border-box", padding: "16px 16px 14px", display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
         <div style={{ display: "flex", alignItems: "flex-start", gap: 12 }}>
           <TypeIcon type={serviceType} size={26} />
@@ -53,7 +53,7 @@ export function ServiceNode({ data }: NodeProps<ServiceNodeType>) {
           Persistent volume
         </div>
       )}
-      <Handle type="source" position={Position.Right} className="cp-handle" />
+      <Handle isConnectable={isConnectable} type="source" position={Position.Right} className="cp-handle" />
     </div>
   );
 }

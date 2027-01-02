@@ -218,7 +218,7 @@ export function targetPortFromWarning(w: string): number | null {
 // ---- help texts (verbatim from the Task 6/8/9/10/11 Product reviews)
 
 export const HELP_BRANCH = "The branch to deploy (often main or master).";
-export const HELP_COMMAND_SECRET = "Visible to project owners and stored in plain text. Keep secrets in Variables and use $VAR.";
+export const HELP_COMMAND_SECRET = "Visible to everyone in the workspace, viewers included, and stored in plain text. Keep secrets in Variables and use $VAR.";
 export const HELP_PREDEPLOY =
   'Runs once in the new image before it starts, for example database migrations. It gets your variables and can reach your databases, but not volumes; files it writes are not kept. Runs as `sh -c "<command>"` without the image\'s ENTRYPOINT, so the image needs `sh` (call an entrypoint script yourself if you need it). Limit: 10 minutes. If it fails, the deploy stops and the running version keeps serving.';
 export const HELP_HEALTHCHECK_PATH =

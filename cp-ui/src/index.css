@@ -181,6 +181,8 @@ textarea:not([aria-invalid="true"]):focus {
 .react-flow__node:hover .cp-handle,
 .react-flow__node:focus-visible .cp-handle,
 .cp-node[data-connecting] .cp-handle { opacity: 1; }
+/* A viewer draws no connections. Kept in the layout: the edges end there. */
+.react-flow__node .cp-handle.react-flow__handle:not(.connectable) { opacity: 0; }
 .react-flow__edge:focus-visible { outline: none !important; }
 .react-flow__edge:focus-visible .cp-edge.cp-edge { stroke: var(--cp-accent); stroke-width: 2.6; }
 .cp-edge { transition: stroke var(--cp-fast); }

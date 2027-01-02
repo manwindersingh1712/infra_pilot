@@ -8,7 +8,7 @@ import {
 import type { DeploymentLike } from "../../src/lib/serviceActions.ts";
 import { check } from "./harness.ts";
 
-const project = (id: string, name: string, createdAt: string): Project => ({ id, name, createdAt });
+const project = (id: string, name: string, createdAt: string): Project => ({ id, name, createdAt, workspaceId: "w1", role: "owner" });
 const at = (serviceId: string, status: string, createdAt: string, stoppedAt: string | null = null) =>
   ({ id: `${serviceId}-${createdAt}`, serviceId, status, createdAt, stoppedAt }) as unknown as DeploymentLike;
 const canvasOf = (points: [number, number][], connections: [number, number][] = []): CanvasPreview => ({

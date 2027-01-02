@@ -9,6 +9,9 @@ export interface Project {
   id: string;
   name: string;
   createdAt: string;
+  workspaceId: string;
+  // The signed-in user's role in that workspace.
+  role: string;
 }
 
 export type ProjectSort = "newest" | "name";

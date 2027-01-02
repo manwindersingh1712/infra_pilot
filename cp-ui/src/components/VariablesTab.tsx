@@ -119,8 +119,9 @@ function RefValue({ value }: { value: string }) {
 // tokens): the variables (masked until shown) with a menu per row, an add row
 // with ${{ autocomplete and reference hints, and a raw .env editor.
 // onDirtyChange reports text that is not saved yet (a new variable, an edited
-// row, the raw editor), so the panel can ask before it goes.
-export function VariablesTab({ serviceId, serviceType, projectId, onDirtyChange }: { serviceId: string; serviceType: string; projectId: string; onDirtyChange?: (dirty: boolean) => void }) {
+// row, the raw editor), so the panel can ask before it goes. viewOnly: a viewer
+// sees the names and copies references, and nothing else.
+export function VariablesTab({ serviceId, serviceType, projectId, viewOnly = false, onDirtyChange }: { serviceId: string; viewOnly?: boolean; serviceType: string; projectId: string; onDirtyChange?: (dirty: boolean) => void }) {
   const [envVars, setEnvVars] = useState<EnvVar[]>([]);
   const [loading, setLoading] = useState(false);
   // False until the first answer: no empty state before it.
@@ -475,9 +476,9 @@ export function VariablesTab({ serviceId, serviceType, projectId, onDirtyChange 
 
   function rowItems(v: EnvVar): MenuItem[] {
     const shown = visible.has(v.key);
-    const own = !isGeneratedPassword(serviceType, v.key);
+    const own = !viewOnly && !isGeneratedPassword(serviceType, v.key);
     const items: MenuItem[] = [];
-    if (!v.reference) items.push({ id: "show", label: shown ? "Hide value" : "Show value", icon: shown ? <EyeOffIcon size={15} /> : <EyeIcon size={15} />, onSelect: () => void toggle(v.key) });
+    if (!v.reference && !viewOnly) items.push({ id: "show", label: shown ? "Hide value" : "Show value", icon: shown ? <EyeOffIcon size={15} /> : <EyeIcon size={15} />, onSelect: () => void toggle(v.key) });
     if (own) items.push({ id: "edit", label: "Edit", icon: <EditIcon size={15} />, onSelect: () => void startEdit(v) });
     if (self) items.push({ id: "copy", label: "Copy reference", icon: <CopyIcon size={15} />, onSelect: () => void copyReference(self.slug, v.key) });
     if (own) items.push({ id: "delete", label: "Delete", icon: <TrashIcon size={15} />, danger: true, separator: true, onSelect: () => setPendingDelete(v.key) });
@@ -496,13 +497,13 @@ export function VariablesTab({ serviceId, serviceType, projectId, onDirtyChange 
           {/* PROD-2: the notice has its own line, always there, so showing or
               clearing it never moves the table under the pointer. */}
           <div style={{ minHeight: 20, lineHeight: "20px", fontSize: fontSize.md, color: color.textMuted }}>
-            {!notice && "Changes apply to the next deployment."}
+            {!notice && (viewOnly ? "Values are hidden from viewers." : "Changes apply to the next deployment.")}
             <div role="status" data-testid="variables-notice" title={notice ?? undefined} style={{ color: color.infoText, ...(raw === null ? clippedValue(false) : {}) }}>
               {notice}
             </div>
           </div>
         </div>
-        {raw === null ? (
+        {viewOnly ? null : raw === null ? (
           <>
             <Button variant="ghost" onClick={() => switchView(() => void openRaw())} disabled={loading || !loaded}>Raw editor</Button>
             <Button ref={newButton} icon={<PlusIcon size={14} />} onClick={() => setAdding(true)} disabled={adding || !loaded}>New variable</Button>
@@ -604,7 +605,7 @@ export function VariablesTab({ serviceId, serviceType, projectId, onDirtyChange 
             <RowsSkeleton label="Loading variables…" />
           ) : envVars.length === 0 ? (
             !adding && (
-              <EmptyState boxed headingLevel="h3" title="No variables yet" detail="Add one with New variable, or paste a .env file in the Raw editor." />
+              <EmptyState boxed headingLevel="h3" title="No variables yet" detail={viewOnly ? "They are listed here once someone adds one." : "Add one with New variable, or paste a .env file in the Raw editor."} />
             )
           ) : (
             <div ref={tableRef}>
@@ -622,7 +623,7 @@ export function VariablesTab({ serviceId, serviceType, projectId, onDirtyChange 
                   const warnings = shown && plain !== undefined && hasMalformedRef(plain) ? [MALFORMED_REF_TEXT] : [];
                   const editingHere = editing?.key === v.key;
                   return (
-                    <VariableRow key={v.key} name={v.key} first={i === 0} actions={!editingHere && <RowMenu name={v.key} items={rowItems(v)} />}>
+                    <VariableRow key={v.key} name={v.key} first={i === 0} actions={!editingHere && rowItems(v).length > 0 && <RowMenu name={v.key} items={rowItems(v)} />}>
                       {editingHere ? (
                         <form
                           onSubmit={saveEdit}

@@ -17,6 +17,10 @@ export interface GitHubInstallation {
 // minutes, so they are fetched when they are needed and never rendered.
 export interface GitHubStatus {
   configured: true;
+  // The accounts belong to this workspace. canManage: the user may connect and
+  // disconnect them; without it both links are "".
+  workspaceId: string;
+  canManage: boolean;
   installUrl: string;
   authorizeUrl: string;
   installations: GitHubInstallation[];
@@ -98,7 +102,7 @@ export function safeReturnPath(path: string | null | undefined): string {
   }
   // "/.//evil.com" resolves to the path "//evil.com".
   if (u.origin !== base || u.pathname.startsWith("//")) return DEFAULT_RETURN_PATH;
-  if (/^\/(github|login|signup)(\/|$)/i.test(u.pathname)) return DEFAULT_RETURN_PATH;
+  if (/^\/(github|login|signup|invite)(\/|$)/i.test(u.pathname)) return DEFAULT_RETURN_PATH;
   return u.pathname + u.search + u.hash;
 }
 
@@ -228,23 +232,28 @@ export function callbackView(p: CallbackParams): "connect" | "finish" | "request
 }
 
 const SKIP_TEXTS: Record<string, string> = {
-  linked_elsewhere: "is connected to another Infra Pilot account.",
+  linked_elsewhere: "is connected to another workspace, which may be one of yours. Disconnect it there first.",
   disconnected: "was disconnected here. Connect it again to use its repositories.",
+  needs_choice: "is not connected to this workspace yet. If you connect it, everyone in this workspace with the member role or higher can read and deploy its repositories that Infra Pilot can access.",
   not_account_owner: "is not your account. Only its owner can connect it.",
+  not_org_admin: "is an organization you do not administer. Only an administrator of it can connect it.",
+  org_unreadable: "could not be connected: Infra Pilot cannot check whether you administer this organization. Its GitHub app needs the organization permission \"Members: read\", and the organization must approve it.",
   unsupported_account: "is a type of GitHub account Infra Pilot cannot use.",
 };
 
 // connectLines is a connect's answer in words: nothing is true when GitHub
-// showed no installation at all, again the accounts that come back when they
-// are connected by name.
-export function connectLines(r: GitHubConnectResult): { connected: string | null; accounts: string; skipped: string[]; again: { installationId: number; accountLogin: string }[]; nothing: boolean } {
+// showed no installation at all, again the accounts that are connected only when
+// they are named: removed before, or never chosen for this workspace.
+export function connectLines(r: GitHubConnectResult): { connected: string | null; accounts: string; skipped: string[]; again: { installationId: number; accountLogin: string; before: boolean }[]; nothing: boolean } {
   const logins = r.linked.map((id) => r.installations.find((i) => i.installationId === id)?.accountLogin).filter((l): l is string => !!l);
   const accounts = logins.map((l) => `@${l}`).join(", ");
   return {
     connected: accounts ? `Connected ${accounts}.` : null,
     accounts,
     skipped: r.skipped.map((s) => `@${s.accountLogin} ${SKIP_TEXTS[s.reason] ?? "could not be connected."}`),
-    again: r.skipped.filter((s) => s.reason === "disconnected" && validId(s.installationId)),
+    again: r.skipped
+      .filter((s) => (s.reason === "disconnected" || s.reason === "needs_choice") && validId(s.installationId))
+      .map((s) => ({ installationId: s.installationId, accountLogin: s.accountLogin, before: s.reason === "disconnected" })),
     nothing: r.linked.length === 0 && r.skipped.length === 0,
   };
 }

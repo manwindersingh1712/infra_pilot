@@ -19,9 +19,11 @@ import { LoginPage, SignupPage } from "./pages/AuthPages";
 import { GitHubCallback } from "./pages/GitHubCallback";
 import { GitHubSignInCallback } from "./pages/GitHubSignInCallback";
 import { LandingPage } from "./pages/LandingPage";
+import { InvitePage } from "./pages/InvitePage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 import { LazyProjectCanvasPage } from "./pages/LazyProjectCanvasPage";
 import { ProjectsPage } from "./pages/ProjectsPage";
+import { WorkspaceSettingsPage } from "./pages/WorkspaceSettingsPage";
 
 const isNarrow = () => window.innerWidth < 768;
 
@@ -114,6 +116,12 @@ function CanvasRoute() {
   );
 }
 
+function WorkspaceSettingsRoute() {
+  const { workspaceId = "" } = useParams<{ workspaceId: string }>();
+  // A new page per workspace: nothing typed or shown for one follows to another.
+  return <WorkspaceSettingsPage key={workspaceId} workspaceId={workspaceId} />;
+}
+
 // Main app with router
 function AppRoutes() {
   return (
@@ -139,6 +147,15 @@ function AppRoutes() {
             </ProtectedRoute>
           }
         />
+        <Route
+          path="/workspace/:workspaceId/settings"
+          element={
+            <ProtectedRoute>
+              <WorkspaceSettingsRoute />
+            </ProtectedRoute>
+          }
+        />
+        <Route path="/invite" element={<InvitePage />} />
         <Route
           path="/github/callback"
           element={pendingSignIn() ? <GitHubSignInCallback /> :

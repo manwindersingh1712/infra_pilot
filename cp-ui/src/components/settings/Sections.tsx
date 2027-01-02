@@ -64,7 +64,7 @@ export function SettingsSections({ sections, testId, children, bar }: { sections
     }, 800);
     setActive(id);
     el.scrollIntoView({ block: "start", behavior: reduced ? "auto" : "smooth" });
-    el.querySelector<HTMLElement>("h3")?.focus({ preventScroll: true });
+    el.querySelector<HTMLElement>("h2, h3")?.focus({ preventScroll: true });
   }
 
   const current = sections.some((s) => s.id === active) ? active : sections[0]?.id;
@@ -101,12 +101,12 @@ export function SettingsSections({ sections, testId, children, bar }: { sections
   );
 }
 
-export function Section({ id, title, purpose, tone, children }: { id: string; title: string; purpose?: ReactNode; tone?: "danger"; children: ReactNode }) {
+export function Section({ id, title, purpose, tone, headingLevel: H = "h3", children }: { id: string; title: string; purpose?: ReactNode; tone?: "danger"; headingLevel?: "h2" | "h3"; children: ReactNode }) {
   return (
     <section id={domId(id)} aria-labelledby={`${domId(id)}-title`} style={{ scrollMarginTop: 20 }}>
-      <h3 id={`${domId(id)}-title`} tabIndex={-1} style={{ margin: 0, width: "fit-content", borderRadius: radius.sm, fontSize: fontSize.lg, fontWeight: weight.semibold, lineHeight: 1.35, color: tone === "danger" ? color.dangerText : color.text }}>
+      <H id={`${domId(id)}-title`} tabIndex={-1} style={{ margin: 0, width: "fit-content", borderRadius: radius.sm, fontSize: fontSize.lg, fontWeight: weight.semibold, lineHeight: 1.35, color: tone === "danger" ? color.dangerText : color.text }}>
         {title}
-      </h3>
+      </H>
       {purpose && <p style={{ margin: "2px 0 0", fontSize: fontSize.md, color: color.textMuted }}>{purpose}</p>}
       <div style={{ marginTop: space.lg, display: "flex", flexDirection: "column", gap: space.lg }}>{children}</div>
     </section>

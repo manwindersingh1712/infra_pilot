@@ -34,7 +34,7 @@ export function backoffDelay(attempt: number, rand: number): number {
 export const SHUTDOWN_DELAY_MIN_MS = 1_000;
 export const SHUTDOWN_DELAY_SPAN_MS = 2_000;
 
-export type EndReason = "max_duration" | "shutdown";
+export type EndReason = "max_duration" | "shutdown" | "unavailable" | "access_removed";
 
 export function endDelay(reason: EndReason, rand: number): number {
   if (reason === "max_duration") return 0;
@@ -91,7 +91,7 @@ export function parseHistoryEvent(data: unknown): { logs: LogEntry[]; meta: LogM
 // missing reason is treated like "shutdown" (reconnect after a short delay).
 export function parseEndEvent(data: unknown): EndReason {
   const v = parseJSON(data);
-  return isRecord(v) && v.reason === "max_duration" ? "max_duration" : "shutdown";
+  return isRecord(v) && (v.reason === "max_duration" || v.reason === "unavailable" || v.reason === "access_removed") ? v.reason : "shutdown";
 }
 
 // ---- the line buffer: capped, ordered, O(1) dedupe
@@ -212,6 +212,7 @@ export function recentSilent(times: number[], now: number): number[] {
   return times.filter((t) => now - t < SILENT_WINDOW_MS && t <= now);
 }
 
+// planAfterEnd is for the other reasons: after access_removed nothing follows.
 export interface EndPlan {
   delayMs: number;
   // Reconnect without touching the badge.
@@ -236,8 +237,10 @@ export function planAfterEnd(input: {
   silentInWindow?: number;
 }): EndPlan {
   const { reason, msSinceOpen, msSinceLastSilent, attempts, rand, silentInWindow = 0 } = input;
+  // unavailable: the server could not check the access just now.
+  const routine = reason === "max_duration" || reason === "unavailable";
   if (
-    reason === "max_duration" &&
+    routine &&
     msSinceOpen >= STABLE_MS &&
     msSinceLastSilent >= STABLE_MS &&
     silentInWindow < MAX_SILENT_IN_WINDOW
@@ -245,7 +248,7 @@ export function planAfterEnd(input: {
     return { delayMs: 0, silent: true, countAttempt: false };
   }
   const backoff = backoffDelay(attempts, rand);
-  if (reason === "max_duration") return { delayMs: backoff, silent: false, countAttempt: true };
+  if (routine) return { delayMs: backoff, silent: false, countAttempt: true };
   return { delayMs: Math.max(endDelay("shutdown", rand), backoff), silent: false, countAttempt: true };
 }
 
@@ -266,7 +269,9 @@ export type TicketOutcome =
   // on top of the normal backoff.
   | { kind: "retry"; message: string; minDelayMs: number };
 
-export const DEPLOYMENT_GONE_MESSAGE = "This deployment no longer exists.";
+export const DEPLOYMENT_GONE_MESSAGE = "This deployment no longer exists, or you no longer have access to it.";
+// The stream ended for good: the user may not read these logs any more.
+export const ACCESS_REMOVED_MESSAGE = "You no longer have access to this project, so the log stream was stopped.";
 
 // The panel retries by itself, so its messages say so instead of "try again".
 const PANEL_MESSAGES: Record<string, string> = {

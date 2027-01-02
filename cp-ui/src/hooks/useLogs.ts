@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { API_BASE, apiFetch, getToken } from "../lib/api";
 import {
-  BAD_TICKET_MESSAGE, OPEN_FAILED_MESSAGE, TOO_MANY_STREAMS_MESSAGE, attemptsAfterClose, backoffDelay,
+  ACCESS_REMOVED_MESSAGE, BAD_TICKET_MESSAGE, OPEN_FAILED_MESSAGE, TOO_MANY_STREAMS_MESSAGE, attemptsAfterClose, backoffDelay,
   bufferAppend, bufferMerge, bufferReset, classifyTicketError, initialMode, latestMs, newBuffer, nextFailedOpens,
   parseEndEvent, parseHistoryEvent, parseLogEvent, parseTicketResponse, planAfterEnd, recentSilent, restartDelay, showCapHint,
   visibleAction, type LogEntry, type LogMeta,
@@ -12,7 +12,8 @@ export type { LogEntry } from "../lib/logStream";
 
 // live: the stream is open. reconnecting: trying again (it never gives up).
 // paused: the tab is in the background and holds no stream. disconnected:
-// terminal, the deployment no longer exists or the session ended.
+// terminal, the deployment no longer exists, the session ended or the access
+// was removed.
 export type LogStatus = "live" | "reconnecting" | "paused" | "disconnected";
 
 interface UseLogsOptions {
@@ -246,6 +247,14 @@ export function useLogs({ deploymentId }: UseLogsOptions) {
       es.addEventListener("end", (ev) => {
         if (source !== es) return;
         const reason = parseEndEvent((ev as MessageEvent<string>).data);
+        if (reason === "access_removed") {
+          terminal = true;
+          stopStream();
+          setCanRetry(false);
+          setStatus("disconnected");
+          setError(ACCESS_REMOVED_MESSAGE);
+          return;
+        }
         const now = Date.now();
         silentTimes = recentSilent(silentTimes, now);
         const plan = planAfterEnd({
@@ -302,6 +311,7 @@ export function useLogs({ deploymentId }: UseLogsOptions) {
     };
 
     function pause() {
+      if (terminal) return;
       paused = true;
       clearTimeout(retryTimer);
       stopStream();

@@ -1,18 +1,24 @@
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { AppShell } from "../components/AppShell";
 import { EmptyArt } from "../components/brand/EmptyArt";
-import { CanvasIcon, PlusIcon, ProjectsIcon, SignOutIcon } from "../components/brand/icons";
+import { CanvasIcon, PlusIcon, SettingsIcon, SignOutIcon } from "../components/brand/icons";
 import type { Command } from "../components/CommandPalette";
 import { CreateProjectDialog } from "../components/projects/CreateProjectDialog";
 import { PROJECT_GRID } from "../components/projects/grid";
 import { ProjectCard } from "../components/projects/ProjectCard";
 import { ProjectsSkeleton } from "../components/projects/ProjectsSkeleton";
 import { Button } from "../components/ui/Button";
+import { buttonLinkProps } from "../components/ui/buttonLink";
+import { pageRail } from "../components/workspaces/pageRail";
 import { Input } from "../components/ui/Input";
 import { Segmented } from "../components/ui/Segmented";
 import { EmptyState, ErrorState } from "../components/ui/states";
-import { apiFetch, humanizeApiError, logout } from "../lib/api";
+import { refreshWorkspaces, useWorkspaces } from "../hooks/useWorkspaces";
+import { apiFetch, humanizeApiError, listProjects, logout } from "../lib/api";
+import { ApiError } from "../lib/errors";
+import { dropInvite } from "../lib/invite";
+import { aRole, canEdit, canManage } from "../lib/workspaces";
 import { createPreviewLoader, FILTER_FROM, serviceStates, visibleProjects, type MiniStatus, type Project, type ProjectSort } from "../lib/projectsView";
 import type { DeploymentLike } from "../lib/serviceActions";
 import { color, fontSize, layout, radius, weight } from "../lib/theme";
@@ -21,8 +27,14 @@ const NO_STATES: Map<string, MiniStatus> = new Map();
 
 export function ProjectsPage() {
   const navigate = useNavigate();
-  const [projects, setProjects] = useState<Project[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { current: workspace, error: workspacesError } = useWorkspaces();
+  const workspaceId = workspace?.id;
+  const editable = canEdit(workspace?.role);
+  // An answer counts for the workspace it was asked for only.
+  const [answer, setAnswer] = useState<{ workspaceId: string; projects?: Project[]; error?: string } | null>(null);
+  const mine = answer?.workspaceId === workspaceId ? answer : null;
+  const projects = mine?.projects ?? null;
+  const error = workspace ? mine?.error ?? null : workspacesError;
   const [attempt, setAttempt] = useState(0);
   const [states, setStates] = useState(NO_STATES);
   const [query, setQuery] = useState("");
@@ -31,15 +43,21 @@ export function ProjectsPage() {
   const [loader] = useState(() => createPreviewLoader((id) => apiFetch(`/projects/${id}/canvas`)));
 
   useEffect(() => {
+    if (!workspaceId) return;
     let live = true;
-    apiFetch<Project[]>("/projects").then(
-      (list) => live && setProjects(list),
-      (err) => live && setError(humanizeApiError(err)),
+    listProjects(workspaceId).then(
+      (list) => live && setAnswer({ workspaceId, projects: list }),
+      (err) => {
+        if (!live) return;
+        setAnswer({ workspaceId, error: humanizeApiError(err) });
+        // Removed from it, or it is gone: the list says which ones are left.
+        if (err instanceof ApiError && err.code === "workspace_not_found") refreshWorkspaces();
+      },
     );
     return () => {
       live = false;
     };
-  }, [attempt]);
+  }, [attempt, workspaceId]);
 
   // One request for the dots' colours. Without it they stay grey.
   const hasProjects = !!projects?.length;
@@ -60,11 +78,15 @@ export function ProjectsPage() {
   const shown = useMemo(() => visibleProjects(projects ?? [], query, sort), [projects, query, sort]);
   const commands = useMemo<Command[]>(
     () => [
-      { id: "new-project", group: "Create", label: "New project", icon: <PlusIcon size={18} />, run: () => setCreating(true) },
+      ...(editable ? [{ id: "new-project", group: "Create", label: "New project", icon: <PlusIcon size={18} />, run: () => setCreating(true) } satisfies Command] : []),
       ...(projects ?? []).map((p): Command => ({ id: `project-${p.id}`, group: "Go to", label: p.name, hint: "Project", icon: <CanvasIcon size={18} />, run: () => navigate(`/projects/${p.id}`) })),
-      { id: "sign-out", group: "Actions", label: "Sign out", keywords: ["log out", "logout"], icon: <SignOutIcon size={18} />, run: () => void logout().finally(() => navigate("/")) },
+      ...(workspaceId ? [{ id: "workspace-settings", group: "Go to", label: "Workspace settings", keywords: ["members", "invites", "team"], icon: <SettingsIcon size={18} />, run: () => navigate(`/workspace/${workspaceId}/settings`) } satisfies Command] : []),
+      { id: "sign-out", group: "Actions", label: "Sign out", keywords: ["log out", "logout"], icon: <SignOutIcon size={18} />, run: () => {
+        dropInvite();
+        void logout().finally(() => navigate("/"));
+      } },
     ],
-    [projects, navigate],
+    [projects, navigate, editable, workspaceId],
   );
 
   const count = projects?.length ?? 0;
@@ -73,7 +95,7 @@ export function ProjectsPage() {
   return (
     <AppShell
       crumbs={[{ label: "Projects" }]}
-      railItems={[{ id: "projects", label: "Projects", icon: <ProjectsIcon />, href: "/projects", current: true }]}
+      railItems={pageRail("projects", workspaceId)}
       commands={commands}
     >
       <div style={{ maxWidth: layout.page + 64, margin: "0 auto", padding: 32 }}>
@@ -86,7 +108,7 @@ export function ProjectsPage() {
           )}
           {count > 1 && <Segmented label="Sort projects" value={sort} onChange={setSort} items={[{ id: "newest", label: "Newest" }, { id: "name", label: "Name" }]} />}
           {/* The empty page has its own button, and after an error Retry comes first. */}
-          {!empty && <Button variant={error ? "secondary" : "primary"} icon={<PlusIcon size={15} />} onClick={() => setCreating(true)}>New project</Button>}
+          {!empty && editable && <Button variant={error ? "secondary" : "primary"} icon={<PlusIcon size={15} />} onClick={() => setCreating(true)}>New project</Button>}
         </div>
 
         {error ? (
@@ -95,8 +117,9 @@ export function ProjectsPage() {
               title="Could not load your projects"
               message={error}
               onRetry={() => {
-                setError(null);
+                setAnswer(null);
                 setAttempt((n) => n + 1);
+                if (!workspace) refreshWorkspaces();
               }}
             />
           </div>
@@ -107,8 +130,8 @@ export function ProjectsPage() {
             <EmptyState
               art={<EmptyArt kind="projects" width={190} />}
               title="No projects yet"
-              detail="Create a project to plan your first flight."
-              action={<Button variant="primary" icon={<PlusIcon size={15} />} onClick={() => setCreating(true)}>New project</Button>}
+              detail={!editable ? `You are ${aRole(workspace?.role ?? "viewer")} of this workspace. A member can create a project.` : workspace?.memberCount === 1 && !workspace.personal ? "Create a project to plan your first flight, and invite people to work on it with you." : "Create a project to plan your first flight."}
+              action={editable && <><Button variant="primary" icon={<PlusIcon size={15} />} onClick={() => setCreating(true)}>New project</Button>{canManage(workspace?.role) && !workspace?.personal && <Link to={`/workspace/${workspaceId}/settings`} {...buttonLinkProps("secondary")}>Invite people</Link>}</>}
             />
           </div>
         ) : shown.length === 0 ? (
@@ -127,7 +150,7 @@ export function ProjectsPage() {
         <div role="status" className="sr-only">{query.trim() && count > 0 ? `${shown.length} of ${count} projects` : ""}</div>
       </div>
 
-      <CreateProjectDialog open={creating} onClose={() => setCreating(false)} onCreated={(p) => navigate(`/projects/${p.id}`)} />
+      <CreateProjectDialog open={creating} workspaceId={workspaceId} workspaceName={workspace?.name} onClose={() => setCreating(false)} onCreated={(p) => navigate(`/projects/${p.id}`)} />
     </AppShell>
   );
 }

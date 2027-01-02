@@ -4,7 +4,9 @@ import { ApiError } from "../../lib/errors";
 import { accountTypeLabel, type GitHubInstallation } from "../../lib/github";
 import { beginGitHubSignIn, saveReturnPath } from "../../lib/githubCallback";
 import { color, fontSize, helpStyle, radius, weight } from "../../lib/theme";
+import { ASK_ADMIN_GITHUB } from "../../lib/workspaces";
 import { loadGitHub, useGitHub } from "../../hooks/useGitHub";
+import { useWorkspaces } from "../../hooks/useWorkspaces";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { GitHubMark } from "../brand/icons";
 import { Badge } from "../ui/Badge";
@@ -15,8 +17,10 @@ import { ConnectGitHubButton, FinishConnecting, ManageOnGitHub, type LeaveGuard 
 
 // GitHubAccountsDialog lists the connected GitHub accounts; it opens from the
 // account menu.
-export function GitHubAccountsDialog({ open, onClose, leave }: { open: boolean; onClose: () => void; leave?: LeaveGuard }) {
-  const { installations } = useGitHub();
+export function GitHubAccountsDialog({ open, workspaceId, onClose, leave }: { open: boolean; workspaceId: string | null; onClose: () => void; leave?: LeaveGuard }) {
+  const { installations, configured, canManage } = useGitHub();
+  const { list, current } = useWorkspaces();
+  const workspace = list?.find((w) => w.id === workspaceId) ?? current;
   const toast = useToast();
   const [asked, setAsked] = useState<GitHubInstallation | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
@@ -38,7 +42,8 @@ export function GitHubAccountsDialog({ open, onClose, leave }: { open: boolean; 
 
   return (
     <>
-      <Dialog open={open} busy={busyId !== null} onClose={() => busyId === null && onClose()} title="GitHub accounts" width={560} testId="github-accounts" footer={<><span style={{ marginRight: "auto", alignSelf: "center" }}><FinishConnecting leave={leave} /></span><ConnectGitHubButton leave={leave} testId="github-add-account">{installations.length > 0 ? "Add account" : "Connect GitHub"}</ConnectGitHubButton></>}>
+      <Dialog open={open} busy={busyId !== null} onClose={() => busyId === null && onClose()} title="GitHub accounts" width={560} testId="github-accounts" footer={canManage && <><span style={{ marginRight: "auto", alignSelf: "center" }}><FinishConnecting leave={leave} /></span><ConnectGitHubButton leave={leave} testId="github-add-account">{installations.length > 0 ? "Add account" : "Connect GitHub"}</ConnectGitHubButton></>}>
+        {workspace && <p style={{ margin: "0 0 12px", color: color.textMuted, overflowWrap: "anywhere" }}>These accounts belong to the workspace {workspace.name}. Everyone who can change its projects can use their repositories.</p>}
         {installations.length === 0 ? (
           <p style={{ margin: 0, color: color.textMuted }}>No GitHub account is connected.</p>
         ) : (
@@ -53,19 +58,20 @@ export function GitHubAccountsDialog({ open, onClose, leave }: { open: boolean; 
                   </div>
                   <div style={{ fontSize: fontSize.sm, color: color.textSubtle }}>{accountTypeLabel(i.accountType)}{i.linkedByLogin !== i.accountLogin && ` · connected by @${i.linkedByLogin}`}</div>
                 </div>
-                <ManageOnGitHub look="button" href={i.manageUrl} label={`Manage @${i.accountLogin} on GitHub`} />
-                <Button size="sm" aria-label={`Disconnect @${i.accountLogin}`} data-testid="github-disconnect" loading={busyId === i.installationId} onClick={() => setAsked(i)}>Disconnect</Button>
+                {canManage && <ManageOnGitHub look="button" href={i.manageUrl} label={`Manage @${i.accountLogin} on GitHub`} />}
+                {canManage && <Button size="sm" aria-label={`Disconnect @${i.accountLogin}`} data-testid="github-disconnect" loading={busyId === i.installationId} onClick={() => setAsked(i)}>Disconnect</Button>}
               </li>
             ))}
           </ul>
         )}
+        {configured && !canManage && <p data-testid="github-ask-admin" style={{ ...helpStyle, marginTop: 12 }}>{ASK_ADMIN_GITHUB}</p>}
         <SignInRow leave={leave} />
         <p style={{ ...helpStyle, marginTop: 12 }}>Infra Pilot reads the repositories you choose on GitHub. It cannot change them.</p>
       </Dialog>
       <ConfirmDialog
         open={asked !== null}
         title={`Disconnect @${asked?.accountLogin ?? ""}?`}
-        message={`Infra Pilot will stop deploying from @${asked?.accountLogin}'s repositories. Services keep their repository URL, but their builds fail until you reconnect the account or disconnect the repository in Settings > Source.`}
+        message={`Infra Pilot will stop deploying from @${asked?.accountLogin}'s repositories in this workspace. Services keep their repository URL, but their builds fail until you reconnect the account or disconnect the repository in Settings > Source.`}
         confirmLabel="Disconnect"
         onCancel={() => setAsked(null)}
         onConfirm={() => asked && void disconnect(asked)}

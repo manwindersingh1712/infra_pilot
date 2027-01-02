@@ -1,7 +1,10 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { apiFetch, humanizeApiError, logout } from "../lib/api";
-import { openGitHub, refreshGitHub, useGitHub } from "../hooks/useGitHub";
+import { humanizeApiError, listProjects, logout } from "../lib/api";
+import { openGitHub, refreshGitHub, setGitHubWorkspace, useGitHub } from "../hooks/useGitHub";
+import { refreshWorkspaces, takeLost, useWorkspaces } from "../hooks/useWorkspaces";
+import { dropInvite } from "../lib/invite";
+import type { Project } from "../lib/projectsView";
 import { color, font, fontSize, layout, radius, weight, z } from "../lib/theme";
 import { AccountMenu } from "./AccountMenu";
 import { ChevronDownIcon, GitHubMark, ProjectsIcon, SearchIcon } from "./brand/icons";
@@ -15,6 +18,7 @@ import { Menu, type MenuItem } from "./ui/Menu";
 import { isApple } from "./ui/platform";
 import { useToast } from "./ui/toast";
 import { Tooltip } from "./ui/Tooltip";
+import { WorkspaceMenu } from "./workspaces/WorkspaceMenu";
 
 export interface Crumb {
   label: string;
@@ -38,6 +42,9 @@ export interface RailItem {
 
 interface AppShellProps {
   crumbs: Crumb[];
+  // The open project's workspace, null while it is not known yet. Without it
+  // the page belongs to the current workspace.
+  workspaceId?: string | null;
   railItems: RailItem[];
   // Muted text after the last crumb ("4 services").
   status?: string;
@@ -48,21 +55,24 @@ interface AppShellProps {
   children: ReactNode;
 }
 
-interface ProjectRef {
-  id: string;
-  name: string;
-}
-
 // AppShell frames every signed-in page: a 48 px top bar (mark, crumbs,
 // Search, account), a 52 px icon rail, and the page in an inset rounded
 // <main> that scrolls. The page brings its own <h1> unless a crumb is one.
-export function AppShell({ crumbs, railItems, status, commands = [], leave = (go) => go(), children }: AppShellProps) {
+export function AppShell({ crumbs, workspaceId, railItems, status, commands = [], leave = (go) => go(), children }: AppShellProps) {
   const navigate = useNavigate();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const toast = useToast();
   const github = useGitHub();
   const [accountsOpen, setAccountsOpen] = useState(false);
-  useEffect(refreshGitHub, []);
+  const { current, lost } = useWorkspaces();
+  const shownId = workspaceId === undefined ? current?.id ?? null : workspaceId;
+  useEffect(refreshWorkspaces, []);
+  useEffect(() => {
+    if (shownId !== null) setGitHubWorkspace(shownId);
+  }, [shownId]);
+  useEffect(() => {
+    if (lost && takeLost()) toast({ tone: "warning", title: "Your workspace is no longer available", detail: "It was deleted, or you are no longer a member. Another one of yours is shown." });
+  }, [lost, toast]);
   const hasCommands = commands.length > 0;
 
   useEffect(() => {
@@ -82,13 +92,18 @@ export function AppShell({ crumbs, railItems, status, commands = [], leave = (go
   // Nothing about GitHub shows while the server has no GitHub App.
   const accounts = github.installations;
   const goToGitHub = (kind: "install" | "authorize") => void openGitHub(kind, leave, window.location.pathname).catch((err) => toast({ tone: "danger", title: "Could not open GitHub", detail: humanizeApiError(err) }));
+  const connectItems: MenuItem[] = github.canManage
+    ? [
+          { id: "github", label: "Connect GitHub", icon: <GitHubMark size={16} />, testId: "account-github", onSelect: () => goToGitHub("install") },
+          // For an app that is installed already: see FinishConnecting.
+          { id: "github-finish", label: "Finish connecting GitHub", icon: <GitHubMark size={16} />, testId: "account-github-finish", onSelect: () => goToGitHub("authorize") },
+      ]
+    : [];
   const githubItems: MenuItem[] = !github.configured
     ? []
     : accounts.length === 0
       ? [
-          { id: "github", label: "Connect GitHub", icon: <GitHubMark size={16} />, testId: "account-github", onSelect: () => goToGitHub("install") },
-          // For an app that is installed already: see FinishConnecting.
-          { id: "github-finish", label: "Finish connecting GitHub", icon: <GitHubMark size={16} />, testId: "account-github-finish", onSelect: () => goToGitHub("authorize") },
+          ...connectItems,
           // With accounts, the GitHub accounts dialog has it.
           { id: "github-signin", label: "GitHub sign-in", hint: github.signInLogin ? "On" : "Off", icon: <GitHubMark size={16} />, testId: "account-github-signin", onSelect: () => setAccountsOpen(true) },
         ]
@@ -100,11 +115,9 @@ export function AppShell({ crumbs, railItems, status, commands = [], leave = (go
         <Link to="/projects" aria-label="Infra Pilot, all projects" style={{ display: "flex", borderRadius: radius.md }}>
           <Logo size={24} />
         </Link>
+        <Separated><WorkspaceMenu shownId={shownId} leave={leave} /></Separated>
         {crumbs.map((c) => (
-          <div key={c.projectId ?? c.label} style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-            <span aria-hidden="true" style={{ color: color.borderInput, fontSize: fontSize.base, marginRight: 2 }}>/</span>
-            <CrumbLabel crumb={c} />
-          </div>
+          <Separated key={c.projectId ?? c.label}><CrumbLabel crumb={c} workspaceId={shownId} /></Separated>
         ))}
         {status && <span style={{ color: color.textSubtle, fontSize: fontSize.md, whiteSpace: "nowrap" }}>{status}</span>}
         <span style={{ flex: 1 }} />
@@ -118,7 +131,10 @@ export function AppShell({ crumbs, railItems, status, commands = [], leave = (go
             <IconButton className="cp-search-icon" label="Search" icon={<SearchIcon size={16} />} aria-haspopup="dialog" tooltipSide="bottom" onClick={() => setPaletteOpen(true)} />
           </>
         )}
-        <AccountMenu extraItems={githubItems} onOpen={refreshGitHub} onSignOut={() => void logout().finally(() => navigate("/"))} />
+        <AccountMenu extraItems={githubItems} onOpen={refreshGitHub} onSignOut={() => {
+          dropInvite();
+          void logout().finally(() => navigate("/"));
+        }} />
       </header>
       <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
         <nav aria-label="Main" style={{ width: layout.rail, flexShrink: 0, display: "flex", flexDirection: "column", alignItems: "center", gap: 6, paddingTop: 8 }}>
@@ -129,14 +145,24 @@ export function AppShell({ crumbs, railItems, status, commands = [], leave = (go
         </main>
       </div>
       <CommandPalette open={paletteOpen} commands={commands} onClose={() => setPaletteOpen(false)} />
-      <GitHubAccountsDialog open={accountsOpen} onClose={() => setAccountsOpen(false)} leave={leave} />
+      <GitHubAccountsDialog open={accountsOpen} workspaceId={shownId} onClose={() => setAccountsOpen(false)} leave={leave} />
     </div>
   );
 }
 
-function CrumbLabel({ crumb }: { crumb: Crumb }) {
+// Separated is one step of the crumb path.
+function Separated({ children }: { children: ReactNode }) {
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+      <span aria-hidden="true" style={{ color: color.borderInput, fontSize: fontSize.base, marginRight: 2 }}>/</span>
+      {children}
+    </div>
+  );
+}
+
+function CrumbLabel({ crumb, workspaceId }: { crumb: Crumb; workspaceId: string | null }) {
   const text: React.CSSProperties = { margin: 0, minWidth: 0, fontSize: fontSize.base, fontWeight: weight.medium, lineHeight: 1.5, color: color.text };
-  const label = crumb.projectId ? <ProjectMenu projectId={crumb.projectId} name={crumb.label} /> : crumb.label;
+  const label = crumb.projectId ? <ProjectMenu projectId={crumb.projectId} name={crumb.label} workspaceId={workspaceId} /> : crumb.label;
   return crumb.heading ? <h1 style={text}>{label}</h1> : <div style={text}>{label}</div>;
 }
 
@@ -155,31 +181,33 @@ function RailButton({ item }: { item: RailItem }) {
   );
 }
 
-// ProjectMenu switches to another project. The list is loaded with the page,
+// ProjectMenu switches to another project of the workspace. The list is loaded with the page,
 // so the menu opens filled, and again on each open.
-function ProjectMenu({ projectId, name }: { projectId: string; name: string }) {
+function ProjectMenu({ projectId, name, workspaceId }: { projectId: string; name: string; workspaceId: string | null }) {
   const navigate = useNavigate();
-  const [projects, setProjects] = useState<ProjectRef[] | null>(null);
+  const [projects, setProjects] = useState<Project[] | null>(null);
   const [failed, setFailed] = useState(false);
 
   async function load() {
+    if (workspaceId === null) return;
     try {
-      setProjects(await apiFetch<ProjectRef[]>("/projects"));
+      setProjects(await listProjects(workspaceId));
       setFailed(false);
     } catch {
       setFailed(true);
     }
   }
   useEffect(() => {
+    if (workspaceId === null) return;
     let live = true;
-    apiFetch<ProjectRef[]>("/projects").then(
+    listProjects(workspaceId).then(
       (list) => live && setProjects(list),
       () => live && setFailed(true),
     );
     return () => {
       live = false;
     };
-  }, []);
+  }, [workspaceId]);
 
   const list: MenuItem[] = projects
     ? projects.map((p) => ({ id: p.id, label: p.name, current: p.id === projectId, onSelect: () => p.id !== projectId && navigate(`/projects/${p.id}`) }))

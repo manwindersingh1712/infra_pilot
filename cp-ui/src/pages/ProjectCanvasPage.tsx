@@ -7,7 +7,7 @@ import {
 import "@xyflow/react/dist/style.css";
 import { AppShell } from "../components/AppShell";
 import { EmptyArt } from "../components/brand/EmptyArt";
-import { ArrangeIcon, BracesIcon, CanvasIcon, CopyIcon, DatabaseIcon, EmptyServiceIcon, FitIcon, GitHubMark, ImageIcon, LinkIcon, PlusIcon, ProjectsIcon, SignOutIcon } from "../components/brand/icons";
+import { ArrangeIcon, BracesIcon, CanvasIcon, CopyIcon, DatabaseIcon, EmptyServiceIcon, EyeIcon, FitIcon, GitHubMark, ImageIcon, LinkIcon, PlusIcon, ProjectsIcon, SignOutIcon } from "../components/brand/icons";
 import { CanvasControls } from "../components/canvas/CanvasControls";
 import { CanvasSkeleton } from "../components/canvas/CanvasSkeleton";
 import { ChartGrid } from "../components/canvas/ChartBackground";
@@ -27,7 +27,11 @@ import { Button } from "../components/ui/Button";
 import { EmptyState, ErrorState } from "../components/ui/states";
 import { useToast } from "../components/ui/toast";
 import { usePrefersReducedMotion } from "../hooks/usePrefersReducedMotion";
-import { ApiError, apiFetch, humanizeApiError, logout } from "../lib/api";
+import { selectWorkspace } from "../hooks/useWorkspaces";
+import { ApiError, apiFetch, humanizeApiError, listProjects, logout, onRoleForbidden } from "../lib/api";
+import { dropInvite } from "../lib/invite";
+import type { Project } from "../lib/projectsView";
+import { VIEWER_NOTE, canEdit } from "../lib/workspaces";
 import { CARD_FOOTPRINT, CARD_HEIGHT, CARD_WIDTH, VOLUME_STRIP_HEIGHT, freeSlotNear, initialView, newServiceOverlaps, panForPanel, type Rect } from "../lib/canvasLayout";
 import { CardPlaces, type Point } from "../lib/cardPlaces";
 import { flightsOf, mergeDeployments, needsOwnDeployments, nodeView, type CanvasDeployment, type NodeView } from "../lib/canvasStatus";
@@ -57,6 +61,12 @@ const ARIA_LABELS = {
   "node.a11yDescription.default": "Press Enter to open the service. The arrow keys move the selected service.",
   "node.a11yDescription.keyboardDisabled": "Press Enter to open the service.",
   "edge.a11yDescription.default": "Press Enter to select the connection, then Delete to remove it.",
+};
+// A viewer moves and removes nothing.
+const VIEWER_ARIA_LABELS = {
+  "node.a11yDescription.default": "Press Enter to open the service.",
+  "node.a11yDescription.keyboardDisabled": "Press Enter to open the service.",
+  "edge.a11yDescription.default": "A connection between two services.",
 };
 
 const UNKNOWN_VIEW: NodeView = { label: "Status unknown", tone: "neutral", deploying: false, host: null };
@@ -90,7 +100,10 @@ const canvasHasKeys = () => document.querySelector('[aria-modal="true"], [role="
 const sentence = (t: string) => (/[.!?]$/.test(t) ? t : `${t}.`);
 
 export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps) {
-  const [projectName, setProjectName] = useState("");
+  const [project, setProject] = useState<Project | null>(null);
+  const projectName = project?.name ?? "";
+  // What the screen offers; the server checks every request itself.
+  const editable = canEdit(project?.role);
   const [services, setServices] = useState<Service[]>([]);
   const [connections, setConnections] = useState<ConnectionData[]>([]);
   const [loading, setLoading] = useState(true);
@@ -187,10 +200,35 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   // Load project and canvas data
   useEffect(() => {
     void loadCanvasData();
-    // The palette's "Go to" list; without it only "All projects" is offered.
-    apiFetch<{ id: string; name: string }[]>("/projects").then(setProjects, () => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per project
   }, [projectId]);
+
+  // The project's workspace becomes the current one: the top bar, GitHub and
+  // the palette's "Go to" list (without it only "All projects" is offered)
+  // belong to it.
+  const workspaceId = project?.workspaceId;
+  useEffect(() => {
+    if (workspaceId === undefined) return;
+    selectWorkspace(workspaceId);
+    let live = true;
+    listProjects(workspaceId).then((list) => live && setProjects(list), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [workspaceId]);
+
+  // The user's role can change, and their access can end, while the page is
+  // open. The project is read again when the server refused something, and now
+  // and then with the statuses.
+  const checkAccess = useCallback(async () => {
+    try {
+      const fresh = await apiFetch<Project>(`/projects/${projectId}`);
+      setProject((prev) => (JSON.stringify(prev) === JSON.stringify(fresh) ? prev : fresh));
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) setError(humanizeApiError(err));
+    }
+  }, [projectId]);
+  useEffect(() => onRoleForbidden(() => void checkAccess()), [checkAccess]);
 
   // background=true is a refresh while the page is already showing: it must
   // not swap the page for the loader or the error screen, because that would
@@ -209,9 +247,8 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
     }
 
     try {
-      // Load project name
-      const project = await apiFetch<{ name: string }>(`/projects/${projectId}`);
-      if (seq === loadSeq.current) setProjectName(project.name);
+      const project = await apiFetch<Project>(`/projects/${projectId}`);
+      if (seq === loadSeq.current) setProject(project);
 
       // Load canvas data
       const canvas = await apiFetch<{ services: Service[]; connections: ConnectionData[] }>(
@@ -224,12 +261,13 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
       void loadDeployments(canvas.services);
 
       // Auto-open create modal if no services exist
-      if (!background && canvas.services.length === 0) {
+      if (!background && canvas.services.length === 0 && canEdit(project.role)) {
         openMenu();
       }
     } catch (err) {
       if (seq !== loadSeq.current) return null;
-      if (background) {
+      // Gone, or the user was removed: there is nothing left to show.
+      if (background && !(err instanceof ApiError && err.status === 404)) {
         fail("Could not refresh the canvas", sentence(humanizeApiError(err)));
       } else {
         setError(humanizeApiError(err));
@@ -366,9 +404,12 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   }, [busy, visible]);
   useEffect(() => {
     if (!visible) return;
-    const t = setInterval(() => void loadDeploymentsRef.current(undefined, true), IDLE_POLL_MS);
+    const t = setInterval(() => {
+      void loadDeploymentsRef.current(undefined, true);
+      void checkAccess();
+    }, IDLE_POLL_MS);
     return () => clearInterval(t);
-  }, [visible]);
+  }, [visible, checkAccess]);
   useEffect(() => {
     const onShown = () => document.visibilityState === "visible" && void loadDeploymentsRef.current(undefined, true);
     document.addEventListener("visibilitychange", onShown);
@@ -404,9 +445,9 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
     const nameOf = (id: string) => services.find((s) => s.id === id)?.name ?? "a service";
     return connections.map((c) => {
       const name = `Connection from ${nameOf(c.sourceId)} to ${nameOf(c.targetId)}`;
-      return { id: c.id, source: c.sourceId, target: c.targetId, type: "flight", ariaLabel: name, data: { name: `connection from ${nameOf(c.sourceId)} to ${nameOf(c.targetId)}`, flight: flights.get(c.id) ?? null, text: c.label ?? null } };
+      return { id: c.id, source: c.sourceId, target: c.targetId, type: "flight", ariaLabel: name, deletable: editable, data: { name: `connection from ${nameOf(c.sourceId)} to ${nameOf(c.targetId)}`, flight: flights.get(c.id) ?? null, text: c.label ?? null } };
     });
-  }, [connections, deployingKey, services]);
+  }, [connections, deployingKey, services, editable]);
 
   const [nodes, setNodes, onNodesChange] = useNodesState(initialNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges);
@@ -525,6 +566,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   // saveMoved saves the cards that are not where the services say: every
   // selected card moves with a dragged one, or with the arrow keys.
   function saveMoved(moved: Node[]) {
+    if (!editable) return;
     for (const n of moved) {
       const s = services.find((x) => x.id === n.id);
       if (s && (s.positionX !== n.position.x || s.positionY !== n.position.y)) void placeCard(n.id, n.position);
@@ -650,26 +692,32 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
 
   // The ⌘K palette. Nothing here deploys or deletes, and no variable value
   // appears: a mistyped Enter changes nothing that runs.
-  const commands: Command[] = [
-    ...services.map((s): Command => ({ id: `open-${s.id}`, group: "Services", label: s.name, hint: serviceTypeLabel(s.serviceType), keywords: [serviceTypeLabel(s.serviceType), s.serviceType], icon: <TypeIcon type={s.serviceType} size={20} />, run: () => void openServicePanel(s.id) })),
+  const creating: Command[] = [
     ...(github.configured ? [{ id: "new-github", group: "Create", label: "New service from a GitHub repository", keywords: ["create", "add", "repo", "deploy"], icon: <GitHubMark size={18} />, run: () => openMenu({ step: "github" }) } satisfies Command] : []),
     { id: "new-repo", group: "Create", label: "New service from a public Git URL", keywords: ["create", "add", "repository", "github", "gitlab", "deploy"], icon: <LinkIcon size={18} />, run: () => openMenu({ step: "repo" }) },
     { id: "new-image", group: "Create", label: "New service from a Docker image", keywords: ["create", "add", "container"], icon: <ImageIcon size={18} />, run: () => openMenu({ step: "image" }) },
     { id: "new-database", group: "Create", label: "New database", keywords: ["create", "add"], icon: <DatabaseIcon size={18} />, run: () => openMenu({ step: "database" }) },
     { id: "new-empty", group: "Create", label: "New empty service", keywords: ["create", "add"], icon: <EmptyServiceIcon size={18} />, run: () => openMenu({ step: "empty" }) },
     ...MANAGED_DB_TYPES.map((t): Command => ({ id: `new-${t}`, group: "Create", label: `New ${serviceTypeLabel(t)} database`, keywords: [t, "create", "add"], searchOnly: true, icon: <TypeIcon type={t} size={20} />, run: () => openMenu({ step: "database", database: t }) })),
+  ];
+  const commands: Command[] = [
+    ...services.map((s): Command => ({ id: `open-${s.id}`, group: "Services", label: s.name, hint: serviceTypeLabel(s.serviceType), keywords: [serviceTypeLabel(s.serviceType), s.serviceType], icon: <TypeIcon type={s.serviceType} size={20} />, run: () => void openServicePanel(s.id) })),
+    ...(editable ? creating : []),
     ...projects.filter((p) => p.id !== projectId).map((p): Command => ({ id: `project-${p.id}`, group: "Go to", label: p.name, hint: "Project", icon: <CanvasIcon size={18} />, run: () => navigate(`/projects/${p.id}`) })),
     { id: "projects", group: "Go to", label: "All projects", icon: <ProjectsIcon size={18} />, run: () => navigate("/projects") },
     { id: "shared-variables", group: "Actions", label: "Shared variables", keywords: ["env", "environment"], icon: <BracesIcon size={18} />, run: () => setSharedOpen(true) },
     ...(services.length > 0
       ? [
           { id: "fit", group: "Actions", label: "Fit all services", keywords: ["zoom", "view"], icon: <FitIcon size={18} />, run: fitAll },
-          { id: "arrange", group: "Actions", label: "Auto-arrange services…", keywords: ["layout"], icon: <ArrangeIcon size={18} />, run: () => setArrangeOpen(true) },
+          ...(editable ? [{ id: "arrange", group: "Actions", label: "Auto-arrange services…", keywords: ["layout"], icon: <ArrangeIcon size={18} />, run: () => setArrangeOpen(true) } satisfies Command] : []),
         ] satisfies Command[]
       : []),
     ...services.map((s): Command => ({ id: `copy-${s.id}`, group: "Actions", label: `Copy service ID of ${s.name}`, searchOnly: true, icon: <CopyIcon size={18} />, run: () => void copyId("Service ID", s.id) })),
     { id: "copy-project", group: "Actions", label: "Copy project ID", icon: <CopyIcon size={18} />, run: () => void copyId("Project ID", projectId) },
-    { id: "sign-out", group: "Actions", label: "Sign out", keywords: ["log out", "logout"], icon: <SignOutIcon size={18} />, run: () => void logout().finally(() => navigate("/")) },
+    { id: "sign-out", group: "Actions", label: "Sign out", keywords: ["log out", "logout"], icon: <SignOutIcon size={18} />, run: () => {
+      dropInvite();
+      void logout().finally(() => navigate("/"));
+    } },
   ];
 
   const guardedCommands = commands.map((c) => (c.group !== "Actions" || c.id === "sign-out" ? { ...c, run: () => leavePanel(c.run) } : c));
@@ -680,6 +728,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
   const shell = (content: ReactNode) => (
     <AppShell
       leave={leavePanel}
+      workspaceId={workspaceId ?? null}
       crumbs={[{ label: projectName || (error ? "Project" : "Loading…"), heading: !error, projectId }]}
       railItems={[
         { id: "canvas", label: "Canvas", icon: <CanvasIcon />, href: `/projects/${projectId}`, current: true },
@@ -724,6 +773,8 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
           onConnect={onConnect}
           onEdgesDelete={onEdgesDelete}
           onNodeClick={(_event, node) => void openServicePanel(node.id)}
+          nodesDraggable={editable}
+          nodesConnectable={editable}
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
           connectionLineType={ConnectionLineType.Bezier}
@@ -731,9 +782,9 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
           connectionRadius={36}
           minZoom={MIN_ZOOM}
           attributionPosition="bottom-right"
-          deleteKeyCode="Delete"
-          onBeforeDelete={async () => canvasHasKeys()}
-          ariaLabelConfig={ARIA_LABELS}
+          deleteKeyCode={editable ? "Delete" : null}
+          onBeforeDelete={async () => editable && canvasHasKeys()}
+          ariaLabelConfig={editable ? ARIA_LABELS : VIEWER_ARIA_LABELS}
           style={{ background: "transparent" }}
         >
           <ChartGrid />
@@ -742,7 +793,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
               onZoomIn={() => void flowRef.current?.zoomIn({ duration: reduced ? 0 : 150 })}
               onZoomOut={() => void flowRef.current?.zoomOut({ duration: reduced ? 0 : 150 })}
               onFit={fitAll}
-              onArrange={() => setArrangeOpen(true)}
+              onArrange={editable ? () => setArrangeOpen(true) : undefined}
               arranging={arranging}
               canArrange={services.length > 1}
             />
@@ -756,7 +807,13 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
             </Panel>
           )}
           <Panel position="top-right" style={{ margin: 14 }}>
-            <Button
+            {!editable && (
+              <div role="note" data-testid="viewer-note" style={{ display: "flex", alignItems: "center", gap: 8, padding: "7px 12px", border: `1px solid ${color.borderStrong}`, borderRadius: radius.lg, background: color.surface, boxShadow: shadow.card, color: color.textMuted, fontSize: fontSize.md, fontFamily: font.sans }}>
+                <EyeIcon size={15} />
+                {VIEWER_NOTE}
+              </div>
+            )}
+            {editable && <Button
               ref={addButton}
               aria-haspopup="dialog"
               aria-expanded={isCreateModalOpen}
@@ -769,7 +826,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
               style={{ boxShadow: shadow.card }}
             >
               Add
-            </Button>
+            </Button>}
           </Panel>
         </ReactFlow>
         {/* D7: canvas empty state (a project with no services). */}
@@ -778,9 +835,9 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
             <div style={{ pointerEvents: "auto", padding: "20px 28px", borderRadius: radius.xl, background: color.canvas }}>
               <EmptyState
                 art={<EmptyArt kind="canvas" width={170} />}
-                title="Deploy your first service"
-                detail={<>Add a repository, a Docker image or a database.<br />Clear skies so far.</>}
-                action={<Button variant="primary" icon={<PlusIcon size={15} />} onClick={() => openMenu()}>Add a service</Button>}
+                title={editable ? "Deploy your first service" : "No services yet"}
+                detail={editable ? <>Add a repository, a Docker image or a database.<br />Clear skies so far.</> : "A member of the workspace can add the first one."}
+                action={editable && <Button variant="primary" icon={<PlusIcon size={15} />} onClick={() => openMenu()}>Add a service</Button>}
               />
             </div>
           </div>
@@ -790,7 +847,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
       <div role="status" className="sr-only">{said.inPanel ? "" : said.text}</div>
 
       <ConfirmDialog
-        open={arrangeOpen}
+        open={arrangeOpen && editable}
         title="Arrange all services?"
         message="This replaces their current positions."
         confirmLabel="Arrange"
@@ -799,7 +856,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
         onCancel={() => setArrangeOpen(false)}
       />
 
-      <SharedVariablesDialog projectId={projectId} open={sharedOpen} onClose={() => setSharedOpen(false)} />
+      <SharedVariablesDialog projectId={projectId} readOnly={!editable} open={sharedOpen} onClose={() => setSharedOpen(false)} />
 
       {suggestion && (
         <SuggestionCard
@@ -814,7 +871,7 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
       )}
 
       {/* New service menu */}
-      <NewServiceMenu
+      {editable && <NewServiceMenu
         key={menuStart.key}
         start={menuStart.start}
         projectId={projectId}
@@ -829,11 +886,12 @@ export function ProjectCanvasPage({ projectId, onBack }: ProjectCanvasPageProps)
         }}
         onCreated={(id) => void handleServiceCreated(id)}
         onOpenSettings={(id, result) => void openServiceSettings(id, result)}
-      />
+      />}
 
       {/* Service Details Panel */}
       <ServiceDetailsPanel
         service={selectedService}
+        readOnly={!editable}
         isOpen={isPanelOpen}
         leaveRef={panelLeave}
         onSwitchService={(id) => void openServicePanel(id)}

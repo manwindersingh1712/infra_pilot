@@ -9,7 +9,7 @@ import { Input } from "../ui/Input";
 
 // NameField renames the service (PATCH /services/:id, Plan 4 P2-1). It has
 // its own Rename button: a name is not a build setting and has its own 409.
-export function NameField({ serviceId, name, slug, runningSlug, onRenamed, onSlugChanged }: { serviceId: string; name: string; slug?: string; runningSlug?: string; onRenamed?: (id: string, name: string) => void; onSlugChanged?: (slug: string, oldSlug?: string) => void }) {
+export function NameField({ viewOnly = false, serviceId, name, slug, runningSlug, onRenamed, onSlugChanged }: { viewOnly?: boolean; serviceId: string; name: string; slug?: string; runningSlug?: string; onRenamed?: (id: string, name: string) => void; onSlugChanged?: (slug: string, oldSlug?: string) => void }) {
   const [draft, setDraft] = useState(name);
   const [saved, setSaved] = useState({ name, slug });
   const [busy, setBusy] = useState(false);
@@ -61,7 +61,7 @@ export function NameField({ serviceId, name, slug, runningSlug, onRenamed, onSlu
           data-testid="setting-name"
           type="text"
           value={draft}
-          disabled={busy}
+          disabled={busy || viewOnly}
           invalid={bad}
           aria-describedby={bad ? "setting-name-message setting-name-help" : "setting-name-help"}
           onChange={(e) => {
@@ -72,9 +72,9 @@ export function NameField({ serviceId, name, slug, runningSlug, onRenamed, onSlu
           onEnter={() => void rename()}
           style={{ flex: 1 }}
         />
-        <Button data-testid="setting-name-save" disabled={!changed || problem !== null} loading={busy} onClick={() => void rename()}>
+        {!viewOnly && <Button data-testid="setting-name-save" disabled={!changed || problem !== null} loading={busy} onClick={() => void rename()}>
           {busy ? "Renaming…" : "Rename"}
-        </Button>
+        </Button>}
       </div>
       {(shownProblem || msg) && (
         <div

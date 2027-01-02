@@ -29,7 +29,7 @@ export function LogsTab({ deployments, loaded, shownId, onPick, serviceType, bra
     return (
       <div style={{ padding: layout.panelBody }}>
         {loaded
-          ? <EmptyState art={<EmptyArt kind="logs" />} title="No logs yet" headingLevel="h3" detail="Deploy the service first to see its logs." />
+          ? <EmptyState art={<EmptyArt kind="logs" />} title="No logs yet" headingLevel="h3" detail="They appear here once the service is deployed." />
           : <SkeletonGroup label="Loading deployments…"><Skeleton height={36} /></SkeletonGroup>}
       </div>
     );

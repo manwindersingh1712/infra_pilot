@@ -21,6 +21,9 @@ export const BracesIcon = (p: IconProps) => <Glyph {...p}><path d="M8 4c-3 0-2 4
 export const SearchIcon = (p: IconProps) => <Glyph {...p}><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4.5 4.5" /></Glyph>;
 export const SignOutIcon = (p: IconProps) => <Glyph {...p}><path d="M10 4H6a1.5 1.5 0 0 0-1.5 1.5v13A1.5 1.5 0 0 0 6 20h4M15 8l4 4-4 4M19 12H10" /></Glyph>;
 
+export const WorkspaceIcon = (p: IconProps) => <Glyph {...p}><path d="M12 3.5l8.5 4.5-8.5 4.5L3.5 8zM3.5 12.5L12 17l8.5-4.5M3.5 16.5L12 21l8.5-4.5" /></Glyph>;
+export const SettingsIcon = (p: IconProps) => <Glyph {...p}><path d="M4 7h9M17 7h3M4 17h3M11 17h9" /><circle cx="15" cy="7" r="2" /><circle cx="9" cy="17" r="2" /></Glyph>;
+
 // Marks
 export const CloseIcon = (p: IconProps) => <Glyph {...p}><path d="M6 6l12 12M18 6L6 18" /></Glyph>;
 export const PlusIcon = (p: IconProps) => <Glyph {...p}><path d="M12 5v14M5 12h14" /></Glyph>;

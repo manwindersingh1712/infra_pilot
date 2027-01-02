@@ -7,6 +7,7 @@ import { refreshGitHub } from "../hooks/useGitHub";
 import { humanizeApiError, setSession, setUserEmail, type AuthResult, type NewGitHubAccount } from "../lib/api";
 import { callbackView } from "../lib/github";
 import { callbackParams, clearReturnPath, createAccountOnce, pendingSignIn, readReturnPath, signInOnce, turnOnOnce } from "../lib/githubCallback";
+import { afterSignIn } from "../lib/invite";
 import { Frame } from "./GitHubCallback";
 
 function enter(r: AuthResult) {
@@ -44,7 +45,7 @@ export function GitHubSignInCallback() {
             return;
           }
           enter(r);
-          navigate("/projects", { replace: true });
+          navigate(afterSignIn(), { replace: true });
         });
     done.catch((err: unknown) => live && setError(err));
     return () => {
@@ -56,7 +57,7 @@ export function GitHubSignInCallback() {
     setCreating(true);
     try {
       enter(await createAccountOnce(ticket));
-      navigate("/projects", { replace: true });
+      navigate(afterSignIn(), { replace: true });
     } catch (err) {
       setError(err);
     }

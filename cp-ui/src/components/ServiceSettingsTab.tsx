@@ -58,6 +58,8 @@ const SHORT = new Set<FieldName>(["healthcheckTimeout", "restartMaxRetries", "ta
 interface ServiceSettingsTabProps {
   projectId: string;
   service: { id: string; name: string; serviceType: string };
+  // A viewer: every field is shown and none can be changed.
+  viewOnly?: boolean;
   // The newest deployment's buildInfo (origins, ignored keys, warnings of the
   // last build) and the live public URL, if any.
   latestBuildInfo?: unknown;
@@ -82,7 +84,7 @@ interface ServiceSettingsTabProps {
   onLeave?: LeaveGuard;
 }
 
-export function ServiceSettingsTab({ projectId, service, latestBuildInfo, publicUrl, initialPreview, onRenamed, runningSlug, onSlugRenamed, onDelete, onDirtyChange, deployments = [], onLeave }: ServiceSettingsTabProps) {
+export function ServiceSettingsTab({ projectId, service, viewOnly = false, latestBuildInfo, publicUrl, initialPreview, onRenamed, runningSlug, onSlugRenamed, onDelete, onDirtyChange, deployments = [], onLeave }: ServiceSettingsTabProps) {
   const serving = pickConnectionDeployment(deployments);
   const notAnswering = serving !== null && downState(serving) !== null;
   const [loaded, setLoaded] = useState<ServiceJSON | null>(null);
@@ -132,7 +134,7 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
       .then((s) => {
         if (cancelled) return;
         if (!s) {
-          setLoadError("That service no longer exists.");
+          setLoadError("That service no longer exists, or you no longer have access to it.");
           return;
         }
         setLoaded(s);
@@ -147,7 +149,7 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
   // serviceType: a conversion (Plan 4 Task 13) changed the stored settings.
   }, [projectId, service.id, service.serviceType, attempt]);
 
-  const nameField = <NameField key={service.id} serviceId={service.id} name={service.name} slug={loaded?.slug} runningSlug={runningSlug} onRenamed={onRenamed}
+  const nameField = <NameField key={service.id} viewOnly={viewOnly} serviceId={service.id} name={service.name} slug={loaded?.slug} runningSlug={runningSlug} onRenamed={onRenamed}
     onSlugChanged={(slug, oldSlug) => {
       setLoaded((cur) => (cur ? { ...cur, slug } : cur));
       if (oldSlug && oldSlug !== slug) onSlugRenamed?.(oldSlug);
@@ -215,7 +217,7 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
   }
 
   async function save() {
-    if (!dirty || !form || saving || cardSaving) return;
+    if (viewOnly || !dirty || !form || saving || cardSaving) return;
     const missing = sourceProblem(form, { serviceType: service.serviceType, hadRepo: loaded?.repoUrl != null });
     if (missing) {
       setFieldError(missing);
@@ -252,7 +254,7 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
   // refused value shows one message, not two.
   function field(k: FieldName, opts: { help?: string[]; placeholder?: string; mono?: boolean; disabled?: boolean; multiline?: boolean; choices?: [string, string][]; problem?: string | null } = {}) {
     const badge = originBadge(origin[k]);
-    const disabled = opts.disabled || readOnly.has(k) || saving;
+    const disabled = viewOnly || opts.disabled || readOnly.has(k) || saving;
     const serverErr = fieldError?.field === k ? fieldError.text : null;
     const err = opts.problem ?? serverErr;
     const value = form ? displayValue(form, effective, readOnly, k) : "";
@@ -381,7 +383,7 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
   return (
     <SettingsSections
       testId={rootId}
-      sections={isImage ? shownSections("service", "source", "deploy", "networking") : shownSections("service", "source", ...(emptySource ? [] : ["detection"]), "build", "deploy", "networking")}
+      sections={isImage ? shownSections("service", "source", "deploy", "networking") : shownSections("service", "source", ...(emptySource || viewOnly ? [] : ["detection"]), "build", "deploy", "networking")}
       bar={
         <ChangeBar
           changes={changes}
@@ -414,6 +416,7 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
             card={
               <GitHubSourceCard
                 service={loaded}
+                viewOnly={viewOnly}
                 deployments={deployments}
                 sourceDirty={patch.repoUrl !== undefined || patch.branch !== undefined}
                 leave={onLeave}
@@ -431,7 +434,7 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
               />
             }
           >
-            {emptySource && (
+            {emptySource && !viewOnly && (
               <div role="note" data-testid="settings-empty-source" style={noticeStyle("info")}>
                 {githubOn ? EMPTY_SERVICE_GITHUB_NOTE : EMPTY_SERVICE_NOTE}
               </div>
@@ -439,10 +442,10 @@ export function ServiceSettingsTab({ projectId, service, latestBuildInfo, public
             {field("repoUrl", { placeholder: "https://github.com/user/repo", help: [loaded.github ? "Another repository's URL disconnects this service from GitHub and turns auto-deploy off." : "Public https:// URLs only"] })}
             {field("branch", { placeholder: "main", help: [HELP_BRANCH] })}
             {field("rootDirectory", { placeholder: "(repository root)", mono: true, help: [HELP_ROOT_DIRECTORY] })}
-            {emptySource && notes}
+            {(emptySource || viewOnly) && notes}
           </SourceSection>
 
-          {!emptySource && (
+          {!emptySource && !viewOnly && (
             <Section id="detection" title="Detection" purpose="What a build would do with the repository, without building it.">
               <DetectCard
                 key={`${service.id}-${previewKey}`}

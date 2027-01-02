@@ -34,6 +34,7 @@ export function LazyProjectCanvasPage(props: Props) {
       fallback={
         // The frame the page itself shows while its project loads.
         <AppShell
+          workspaceId={null}
           crumbs={[{ label: "Loading…", heading: true }]}
           railItems={[
             { id: "canvas", label: "Canvas", icon: <CanvasIcon />, href: `/projects/${props.projectId}`, current: true },

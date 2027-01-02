@@ -24,8 +24,9 @@ const mono: CSSProperties = { fontFamily: font.mono, fontSize: fontSize.md };
 // SharedVariablesDialog is the project's shared variables screen (Plan 4
 // P2-6): variables that belong to the project, not to one service. A
 // service reads one through ${{shared.NAME}} in its own variables; nothing
-// is added to a service automatically. Values are masked until shown.
-export function SharedVariablesDialog({ projectId, open, onClose }: { projectId: string; open: boolean; onClose: () => void }) {
+// is added to a service automatically. Values are masked until shown. readOnly: a
+// viewer sees the names and copies references.
+export function SharedVariablesDialog({ projectId, readOnly, open, onClose }: { projectId: string; readOnly: boolean; open: boolean; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const [vars, setVars] = useState<SharedVar[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -197,10 +198,12 @@ export function SharedVariablesDialog({ projectId, open, onClose }: { projectId:
           <h3 style={{ flex: 1, margin: 0, fontSize: fontSize.base, fontWeight: weight.medium }}>
             {loaded ? `${vars.length} shared variable${vars.length === 1 ? "" : "s"}` : ""}
           </h3>
-          <Button data-autofocus icon={<PlusIcon size={14} />} onClick={() => setAdding(true)} disabled={adding}>New variable</Button>
+          {readOnly
+            ? <span style={{ fontSize: fontSize.md, color: color.textMuted }}>Values are hidden from viewers.</span>
+            : <Button data-autofocus icon={<PlusIcon size={14} />} onClick={() => setAdding(true)} disabled={adding}>New variable</Button>}
         </div>
 
-        {adding && (
+        {adding && !readOnly && (
           <form
             onSubmit={add}
             aria-label="Add a shared variable"
@@ -253,12 +256,13 @@ export function SharedVariablesDialog({ projectId, open, onClose }: { projectId:
           <RowsSkeleton label="Loading shared variables…" />
         ) : vars.length === 0 ? (
           !adding && (
-            <EmptyState boxed headingLevel="h3" title="No shared variables yet" detail="Add values several services need, such as an API key or a region." />
+            <EmptyState boxed headingLevel="h3" title="No shared variables yet" detail={readOnly ? "They are listed here once someone adds one." : "Add values several services need, such as an API key or a region."} />
           )
         ) : (
           <VariableTable label="Shared variables">
             {vars.map((v, i) => {
-              const shown = visible.has(v.key);
+              const shown = visible.has(v.key) && !readOnly;
+              const copy = { id: "copy", label: "Copy reference", icon: <CopyIcon size={15} />, onSelect: () => void copyRef(v.key) };
               return (
                 <VariableRow
                   key={v.key}
@@ -267,9 +271,9 @@ export function SharedVariablesDialog({ projectId, open, onClose }: { projectId:
                   actions={
                     <RowMenu
                       name={v.key}
-                      items={[
+                      items={readOnly ? [copy] : [
                         { id: "show", label: shown ? "Hide value" : "Show value", icon: shown ? <EyeOffIcon size={15} /> : <EyeIcon size={15} />, onSelect: () => void toggle(v.key) },
-                        { id: "copy", label: "Copy reference", icon: <CopyIcon size={15} />, onSelect: () => void copyRef(v.key) },
+                        copy,
                         { id: "delete", label: "Delete", icon: <TrashIcon size={15} />, danger: true, separator: true, onSelect: () => setPendingDelete(v.key) },
                       ]}
                     />
@@ -285,7 +289,7 @@ export function SharedVariablesDialog({ projectId, open, onClose }: { projectId:
         )}
       </div>
       <ConfirmDialog
-        open={pendingDelete !== null}
+        open={pendingDelete !== null && !readOnly}
         title="Delete shared variable"
         message={`Delete the shared variable ${pendingDelete ?? ""}? Services that reference it will fail to deploy until the reference is removed.`}
         confirmLabel="Delete"

@@ -2,7 +2,9 @@ import { ApiError, parseErrorBody, parseRetryAfter, SESSION_EXPIRED_MESSAGE } fr
 import type { LogEntry } from "./logStream";
 import type { DetectRunJSON } from "./detect";
 import type { GitHubBranchPage, GitHubConnectResult, GitHubRepoPage, GitHubStatus } from "./github";
+import type { Project } from "./projectsView";
 import type { GithubPatch, ServiceJSON, SettingsPatch } from "./settings";
+import type { CreatedInvite, InvitePreview, Role, Workspace, WorkspaceInvite, WorkspaceMember } from "./workspaces";
 import { deployRequestBody } from "./serviceActions";
 import { refreshSession, withStorageLock, type RefreshDeps, type RefreshOutcome } from "./refresh";
 
@@ -44,6 +46,14 @@ export function setUserEmail(email: string): void {
 }
 export function getUserEmail(): string {
   return localStorage.getItem(EMAIL_KEY) ?? "";
+}
+
+// onRoleForbidden: the server refused something for the user's role. Their role
+// may have changed since the page loaded, so the page reads it again.
+const forbiddenListeners = new Set<() => void>();
+export function onRoleForbidden(fn: () => void): () => void {
+  forbiddenListeners.add(fn);
+  return () => void forbiddenListeners.delete(fn);
 }
 
 const NOTICE_KEY = "cp_notice";
@@ -187,6 +197,7 @@ export async function apiFetch<T>(path: string, opts: RequestInit = {}): Promise
   }
   if (!res.ok) {
     const body = parseErrorBody(await res.text());
+    if (body.code === "role_forbidden") for (const fn of [...forbiddenListeners]) fn();
     throw new ApiError(res.status, body.code, parseRetryAfter(res.headers.get("Retry-After")), body.field, body.message);
   }
   const text = await res.text();
@@ -233,11 +244,38 @@ export function updateSettings(serviceId: string, patch: SettingsPatch & GithubP
   });
 }
 
+// ---- workspaces, members and invites
+
+export const listProjects = (workspaceId: string) => apiFetch<Project[]>(`/projects?${new URLSearchParams({ workspaceId })}`);
+
+const workspacePath = (id: string, rest = "") => `/workspaces/${encodeURIComponent(id)}${rest}`;
+const json = (method: string, body: unknown): RequestInit => ({ method, body: JSON.stringify(body) });
+
+export const listWorkspaces = () => apiFetch<Workspace[]>("/workspaces");
+export const createWorkspace = (name: string) => apiFetch<Workspace>("/workspaces", json("POST", { name }));
+export const renameWorkspace = (id: string, name: string) => apiFetch<Workspace>(workspacePath(id), json("PATCH", { name }));
+export const deleteWorkspace = (id: string) => apiFetch<void>(workspacePath(id), { method: "DELETE" });
+
+export const listMembers = (id: string) => apiFetch<WorkspaceMember[]>(workspacePath(id, "/members"));
+export const setMemberRole = (id: string, userId: string, role: Role) => apiFetch<WorkspaceMember>(workspacePath(id, `/members/${encodeURIComponent(userId)}`), json("PATCH", { role }));
+// removeMember is also how the user leaves.
+export const removeMember = (id: string, userId: string) => apiFetch<void>(workspacePath(id, `/members/${encodeURIComponent(userId)}`), { method: "DELETE" });
+
+export const listInvites = (id: string) => apiFetch<WorkspaceInvite[]>(workspacePath(id, "/invites"));
+export const createInvite = (id: string, email: string, role: Role) => apiFetch<CreatedInvite>(workspacePath(id, "/invites"), json("POST", { email, role }));
+export const revokeInvite = (id: string, inviteId: string) => apiFetch<void>(workspacePath(id, `/invites/${encodeURIComponent(inviteId)}`), { method: "DELETE" });
+
+// The token travels in the body, never in an address.
+export const previewInvite = (token: string) => apiFetch<InvitePreview>("/invites/preview", json("POST", { token }));
+export const acceptInvite = (token: string) => apiFetch<Workspace>("/invites/accept", json("POST", { token }));
+
 // ---- GitHub (Plan 5). Every route answers 404 github_not_configured while
 // the integration is off on the server.
 
-export function getGitHubStatus(): Promise<GitHubStatus> {
-  return apiFetch<GitHubStatus>("/github/status");
+// getGitHubStatus: the accounts belong to a workspace, the personal one
+// without an id.
+export function getGitHubStatus(workspaceId: string | null): Promise<GitHubStatus> {
+  return apiFetch<GitHubStatus>(`/github/status${workspaceId === null ? "" : `?${new URLSearchParams({ workspaceId })}`}`);
 }
 
 export function connectGitHub(body: { code: string; state: string; installationId?: number }): Promise<GitHubConnectResult> {

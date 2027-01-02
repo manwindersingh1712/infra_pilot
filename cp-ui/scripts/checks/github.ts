@@ -47,7 +47,7 @@ await check("the account to connect again is a positive integer of the same user
 
 await check("connectLines names the accounts that can be connected again", () => {
   const r = {
-    configured: true as const, installUrl: "", authorizeUrl: "", signInLogin: null, installations: [], linked: [],
+    configured: true as const, workspaceId: "ws_1", canManage: true, installUrl: "", authorizeUrl: "", signInLogin: null, installations: [], linked: [],
     skipped: [{ installationId: 77, accountLogin: "acme", reason: "disconnected" }, { installationId: 78, accountLogin: "globex", reason: "linked_elsewhere" }, { installationId: 0, accountLogin: "bad", reason: "disconnected" }],
   };
   assert.deepEqual(connectLines(r).again.map((a) => a.installationId), [77]);
@@ -160,13 +160,13 @@ await check("githubLinkUrl: only https://github.com is opened", () => {
 });
 
 await check("connectLines: linked, one sentence per skip reason, and nothing found", () => {
-  const base = { configured: true as const, installUrl: "", authorizeUrl: "", signInLogin: null, installations: [inst(), inst({ installationId: 78, accountLogin: "octocat", accountType: "User" })] };
+  const base = { configured: true as const, workspaceId: "ws_1", canManage: true, installUrl: "", authorizeUrl: "", signInLogin: null, installations: [inst(), inst({ installationId: 78, accountLogin: "octocat", accountType: "User" })] };
   const skip = (reason: string) => ({ installationId: 9, accountLogin: "x", reason });
   assert.deepEqual(connectLines({ ...base, linked: [77, 78], skipped: [] }), { connected: "Connected @acme, @octocat.", accounts: "@acme, @octocat", skipped: [], again: [], nothing: false });
   const r = connectLines({ ...base, linked: [77], skipped: ["linked_elsewhere", "disconnected", "not_account_owner", "unsupported_account", "new_reason"].map(skip) });
   assert.equal(r.connected, "Connected @acme.");
   assert.deepEqual(r.skipped, [
-    "@x is connected to another Infra Pilot account.",
+    "@x is connected to another workspace, which may be one of yours. Disconnect it there first.",
     "@x was disconnected here. Connect it again to use its repositories.",
     "@x is not your account. Only its owner can connect it.",
     "@x is a type of GitHub account Infra Pilot cannot use.",
@@ -249,7 +249,7 @@ await check("every GitHub error code has its own sentence", () => {
   for (const [i, t] of texts.entries()) assert.ok(t && /^[A-Z].*\.$/.test(t) && !t.includes("_"), codes[i]);
   assert.equal(new Set(texts).size, codes.length);
   assert.equal(codeMessage("github_state_invalid"), "This GitHub link expired. Try connecting again.");
-  assert.equal(codeMessage("github_installation_linked"), "This GitHub account is already connected to another Infra Pilot user.");
+  assert.equal(codeMessage("github_installation_linked"), "This GitHub account is already connected to another workspace, which may be one of yours. Disconnect it there first.");
   assert.equal(humanizeApiError(new ApiError(503, "github_unavailable")), "GitHub is not answering right now. Try again in a minute.");
   assert.equal(humanizeApiError(new ApiError(503, "github_unavailable", 30)), "GitHub is not answering right now. Try again in a minute.");
   assert.equal(humanizeApiError(new ApiError(503, "github_unavailable", 1500)), "GitHub is not answering right now. Try again in about 25 minutes.");

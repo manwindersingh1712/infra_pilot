@@ -53,11 +53,14 @@ export function ConnectTab({
   serviceId,
   deployments,
   loading,
+  viewOnly = false,
 }: {
   serviceId: string;
   // Only this service's own rows (see deploymentsOf).
   deployments: (DeploymentLike & ContainerFields & { id: string })[];
   loading: boolean;
+  // A viewer never gets the password: no Reveal, no copy of a secret.
+  viewOnly?: boolean;
 }) {
   const [masked, setMasked] = useState<Load<ConnectInfo>>({ kind: "loading" });
   const [revealed, setRevealed] = useState<ConnectInfo | null>(null);
@@ -185,8 +188,9 @@ export function ConnectTab({
   const down = state.kind === "live" && downState(state.deployment) !== null;
   const info = down ? { ...masked.info, local: null } : masked.info;
   const rows = connectRows(info, revealed, show);
-  const localUrl = localUrlRow(info, revealed, show);
-  const hasSecrets = rows.some((r) => r.secret) || localUrl !== null;
+  const local = localUrlRow(info, revealed, show);
+  const localUrl = viewOnly && local?.secret ? null : local;
+  const hasSecrets = !viewOnly && (rows.some((r) => r.secret) || localUrl !== null);
   const cli = cliCommand(info);
   const address = `${info.host}:${info.port}`;
 
@@ -290,13 +294,13 @@ export function ConnectTab({
               <CopyButton size="sm" variant="ghost" label="Copy" ariaLabel={`Copy reference to ${row.field}`} value={connectReference(info, row.field)} />
             </span>
             <span role="cell">
-              <CopyButton size="sm" variant="ghost" label="Copy value" ariaLabel={`Copy value of ${row.field}`} getValue={() => plainValue(row)} />
+              {!(viewOnly && row.secret) && <CopyButton size="sm" variant="ghost" label="Copy value" ariaLabel={`Copy value of ${row.field}`} getValue={() => plainValue(row)} />}
             </span>
           </div>
         ))}
       </div>
       <p style={muted}>
-        {connectReferenceHint(info)}
+        {viewOnly && "Secret values are hidden from viewers. "}{connectReferenceHint(info)}
       </p>
       </section>
 
@@ -314,7 +318,7 @@ export function ConnectTab({
               </code>
               <CopyButton iconOnly size="sm" label="Copy the command" value={cli} />
             </div>
-            <p style={muted}>{cliHint(info)}</p>
+            <p style={muted}>{viewOnly ? "The client asks for the password, which viewers cannot see here." : cliHint(info)}</p>
           </div>
         </section>
       )}

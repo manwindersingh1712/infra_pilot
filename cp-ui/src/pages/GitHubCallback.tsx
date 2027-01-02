@@ -50,8 +50,8 @@ export function GitHubCallback() {
   }, [view, returnTo, navigate, toast]);
 
   const back = <Link key="back" to={returnTo} replace onClick={clearReturnPath} data-testid="github-back" {...buttonLinkProps("secondary", "lg")}>Back to Infra Pilot</Link>;
-  const button = (kind: "install" | "authorize", label: string, reconnect: number | null = null) => (
-    <ConnectGitHubButton key={kind} kind={kind} reconnect={reconnect} returnTo={returnTo} variant="primary" size="lg" testId={`github-${kind}`}>{label}</ConnectGitHubButton>
+  const button = (kind: "install" | "authorize", label: string, reconnect: number | null = null, variant: "primary" | "secondary" = "primary") => (
+    <ConnectGitHubButton key={kind} kind={kind} reconnect={reconnect} returnTo={returnTo} variant={variant} size="lg" testId={`github-${kind}`}>{label}</ConnectGitHubButton>
   );
 
   if (view === "request") {
@@ -76,12 +76,12 @@ export function GitHubCallback() {
   }
   const lines = connectLines(outcome.result);
   const again = lines.again.map((a) => (
-    <ConnectGitHubButton key={a.installationId} kind="authorize" reconnect={a.installationId} returnTo={returnTo} variant={lines.connected ? "secondary" : "primary"} size="lg" testId="github-again">Connect @{a.accountLogin} again</ConnectGitHubButton>
+    <ConnectGitHubButton key={a.installationId} kind="authorize" reconnect={a.installationId} returnTo={returnTo} variant={lines.connected ? "secondary" : "primary"} size="lg" testId="github-again">Connect @{a.accountLogin}{a.before && " again"}</ConnectGitHubButton>
   ));
   // GitHub's install page helps with the other skipped accounts only.
   const installHelps = outcome.result.skipped.length > lines.again.length;
   return (
-    <Frame title={lines.connected ? "GitHub connected" : lines.nothing ? "No GitHub account found" : "GitHub was not connected"} actions={[back, ...again, !lines.connected && (lines.nothing || installHelps) && button("install", lines.nothing ? "Install on GitHub" : "Open GitHub's install page")]}>
+    <Frame title={lines.connected ? "GitHub connected" : lines.nothing ? "No GitHub account found" : lines.again.some((a) => !a.before) ? "Choose a GitHub account to connect" : "GitHub was not connected"} actions={[back, ...again, !lines.connected && (lines.nothing || installHelps) && button("install", lines.nothing ? "Install on GitHub" : "Open GitHub's install page", null, again.length > 0 ? "secondary" : "primary")]}>
       {lines.connected && <div data-testid="github-linked">{lines.connected}</div>}
       {lines.nothing && <div data-testid="github-nothing">{NOTHING_FOUND}</div>}
       {lines.skipped.length > 0 && (

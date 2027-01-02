@@ -10,7 +10,7 @@ import { Input } from "../ui/Input";
 
 // CreateProjectDialog stays mounted, so a name typed before Cancel is still
 // there when it opens again. It cannot be closed while the request runs.
-export function CreateProjectDialog({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (project: Project) => void }) {
+export function CreateProjectDialog({ open, workspaceId, workspaceName, onClose, onCreated }: { open: boolean; workspaceId: string | undefined; workspaceName: string | undefined; onClose: () => void; onCreated: (project: Project) => void }) {
   const [name, setName] = useState("");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -28,7 +28,7 @@ export function CreateProjectDialog({ open, onClose, onCreated }: { open: boolea
     setCreating(true);
     setError(null);
     try {
-      const project = await apiFetch<Project>("/projects", { method: "POST", body: JSON.stringify({ name: name.trim() }) });
+      const project = await apiFetch<Project>("/projects", { method: "POST", body: JSON.stringify({ name: name.trim(), workspaceId }) });
       onCreated(project);
     } catch (err) {
       // Shown in the dialog, so the user keeps what they typed.
@@ -56,7 +56,7 @@ export function CreateProjectDialog({ open, onClose, onCreated }: { open: boolea
       <Field
         id="project-name"
         label="Project name"
-        help="2 to 100 characters."
+        help={`2 to 100 characters.${workspaceName ? ` The project is created in the workspace ${workspaceName}.` : ""}`}
         error={tooLong ? "This name is too long." : null}
       >
         <Input

@@ -3,9 +3,11 @@ import { getGitHubStatus, onSessionEnd } from "../lib/api";
 import { ApiError } from "../lib/errors";
 import { githubLinkUrl, type GitHubInstallation, type GitHubStatus } from "../lib/github";
 import { saveReconnect, saveReturnPath } from "../lib/githubCallback";
+import { currentWorkspaceId } from "./useWorkspaces";
 
-// The GitHub accounts of the signed-in user, shared by the account menu, the
-// New menu and Settings. configured is false until the server said it has a
+// The GitHub accounts of one workspace, shared by the account menu, the New
+// menu and Settings: the open project's workspace, else the current one
+// (setGitHubWorkspace). configured is false until the server said it has a
 // GitHub App: a 404 github_not_configured, or no answer yet, shows nothing.
 // failed: the server could not be asked, so neither is known.
 interface GitHubState {
@@ -13,9 +15,12 @@ interface GitHubState {
   failed: boolean;
   installations: GitHubInstallation[];
   signInLogin: string | null;
+  // The user may connect and disconnect accounts.
+  canManage: boolean;
 }
 
-const NONE: GitHubState = { configured: false, failed: false, installations: [], signInLogin: null };
+const NONE: GitHubState = { configured: false, failed: false, installations: [], signInLogin: null, canManage: false };
+let workspace: string | null = null;
 let state = NONE;
 // The server has said whether it has a GitHub App.
 let answered = false;
@@ -30,6 +35,7 @@ function set(next: GitHubState) {
 
 onSessionEnd(() => {
   session++;
+  workspace = null;
   answered = false;
   away = false;
   set(NONE);
@@ -44,23 +50,38 @@ export function useGitHub(): GitHubState {
   return useSyncExternalStore(subscribe, () => state);
 }
 
+// setGitHubWorkspace switches to a workspace's accounts. Those of the old one
+// go at once, and its answers still on their way are dropped.
+export function setGitHubWorkspace(id: string): void {
+  if (workspace !== id) {
+    workspace = id;
+    latest++;
+    answered = false;
+    set(NONE);
+  }
+  refreshGitHub();
+}
+
 // noteGitHubStatus keeps the accounts of a status answer, not its links: their
 // state is one-time and short-lived.
 export function noteGitHubStatus(s: GitHubStatus): void {
   answered = true;
-  set({ configured: true, failed: false, installations: s.installations, signInLogin: s.signInLogin });
+  workspace = s.workspaceId;
+  set({ configured: true, failed: false, installations: s.installations, signInLogin: s.signInLogin, canManage: s.canManage });
 }
 
-// loadGitHub reads the status. A failure other than "not configured" keeps
+// loadGitHub reads the status, for a page without the top bar (the callback)
+// of the workspace chosen last. A failure other than "not configured" keeps
 // what is known.
 export async function loadGitHub(): Promise<GitHubStatus> {
   const mine = session;
   const call = ++latest;
   try {
-    const s = await getGitHubStatus();
+    const s = await getGitHubStatus(workspace ?? currentWorkspaceId());
     if (mine === session && call === latest) noteGitHubStatus(s);
     return s;
   } catch (err) {
+    if (call !== latest) throw err;
     if (mine === session && err instanceof ApiError && err.code === "github_not_configured") {
       answered = true;
       set(NONE);

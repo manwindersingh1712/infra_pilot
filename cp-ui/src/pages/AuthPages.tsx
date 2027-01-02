@@ -8,6 +8,7 @@ import { Input, type InputProps } from "../components/ui/Input";
 import { GitHubMark } from "../components/brand/icons";
 import { ApiError, apiFetch, clearSessionNotice, getAuthMethods, humanizeApiError, readSessionNotice, setSession, setUserEmail, type AuthResult } from "../lib/api";
 import { beginGitHubSignIn } from "../lib/githubCallback";
+import { afterSignIn, useInviteToken } from "../lib/invite";
 import { color, font, fontSize, noticeStyle, radius, shadow, weight } from "../lib/theme";
 
 // useAuth signs in or registers and stores the session.
@@ -83,6 +84,11 @@ function AuthNotice({ tone, children }: { tone: "error" | "info"; children: Reac
       {children}
     </div>
   );
+}
+
+// InviteNotice: an invite link was opened in this tab; it comes next.
+function InviteNotice({ verb }: { verb: string }) {
+  return useInviteToken() === null ? null : <AuthNotice tone="info">An invite is waiting for you. {verb} the email address it was sent to, and you see it next.</AuthNotice>;
 }
 
 function AuthSubmit({ loading, label, busyLabel }: { loading: boolean; label: string; busyLabel: string }) {
@@ -168,7 +174,7 @@ export function LoginPage() {
     setNotice(null);
     try {
       await login(email, password);
-      navigate("/projects");
+      navigate(afterSignIn());
     } catch (err) {
       setError(humanizeApiError(err));
     } finally {
@@ -178,6 +184,7 @@ export function LoginPage() {
 
   return (
     <AuthLayout title="Sign in" subtitle="Use your email and password." onSubmit={handleLogin}>
+      <InviteNotice verb="Sign in with" />
       {notice && !error && <AuthNotice tone="info">{notice}</AuthNotice>}
       {error && <AuthNotice tone="error">{error}</AuthNotice>}
       <AuthField id="email" label="Email" type="email" autoComplete="email" placeholder="john@doe.com" value={email} onChange={(e) => setEmail(e.target.value)} />
@@ -222,7 +229,7 @@ export function SignupPage() {
     setError(null);
     try {
       await register(email, password, name || undefined);
-      navigate("/projects");
+      navigate(afterSignIn());
     } catch (err) {
       setError(humanizeApiError(err));
     } finally {
@@ -232,6 +239,7 @@ export function SignupPage() {
 
   return (
     <AuthLayout title="Create account" subtitle="Enter your details to get started." onSubmit={handleSignup}>
+      <InviteNotice verb="Use" />
       {error && <AuthNotice tone="error">{error}</AuthNotice>}
       <AuthField id="name" label="Name (optional)" type="text" autoComplete="name" placeholder="John Doe" maxLength={100} value={name} onChange={(e) => setName(e.target.value)} />
       <AuthField id="email" label="Email" type="email" autoComplete="email" maxLength={254} placeholder="john@doe.com" value={email} onChange={(e) => setEmail(e.target.value)} />

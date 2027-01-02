@@ -4,6 +4,7 @@ import { moveIndex } from "../../lib/commands";
 import { accountTypeLabel, branchChoices, relativePushed, type GitHubInstallation, type GitHubRepo } from "../../lib/github";
 import { isImeKey } from "../../lib/ime";
 import { color, font, fontSize, helpStyle, labelStyle, noticeStyle, radius, space, weight } from "../../lib/theme";
+import { ASK_ADMIN_GITHUB } from "../../lib/workspaces";
 import { useGitHub, useGitHubReturns } from "../../hooks/useGitHub";
 import { ChevronRightIcon, GitHubMark, LockIcon, SearchIcon } from "../brand/icons";
 import { Badge } from "../ui/Badge";
@@ -49,7 +50,7 @@ export function GitHubRepoPicker({ picked, onPick, leave, children, submit, auto
   // The service exists already: its repository and branch are settled.
   locked?: boolean;
 }) {
-  const { configured, failed, installations } = useGitHub();
+  const { configured, failed, installations, canManage } = useGitHub();
   const [accountId, setAccountId] = useState<number | null>(null);
   const account = installations.find((i) => i.installationId === accountId) ?? installations.find((i) => !i.suspended) ?? installations[0];
 
@@ -65,9 +66,9 @@ export function GitHubRepoPicker({ picked, onPick, leave, children, submit, auto
           boxed
           headingLevel="h3"
           testId="github-empty"
-          title="Connect GitHub"
-          detail="Deploy private repositories, and deploy on every push."
-          action={<div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: space.md }}><ConnectGitHubButton variant="primary" leave={leave} testId="github-connect" autoFocus>Connect GitHub</ConnectGitHubButton><FinishConnecting leave={leave} /></div>}
+          title={canManage ? "Connect GitHub" : "No GitHub account is connected"}
+          detail={canManage ? "Deploy private repositories, and deploy on every push." : ASK_ADMIN_GITHUB}
+          action={canManage && <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: space.md }}><ConnectGitHubButton variant="primary" leave={leave} testId="github-connect" autoFocus>Connect GitHub</ConnectGitHubButton><FinishConnecting leave={leave} /></div>}
         />
       </div>
     );
@@ -82,9 +83,9 @@ export function GitHubRepoPicker({ picked, onPick, leave, children, submit, auto
         ) : (
           <span style={{ flex: 1, minWidth: 0, paddingLeft: 4, fontSize: fontSize.md, color: color.textMuted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>@{account.accountLogin} · {accountTypeLabel(account.accountType)}</span>
         )}
-        <ConnectGitHubButton leave={leave} testId="github-add-account">Add account</ConnectGitHubButton>
+        {canManage && <ConnectGitHubButton leave={leave} testId="github-add-account">Add account</ConnectGitHubButton>}
       </div>
-      <div style={{ padding: `6px ${space.md}px 0`, textAlign: "right" }}><FinishConnecting leave={leave} /></div>
+      {canManage && <div style={{ padding: `6px ${space.md}px 0`, textAlign: "right" }}><FinishConnecting leave={leave} /></div>}
       {account.suspended ? (
         <div role="note" data-testid="github-suspended" style={{ ...noticeStyle("warning"), margin: space.md }}>
           Access to @{account.accountLogin} is suspended on GitHub. Unsuspend the Infra Pilot app there to see its repositories. <ManageOnGitHub href={account.manageUrl} />

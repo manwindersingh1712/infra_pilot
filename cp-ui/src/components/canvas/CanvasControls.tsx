@@ -8,7 +8,8 @@ export function CanvasControls({ onZoomIn, onZoomOut, onFit, onArrange, arrangin
   onZoomIn: () => void;
   onZoomOut: () => void;
   onFit: () => void;
-  onArrange: () => void;
+  // Without it there is no Auto-arrange button (a viewer).
+  onArrange?: () => void;
   arranging: boolean;
   canArrange: boolean;
 }) {
@@ -20,7 +21,7 @@ export function CanvasControls({ onZoomIn, onZoomOut, onFit, onArrange, arrangin
       {button("Zoom in", <PlusIcon size={15} />, onZoomIn)}
       {button("Zoom out", <MinusIcon size={15} />, onZoomOut)}
       {button("Fit all", <FitIcon size={15} />, onFit)}
-      {button("Auto-arrange", <ArrangeIcon size={15} />, onArrange, arranging || !canArrange)}
+      {onArrange && button("Auto-arrange", <ArrangeIcon size={15} />, onArrange, arranging || !canArrange)}
     </div>
   );
 }

@@ -63,7 +63,11 @@ export function parseErrorCode(body: string): string {
 
 export const SESSION_EXPIRED_MESSAGE = "Your session expired, please sign in again.";
 
-const NOT_FOUND_MESSAGE = "That item no longer exists. Reload the page.";
+const NOT_FOUND_MESSAGE = "That item no longer exists, or you no longer have access to it. Reload the page.";
+// The API answers the same for a project that is gone and one the user may not
+// see any more.
+export const PROJECT_GONE_MESSAGE = "That project no longer exists, or you no longer have access to it.";
+const SERVICE_GONE_MESSAGE = "That service no longer exists, or you no longer have access to it.";
 
 // Messages by server code. The Go API mostly sends snake_case codes but still
 // sends a few sentences ("Project not found"); both are keyed here.
@@ -72,7 +76,7 @@ const CODE_MESSAGES: Record<string, string> = {
   password_too_short: "Password must be at least 8 characters.",
   password_too_long: "Password is too long (the limit is 72 bytes; accented or non-Latin characters take more than one byte).",
   invalid_repo_url: "Enter a public https:// repository URL. SSH and file URLs are not supported.",
-  service_not_found: "That service no longer exists.",
+  service_not_found: SERVICE_GONE_MESSAGE,
   invalid_env_var:
     "Invalid environment variable. Names use letters, digits, _ . - ; values are a single line of at most 32 KiB (use base64 for multi-line values such as PEM keys).",
   reserved_env_var:
@@ -132,14 +136,26 @@ const CODE_MESSAGES: Record<string, string> = {
   name_taken:
     "Another service in this project already has this name, or a name that gives the same private domain. Choose another name.",
   name_reserved: 'The name "shared" is reserved for the project\'s shared variables. Choose another name.',
+  // Workspaces, members and invites.
+  role_forbidden: "Your role in this workspace does not allow that. Ask an admin or owner of the workspace.",
+  workspace_not_found: "That workspace no longer exists, or you no longer have access to it.",
+  member_not_found: "That person is no longer a member of this workspace.",
+  invalid_role: "That role cannot be given here.",
+  last_owner: "A workspace always has an owner. Make someone else an owner first.",
+  personal_workspace: "That is not possible in a personal workspace: it cannot be deleted, and the person it was made for always stays its owner.",
+  workspace_not_empty: "This workspace still has projects. Only a workspace without projects can be deleted, and projects cannot be deleted today.",
+  already_member: "That person is already a member of this workspace.",
+  invite_limit: "This workspace has 20 open invites, the most it can have. Revoke one first.",
+  invite_not_found: "That invite is no longer open: it expired, was used or was revoked.",
+  invite_other_email: "This invite was made for another email address.",
   // GitHub (Plan 5 Task 7).
   github_not_configured: "GitHub is not set up on this server. Use a public repository URL.",
   github_state_invalid: "This GitHub link expired. Try connecting again.",
   github_code_invalid: "GitHub's answer expired or was already used. Try connecting again.",
   github_email_unverified: "Your GitHub account has no verified email address. Verify it on GitHub, then connect again.",
   github_installation_forbidden: "You cannot connect this GitHub account. Sign in to GitHub as its owner, or as a member of the organization, then try again.",
-  github_installation_linked: "This GitHub account is already connected to another Infra Pilot user.",
-  github_installation_not_found: "This GitHub account is no longer connected to Infra Pilot. Connect it again.",
+  github_installation_linked: "This GitHub account is already connected to another workspace, which may be one of yours. Disconnect it there first.",
+  github_installation_not_found: "This GitHub account is not connected to this workspace. An admin or owner can connect it.",
   github_repo_not_found: "This repository was not found on GitHub, or Infra Pilot has no access to it.",
   github_access_revoked: "Infra Pilot can no longer read this repository on GitHub. Reconnect it in Settings > Source.",
   github_email_missing: "GitHub did not share an email address, which a new account needs. Create an account with your email and password, then turn on GitHub sign-in in the account menu.",
@@ -171,8 +187,8 @@ const CODE_MESSAGES: Record<string, string> = {
     "A variable has a name or value the container cannot take (names: letters, digits, _ . -; values: one line of valid text). Fix it in Variables.",
   invalid_target_port: "Target port must be a whole number from 1 to 65535. Fix it in Settings.",
   "repoUrl required for docker/nodejs/nextjs/react services": "Enter the repository URL for this service type.",
-  "Project not found": "That project no longer exists.",
-  "Service not found": "That service no longer exists.",
+  "Project not found": PROJECT_GONE_MESSAGE,
+  "Service not found": SERVICE_GONE_MESSAGE,
   "Connection not found": "That connection no longer exists.",
   "deployment not found": "That deployment no longer exists.",
 };
@@ -181,6 +197,7 @@ const STATUS_MESSAGES: Record<number, string> = {
   0: CODE_MESSAGES.network_error,
   400: CODE_MESSAGES.invalid_request,
   401: SESSION_EXPIRED_MESSAGE,
+  403: "You are not allowed to do that.",
   404: NOT_FOUND_MESSAGE,
   413: CODE_MESSAGES.request_too_large,
   429: CODE_MESSAGES.too_many_requests,
@@ -191,6 +208,8 @@ const STATUS_MESSAGES: Record<number, string> = {
 // The 429 sentence; says how long to wait when the server sent Retry-After.
 export function rateLimitMessage(retryAfter?: number): string {
   if (retryAfter === undefined || !Number.isFinite(retryAfter) || retryAfter < 1) return CODE_MESSAGES.too_many_requests;
+  // Creating invites is limited by the hour.
+  if (retryAfter >= 120) return `Too many requests. Wait about ${Math.ceil(retryAfter / 60)} minutes and try again.`;
   const n = Math.ceil(retryAfter);
   return `Too many requests. Wait about ${n} ${n === 1 ? "second" : "seconds"} and try again.`;
 }
@@ -228,6 +247,8 @@ export function humanizeApiError(err: unknown, overrides: Record<string, string>
     if (base && Object.hasOwn(overrides, base)) return overrides[base];
     if (base === "too_many_requests") return rateLimitMessage(err.retryAfter);
     if (base === "github_unavailable") return githubUnavailableMessage(err.retryAfter);
+    // The server says why this GitHub account was refused.
+    if (base === "github_installation_forbidden" && err.detail) return err.detail;
     const known = codeMessage(err.code);
     if (known !== null) return known;
     if (Object.hasOwn(STATUS_MESSAGES, err.status)) return STATUS_MESSAGES[err.status];

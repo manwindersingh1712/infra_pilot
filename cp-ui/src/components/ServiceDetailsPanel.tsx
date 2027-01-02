@@ -14,6 +14,7 @@ import {
 import { ConnectTab } from "./ConnectTab";
 import { VariablesTab } from "./VariablesTab";
 import { CloseIcon } from "./brand/icons";
+import { Badge } from "./ui/Badge";
 import { IconButton } from "./ui/IconButton";
 import { TabPanel, Tabs, type TabItem } from "./ui/Tabs";
 import { DeploymentsTab } from "./deployments/DeploymentsTab";
@@ -47,6 +48,8 @@ export type PanelTab = "deployments" | "logs" | "env" | "settings" | "connection
 
 interface ServiceDetailsPanelProps {
   service: Service | null;
+  // The user is a viewer: everything is shown, nothing can be changed.
+  readOnly: boolean;
   isOpen: boolean;
   onClose: () => void;
   // A click on the backdrop over another canvas node opens that node's
@@ -81,7 +84,7 @@ interface ServiceDetailsPanelProps {
   onRenamed?: (id: string, name: string) => void;
 }
 
-export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService, leaveRef, onDeleted, onDeleteFailed, connectedNames = [], announcement = "", projectId, initialTab, presetDetect, onDeploymentsChanged, liveKey = "", onConverted, onRenamed }: ServiceDetailsPanelProps) {
+export function ServiceDetailsPanel({ service, readOnly, isOpen, onClose, onSwitchService, leaveRef, onDeleted, onDeleteFailed, connectedNames = [], announcement = "", projectId, initialTab, presetDetect, onDeploymentsChanged, liveKey = "", onConverted, onRenamed }: ServiceDetailsPanelProps) {
   // The service converted in this panel: its banner stays to offer Deploy.
   const [convertedId, setConvertedId] = useState<string | null>(null);
   // PROD-G3: no Deploy for a nodejs/nextjs/react service until it is
@@ -338,7 +341,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService,
           discard?.go();
         }}
       />
-      {open && deleteOpen && (
+      {open && deleteOpen && !readOnly && (
         <DeleteServiceDialog
           key={service.id}
           service={service}
@@ -380,6 +383,8 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService,
         ];
     // Choosing the newest follows it again; an older one stays open whatever
     // is deployed meanwhile (F4).
+    // Another role starts a tab again: a shown value or an open form goes.
+    const tabKey = `${service.id}-${readOnly}`;
     const pickLog = (id: string) => setChosenLogId(id === own[0]?.id ? null : id);
 
     return (
@@ -391,10 +396,11 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService,
           <h2 id="svc-panel-title" title={service.name} style={{ margin: 0, minWidth: 0, fontSize: fontSize.xl, fontWeight: weight.semibold, lineHeight: 1.35, letterSpacing: "-0.01em", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{service.name}</h2>
           <span className="sr-only">{typeLabel}</span>
           {status && <StatusBadge variant="dot" tone={status.tone} label={status.label} style={{ flexShrink: 0, marginLeft: 4 }} />}
+          {readOnly && <Badge style={{ flexShrink: 0 }}>View only</Badge>}
           <IconButton label="Close panel" tooltipSide="bottom" icon={<CloseIcon />} data-autofocus onClick={() => leave(onClose)} style={{ marginLeft: "auto" }} />
         </div>
 
-        {(isLegacyBuildType(service.serviceType) || convertedId === service.id) && (
+        {!readOnly && (isLegacyBuildType(service.serviceType) || convertedId === service.id) && (
           <ConvertBanner
             key={service.id}
             service={service}
@@ -427,6 +433,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService,
               starting={startingFor === service.id}
               blocked={deployBlocked}
               noRepo={noRepo}
+              readOnly={readOnly}
               onDeploy={() => void triggerDeploy()}
               onRetry={() => {
                 setLoadError(null);
@@ -441,17 +448,18 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService,
               portAction={portAction}
             />
           ) : activeTab === "env" ? (
-            <VariablesTab key={service.id} serviceId={service.id} serviceType={service.serviceType} projectId={projectId} onDirtyChange={setSettingsDirty} />
+            <VariablesTab key={tabKey} viewOnly={readOnly} serviceId={service.id} serviceType={service.serviceType} projectId={projectId} onDirtyChange={setSettingsDirty} />
           ) : activeTab === "settings" ? (
             <ServiceSettingsTab
-              key={service.id}
+              key={tabKey}
+              viewOnly={readOnly}
               projectId={projectId}
               service={service}
               latestBuildInfo={own.find((d) => d.buildInfo)?.buildInfo}
               publicUrl={liveDeployment?.runtimeUrl ?? null}
               initialPreview={presetDetect ?? null}
               onRenamed={onRenamed}
-              onDelete={() => setDeleteOpen(true)}
+              onDelete={readOnly ? undefined : () => setDeleteOpen(true)}
               onDirtyChange={setSettingsDirty}
               deployments={own}
               onLeave={leave}
@@ -459,7 +467,7 @@ export function ServiceDetailsPanel({ service, isOpen, onClose, onSwitchService,
               onSlugRenamed={(oldSlug) => setRenames((prev) => ({ ...prev, [service.id]: noteRename(prev[service.id], oldSlug, loaded ? own : null, Date.now()) }))}
             />
           ) : activeTab === "connection" ? (
-            <ConnectTab key={service.id} serviceId={service.id} deployments={own} loading={loading} />
+            <ConnectTab key={tabKey} viewOnly={readOnly} serviceId={service.id} deployments={own} loading={loading} />
           ) : (
             <LogsTab key={service.id} deployments={own} loaded={loaded} shownId={shownLogId(chosenLogId, own)} onPick={pickLog} serviceType={service.serviceType} branch={repoBranch} />
           )}

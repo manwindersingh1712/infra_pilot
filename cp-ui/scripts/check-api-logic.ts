@@ -11,6 +11,7 @@ import "./checks/github.ts";
 import "./checks/variablesLogs.ts";
 import "./checks/canvasFixes.ts";
 import "./checks/containerState.ts";
+import "./checks/workspaces.ts";
 import { readFileSync } from "node:fs";
 import { refreshSession, withStorageLock, type RefreshCallResult, type RefreshDeps } from "../src/lib/refresh.ts";
 import { isValidProjectName, projectNameTooLong } from "../src/lib/projectName.ts";
@@ -96,7 +97,7 @@ await check("humanizeApiError status fallbacks", () => {
 });
 
 await check("humanizeApiError tolerates sentences and never leaks raw JSON", () => {
-  assert.equal(humanizeApiError(new ApiError(404, "Project not found")), "That project no longer exists.");
+  assert.equal(humanizeApiError(new ApiError(404, "Project not found")), "That project no longer exists, or you no longer have access to it.");
   assert.equal(humanizeApiError(new ApiError(409, "Connection already exists")), "Connection already exists");
   assert.equal(humanizeApiError(new ApiError(401, "invalid_credentials")), "Invalid email or password.");
   assert.ok(!humanizeApiError(new ApiError(418, "teapot_code")).includes("teapot_code"));

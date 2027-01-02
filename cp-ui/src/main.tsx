@@ -4,9 +4,12 @@ import './index.css'
 import App from './App.tsx'
 import { installHistoryGuard } from './hooks/useUnsavedGuard.ts'
 import { captureGitHubCallback } from './lib/githubCallback.ts'
+import { captureInvite } from './lib/invite.ts'
 import { cssVars } from './lib/theme.ts'
 
-// Before the router reads the address: GitHub's code must not stay in it.
+// Before the router reads the address: neither an invite's token nor GitHub's
+// code may stay in it.
+captureInvite()
 captureGitHubCallback()
 
 // Before the router's own listener, which must not see an undone Back.

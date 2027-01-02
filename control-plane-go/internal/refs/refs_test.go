@@ -117,3 +117,15 @@ func TestIsPure(t *testing.T) {
 		}
 	}
 }
+
+func TestRename(t *testing.T) {
+	for _, c := range [][2]string{
+		{"plain", "plain"},
+		{"${{db.X}}", "${{pg.X}}"},
+		{"a ${{ db.X }}${{db.Y.Z}} ${{dbx.X}} ${{shared.db}} ${{api.db}} db.X ${{db}} $${{db.Q}}", "a ${{ pg.X }}${{pg.Y.Z}} ${{dbx.X}} ${{shared.db}} ${{api.db}} db.X ${{db}} $${{pg.Q}}"},
+	} {
+		if got := Rename(c[0], "db", "pg"); got != c[1] {
+			t.Errorf("Rename(%q) = %q, want %q", c[0], got, c[1])
+		}
+	}
+}

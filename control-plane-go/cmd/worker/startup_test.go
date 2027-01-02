@@ -1044,7 +1044,7 @@ func TestNewBuilderPoolWiresTheConfig(t *testing.T) {
 	if p.Gauge(2); n != 2 {
 		t.Fatal("gauge not wired")
 	}
-	scope := build.BuilderScope("p1", "s1", nil)
+	scope := build.BuilderScope("p1", "s1", 0)
 	if got := p.Name(scope); got != build.BuilderName("b1", "stabc", nameKey, scope) || !strings.HasPrefix(got, "b1-stabc-") {
 		t.Fatalf("name %q", got)
 	}

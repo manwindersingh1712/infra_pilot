@@ -223,8 +223,8 @@ func (s *Store) RenameService(ctx context.Context, id, name string) (Service, er
 }
 
 // RenameServiceIf is RenameService that first calls newSlug, when the slug
-// changes, with the row locked; its error stops the rename.
-func (s *Store) RenameServiceIf(ctx context.Context, id, name string, newSlug func(tx *Store) error) (Service, error) {
+// changes from old to slug, with the row locked; its error stops the rename.
+func (s *Store) RenameServiceIf(ctx context.Context, id, name string, newSlug func(tx *Store, old, slug string) error) (Service, error) {
 	var out Service
 	err := s.InTx(ctx, func(tx *Store) error {
 		var stored string
@@ -240,7 +240,7 @@ func (s *Store) RenameServiceIf(ctx context.Context, id, name string, newSlug fu
 			}
 			slug = base
 			if newSlug != nil {
-				if err := newSlug(tx); err != nil {
+				if err := newSlug(tx, stored, slug); err != nil {
 					return err
 				}
 			}

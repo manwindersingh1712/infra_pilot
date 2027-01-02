@@ -241,9 +241,11 @@ services:
       # Root-equivalent access to the host's Docker (spec §12, roadmap Phase 6 fixes this).
       - /var/run/docker.sock:/var/run/docker.sock
       - nginx_routes:/routes
-      # buildx keeps its builder list here; without it a recreated worker
-      # cannot remove the builders the old one left (one per project, or per
-      # service shared on its own; see BUILDER_IDLE and BUILDER_MAX).
+      # buildx keeps its builder list here; with it a recreated worker takes
+      # over the builders the old one left, with their caches (one per
+      # project, or per service someone was ever a member of on its own; see
+      # BUILDER_IDLE and BUILDER_MAX). Without it, it would remove their
+      # containers and volumes at startup and build cold.
       - worker_docker_config:/root/.docker
       # Clones live here. `docker buildx build` streams the context through
       # the CLI, so a container-local path is fine.

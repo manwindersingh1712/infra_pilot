@@ -364,14 +364,18 @@ func (a *Activities) BuildImage(ctx context.Context, in BuildInput) (BuildOutput
 			return BuildOutput{}, err
 		}
 	}
-	// The builder this build runs on: its project's, or its own when someone
-	// has a member grant on this service alone. Read in this attempt, never
-	// an activity input: a grant changed since the deploy was queued counts.
-	grants, err := a.Store.ServiceMemberGrantIDs(ctx, job.ServiceID)
+	// The builder this build runs on: its project's, or its own once anyone
+	// was ever given member access to this service alone (its build epoch,
+	// which the database raises with every change of those people and never
+	// lowers; a viewer's grant does not count). Read in
+	// this attempt, never an activity input: a grant changed since the
+	// deploy was queued counts, and one that ended does not bring the
+	// service back beside the project.
+	workspaceID, epoch, err := a.Store.BuildScope(ctx, job.ServiceID)
 	if err != nil {
 		return BuildOutput{}, err
 	}
-	scope := build.BuilderScope(job.ProjectID, job.ServiceID, grants)
+	scope := build.BuilderScope(job.ProjectID, job.ServiceID, epoch)
 	stop := keepAlive(ctx, 20*time.Second, "building")
 	defer stop()
 
@@ -418,7 +422,7 @@ func (a *Activities) BuildImage(ctx context.Context, in BuildInput) (BuildOutput
 		// scrubbed, not in the secrets-hash); the builder adds the commit it
 		// checked out under VarGitCommitSha.
 		SystemEnv: a.systemVars(ctx, job), CommitShaEnv: VarGitCommitSha, ScrubValues: refScrub,
-		Log: sink, BuilderScope: scope,
+		Log: sink, BuilderScope: scope, BuilderWorkspace: workspaceID,
 		// Plan 5: from this attempt's GetJob, checked for a live installation
 		// of the project's owner; never from the workflow's job.
 		GithubInstallationID: job.GithubInstallationID, GithubRepoID: job.GithubRepoID,

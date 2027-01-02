@@ -72,8 +72,65 @@ func (s *Server) startGitHubSignIn(w http.ResponseWriter, r *http.Request) {
 	s.beginGitHubSignIn(w, r, stateSignIn)
 }
 
+// startGitHubSignInLink is POST /github/signin/start {password}. It is where
+// the account's password is asked: the state it issues, bound to this user
+// and usable once within 10 minutes, is the proof of it, so POST
+// /github/signin asks for none. An account made with GitHub has no password
+// and GitHub is its only way in: it cannot be given another GitHub user (409
+// github_signin_only), or whoever holds its session could lock its owner out
+// for ever.
 func (s *Server) startGitHubSignInLink(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Password string `json:"password"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeDecodeError(w, err, "invalid_request")
+		return
+	}
+	has, ok := s.passwordConfirmed(w, r, body.Password)
+	if !ok {
+		return
+	}
+	if !has {
+		writeError(w, http.StatusConflict, "github_signin_only")
+		return
+	}
 	s.beginGitHubSignIn(w, r, stateSignInLink(userID(r)))
+}
+
+// passwordConfirmed is what turning GitHub sign-in on or off asks of an
+// account with a password: the current one. A stolen session alone must not
+// add a second way in that outlives it, or take the owner's away. ok is
+// false when it wrote the answer: 403 password_required for a request
+// without one, before anything is taken from the address's login bucket, and
+// for one that is checked (one bcrypt comparison, one token of that bucket)
+// 403 password_wrong or 429. has is false, and ok true, for an account
+// without a password (made with GitHub): nothing is asked or taken, and the
+// caller decides. The password is never logged.
+func (s *Server) passwordConfirmed(w http.ResponseWriter, r *http.Request, password string) (has, ok bool) {
+	hash, has, err := s.Store.UserPassword(r.Context(), userID(r))
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return false, false
+	case err != nil:
+		s.internalError(w, r, err)
+		return false, false
+	case !has:
+		return false, true
+	case password == "":
+		writeError(w, http.StatusForbidden, "password_required")
+		return true, false
+	}
+	if ok, wait := s.authLimit.take(requestClientKey(r, s.authLimit.trusted)); !ok {
+		writeRetryAfter(w, wait)
+		return true, false
+	}
+	if !auth.CheckPassword(hash, password) {
+		writeError(w, http.StatusForbidden, "password_wrong")
+		return true, false
+	}
+	return true, true
 }
 
 type githubSignInFinish struct {
@@ -82,6 +139,9 @@ type githubSignInFinish struct {
 	Verifier string `json:"verifier"`
 	// The caller's own session, kept when a change ends the others.
 	RefreshToken string `json:"refreshToken"`
+	// Not read: POST /github/signin/start checks the password, and pages
+	// loaded before that still send it here.
+	Password string `json:"password"`
 }
 
 // endGitHubSignIn reads {code, state, verifier}, uses the state up and
@@ -278,7 +338,10 @@ func (s *Server) insertGitHubUser(ctx context.Context, acct newGitHubAccount) (s
 }
 
 // linkGitHubSignIn is POST /github/signin: the signed-in user lets their
-// GitHub user sign in to this account.
+// GitHub user sign in to this account. The state, which only POST
+// /github/signin/start issues and only after the password, is what allows
+// it. An account without a password keeps the GitHub user it has (409
+// github_signin_only for another one, whatever state is shown).
 func (s *Server) linkGitHubSignIn(w http.ResponseWriter, r *http.Request) {
 	uid := userID(r)
 	ctx, cancel, tok, in, ok := s.endGitHubSignIn(w, r, stateSignInLink(uid))
@@ -295,6 +358,9 @@ func (s *Server) linkGitHubSignIn(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrConflict):
 		writeError(w, http.StatusConflict, "github_signin_taken")
 		return
+	case errors.Is(err, store.ErrGithubSignInOnly):
+		writeError(w, http.StatusConflict, "github_signin_only")
+		return
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
@@ -306,15 +372,22 @@ func (s *Server) linkGitHubSignIn(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"signInLogin": login})
 }
 
-// unlinkGitHubSignIn is DELETE /github/signin. It ends the account's other
-// sessions, which the GitHub user may have; the optional {refreshToken} names
-// the caller's own, which stays.
+// unlinkGitHubSignIn is DELETE /github/signin {password, refreshToken?}. It
+// asks for the account's password like turning it on (passwordConfirmed): a
+// stolen session must not take the owner's way in away. It ends the
+// account's other sessions, which the GitHub user may have; the optional
+// refreshToken names the caller's own, which stays. An account without a
+// password is 409 github_signin_only.
 func (s *Server) unlinkGitHubSignIn(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		Password     string `json:"password"`
 		RefreshToken string `json:"refreshToken"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeDecodeError(w, err, "invalid_request")
+		return
+	}
+	if _, ok := s.passwordConfirmed(w, r, body.Password); !ok {
 		return
 	}
 	switch err := s.Store.ClearGithubSignIn(r.Context(), userID(r), auth.HashRefreshToken(body.RefreshToken)); {

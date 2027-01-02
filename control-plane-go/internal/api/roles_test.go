@@ -97,7 +97,7 @@ func newRoleHarness(t *testing.T) *roleHarness {
 
 func (h *roleHarness) newUser() (id, tok string) {
 	h.t.Helper()
-	u, err := h.st.CreateUser(context.Background(), cuid.New()+"@test.local", "h", nil)
+	u, err := h.st.CreateUser(context.Background(), cuid.New()+"@test.local", ghPasswordHash(), nil)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -288,9 +288,9 @@ var roleCases = []roleCase{
 	{pattern: "DELETE /github/installations/{installationId}", level: store.LevelWorkspace, min: store.RoleAdmin, ok: 204},
 	{pattern: "GET /github/repos", query: "installationId={n}", level: store.LevelWorkspace, min: store.RoleMember, ok: 200},
 	{pattern: "GET /github/repos/{repoId}/branches", query: "installationId={n}", level: store.LevelWorkspace, min: store.RoleMember, ok: 200},
-	{pattern: "POST /github/signin/start", ok: 200},
+	{pattern: "POST /github/signin/start", body: body(obj{"password": ghPassword}), ok: 200},
 	{pattern: "POST /github/signin", body: body(obj{"code": "x", "state": "y", "verifier": "z"}), ok: 400},
-	{pattern: "DELETE /github/signin", body: body(obj{}), ok: 204},
+	{pattern: "DELETE /github/signin", body: body(obj{"password": ghPassword}), ok: 204},
 
 	{pattern: "GET /deployments/{id}", path: depPath, level: store.LevelDeployment, min: store.RoleViewer, ok: 200},
 	{pattern: "GET /logs/deployments/{id}", path: depPath, level: store.LevelDeployment, min: store.RoleViewer, ok: 200},

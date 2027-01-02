@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -29,7 +30,7 @@ func (g *ghHarness) post(path, tok string, body any) *httptest.ResponseRecorder 
 
 func (g *ghHarness) start(path, tok string) githubSignInStart {
 	g.t.Helper()
-	rec := g.post(path, tok, map[string]any{})
+	rec := g.post(path, tok, map[string]any{"password": ghPassword})
 	expectStatus(g.t, rec, 200)
 	return decode[githubSignInStart](g.t, rec)
 }
@@ -174,7 +175,7 @@ func TestGithubSignInTurnOnAndOff(t *testing.T) {
 	ctx := context.Background()
 	uid, tok := g.user("a@x.co")
 	_, other := g.user("b@x.co")
-	if s := g.do("GET", "/github/status", tok, nil).Body.String(); !strings.Contains(s, `"signInLogin":null`) {
+	if s := g.do("GET", "/github/status", tok, nil).Body.String(); !strings.Contains(s, `"signInLogin":null`) || !strings.Contains(s, `"hasPassword":true`) {
 		t.Fatal(s)
 	}
 	// Connecting repositories does not turn it on.
@@ -196,8 +197,18 @@ func TestGithubSignInTurnOnAndOff(t *testing.T) {
 		t.Fatalf("signed in as %s", got)
 	}
 
-	expectStatus(t, g.do("DELETE", "/github/signin", tok, nil), http.StatusNoContent)
-	expectStatus(t, g.do("DELETE", "/github/signin", tok, nil), http.StatusNoContent)
+	// Turning it off asks for the password too: a stolen session alone
+	// must not take the owner's way in away.
+	const wrong = "not-the-password-7e1b" // gitleaks:allow
+	expectError(t, g.do("DELETE", "/github/signin", tok, nil), 403, "password_required")
+	expectError(t, g.do("DELETE", "/github/signin", tok, map[string]string{"password": ""}), 403, "password_required")
+	expectError(t, g.do("DELETE", "/github/signin", tok, map[string]string{"password": wrong}), 403, "password_wrong")
+	if u, err := g.st.GetUserByGithubID(ctx, ghUserID); err != nil || u.ID != uid {
+		t.Fatalf("turned off without the password: %v", err)
+	}
+	off := map[string]string{"password": ghPassword}
+	expectStatus(t, g.do("DELETE", "/github/signin", tok, off), http.StatusNoContent)
+	expectStatus(t, g.do("DELETE", "/github/signin", tok, off), http.StatusNoContent)
 	rec = g.signUp() // now an unknown GitHub user: a new account
 	expectStatus(t, rec, 200)
 	if got := decode[authResponse](t, rec).User.ID; got == uid {
@@ -268,7 +279,7 @@ func TestGithubSignInOffEndsOtherSessions(t *testing.T) {
 	own.RefreshToken = refresh(own.RefreshToken, 200)
 
 	theirs = github()
-	rec = g.do("DELETE", "/github/signin", own.Token, map[string]string{"refreshToken": own.RefreshToken})
+	rec = g.do("DELETE", "/github/signin", own.Token, map[string]string{"refreshToken": own.RefreshToken, "password": "password1"})
 	expectStatus(t, rec, http.StatusNoContent)
 	refresh(theirs, 401)
 	refresh(own.RefreshToken, 200)
@@ -302,5 +313,123 @@ func TestGithubSignInRateLimited(t *testing.T) {
 		if want := map[bool]int{true: 200, false: 429}[i < githubSignInBurst]; rec.Code != want {
 			t.Fatalf("request %d: %d", i, rec.Code)
 		}
+	}
+}
+
+// Turning sign-in on asks an account with a password for it once, when it
+// starts: the state that start issues is the proof, so the second step asks
+// for none. A request without a password is answered before anything is
+// taken from the login bucket; each password that is checked takes from it;
+// the password is never logged.
+func TestGithubSignInTurnOnNeedsThePassword(t *testing.T) {
+	var buf bytes.Buffer
+	g := newGithubHarness(t, func(d *Deps) {
+		d.Log = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		d.AuthBurst = 6
+	})
+	ctx := context.Background()
+	uid, tok := g.user("a@x.co")
+	const wrong = "not-the-password-51c2" // gitleaks:allow
+	for _, c := range []struct {
+		body any
+		code string
+	}{
+		{map[string]any{}, "password_required"},
+		{map[string]any{"password": ""}, "password_required"},
+		{map[string]any{"password": wrong}, "password_wrong"},
+	} {
+		expectError(t, g.post("/github/signin/start", tok, c.body), 403, c.code)
+	}
+	expectError(t, g.post("/github/signin/start", tok, map[string]any{"password": 7}), 400, "invalid_request")
+
+	// The second step needs the state and no password; one that an older
+	// page still sends is not looked at.
+	expectError(t, g.post("/github/signin", tok, map[string]any{"code": ghCode, "state": "made-up", "verifier": "v", "password": ghPassword}), 400, "github_state_invalid")
+	g.noGitHubCall()
+	if _, err := g.st.GetUserByGithubID(ctx, ghUserID); err == nil {
+		t.Fatal("sign-in was turned on without a state")
+	}
+	b := finishBody(g.start("/github/signin/start", tok))
+	if _, has := b["password"]; has {
+		t.Fatal("the test sends a password at the second step")
+	}
+	expectStatus(t, g.post("/github/signin", tok, b), 200)
+	if u, err := g.st.GetUserByGithubID(ctx, ghUserID); err != nil || u.ID != uid {
+		t.Fatalf("not turned on: %v", err)
+	}
+	b = finishBody(g.start("/github/signin/start", tok))
+	b["password"] = wrong
+	expectStatus(t, g.post("/github/signin", tok, b), 200)
+
+	// A request without a password takes nothing from the address's login
+	// bucket; a password that is checked does, and a login shares the bucket.
+	g2 := newGithubHarness(t, func(d *Deps) { d.AuthBurst = 2 })
+	_, tok2 := g2.user("c@x.co")
+	from := func(method, path string, tok string, body string) *httptest.ResponseRecorder {
+		return g2.doFrom("203.0.113.240:1", method, path, tok, strings.NewReader(body), nil)
+	}
+	for range 5 {
+		expectError(t, from("POST", "/github/signin/start", tok2, `{}`), 403, "password_required")
+		expectError(t, from("DELETE", "/github/signin", tok2, `{}`), 403, "password_required")
+	}
+	expectError(t, from("POST", "/github/signin/start", tok2, `{"password":"`+wrong+`"}`), 403, "password_wrong")
+	st := from("POST", "/github/signin/start", tok2, `{"password":"`+ghPassword+`"}`)
+	expectStatus(t, st, 200)
+	// The second step checks no password, so it takes nothing either.
+	fin, err := json.Marshal(finishBody(decode[githubSignInStart](t, st)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, from("POST", "/github/signin", tok2, string(fin)), 200)
+	rec := from("POST", "/github/signin/start", tok2, `{"password":"`+ghPassword+`"}`)
+	if rec.Code != 429 || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("third check: %d %s", rec.Code, rec.Body)
+	}
+	expectStatus(t, from("DELETE", "/github/signin", tok2, `{"password":"`+ghPassword+`"}`), 429)
+	expectStatus(t, from("POST", "/auth/login", "", `{"email":"c@x.co","password":"`+ghPassword+`"}`), 429)
+	expectError(t, from("POST", "/github/signin/start", tok2, `{}`), 403, "password_required") // still answered
+
+	if logs := buf.String(); strings.Contains(logs, wrong) || strings.Contains(logs, ghPassword) {
+		t.Fatalf("a password was logged:\n%s", logs)
+	}
+}
+
+// An account made through GitHub has no password: GitHub is its only way in,
+// so nobody holding its session may give it another GitHub user (the owner
+// would be locked out for ever) or turn it off. The same GitHub user again is
+// fine.
+func TestGithubOnlyAccountKeepsItsGithubUser(t *testing.T) {
+	g := newGithubHarness(t, func(d *Deps) { d.AuthBurst = 1 })
+	ctx := context.Background()
+	rec := g.signUp()
+	expectStatus(t, rec, 200)
+	made := decode[authResponse](t, rec)
+	if s := g.do("GET", "/github/status", made.Token, nil).Body.String(); !strings.Contains(s, `"hasPassword":false`) {
+		t.Fatal(s)
+	}
+	for range 3 { // answered before anything is taken from the login bucket
+		for _, body := range []string{`{}`, `{"password":"password1"}`} {
+			expectError(t, g.doFrom("203.0.113.241:1", "POST", "/github/signin/start", made.Token, strings.NewReader(body), nil), 409, "github_signin_only")
+			expectError(t, g.doFrom("203.0.113.241:1", "DELETE", "/github/signin", made.Token, strings.NewReader(body), nil), 409, "github_signin_only")
+		}
+	}
+
+	// A state issued while the account still had a password (none can be
+	// issued now) does not replace the GitHub user either.
+	g = newGithubHarness(t)
+	uid, tok := g.user("a@x.co")
+	expectStatus(t, g.turnOn(tok), 200)
+	same, other := g.start("/github/signin/start", tok), g.start("/github/signin/start", tok)
+	if _, err := pool.Exec(ctx, `UPDATE "User" SET "hasPassword" = false WHERE "id" = $1`, uid); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, g.post("/github/signin", tok, finishBody(same)), 200) // the same GitHub user again
+	g.gh.set("/user", 200, nil, `{"id":3001,"login":"second"}`)
+	expectError(t, g.post("/github/signin", tok, finishBody(other)), 409, "github_signin_only")
+	if u, err := g.st.GetUserByGithubID(ctx, ghUserID); err != nil || u.ID != uid {
+		t.Fatalf("the GitHub user was replaced: %v", err)
+	}
+	if _, err := g.st.GetUserByGithubID(ctx, 3001); err == nil {
+		t.Fatal("another GitHub user signs in to the account")
 	}
 }

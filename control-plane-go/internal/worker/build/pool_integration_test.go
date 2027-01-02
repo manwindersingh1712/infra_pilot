@@ -34,8 +34,12 @@ var cacheSeen = regexp.MustCompile(`(?m)^#\d+ [\d.]+ (CACHE_(?:EMPTY|SEEN=[a-z0-
 // TestBuildersApartRealBuildx is the proof with real buildx and BuildKit:
 // what one build leaves in a Dockerfile cache mount is visible to the next
 // build of the same scope (the control) and to no build of another project,
-// of a service shared on its own, or of that service after its set of member
-// grants changed. It also runs the cap and both sweeps against real builders.
+// of a service shared on its own, or of that service after the people it is
+// shared with changed. A service that was shared and no longer is keeps a
+// builder of its own: it does not see the project's cache mount, and the
+// project does not see its. It also runs the cap, the idle sweep and a
+// restart (adoption, and the removal of what no builder owns) against real
+// builders.
 func TestBuildersApartRealBuildx(t *testing.T) {
 	if testing.Short() {
 		t.Skip("needs docker buildx")
@@ -108,7 +112,7 @@ func TestBuildersApartRealBuildx(t *testing.T) {
 	// returns what the cache mount held.
 	build := func(scope, runID string) (builder, saw string) {
 		t.Helper()
-		name, release, err := p.Acquire(ctx, scope, nil)
+		name, release, err := p.Acquire(ctx, workspaceOf(scope), scope, nil)
 		if err != nil {
 			t.Fatalf("%s: %v", runID, err)
 		}
@@ -127,11 +131,12 @@ func TestBuildersApartRealBuildx(t *testing.T) {
 		return name, m[1]
 	}
 
-	projectA := BuilderScope("project-a", "svc-1", nil)
-	projectB := BuilderScope("project-b", "svc-3", nil)
-	shared := BuilderScope("project-a", "svc-1", []string{"grant-1"})
-	regranted := BuilderScope("project-a", "svc-1", []string{"grant-1", "grant-2"})
-	revoked := BuilderScope("project-a", "svc-1", []string{"grant-2"})
+	projectA := BuilderScope("project-a", "svc-1", 0)
+	projectB := BuilderScope("project-b", "svc-3", 0)
+	sibling := BuilderScope("project-a", "svc-2", 0)
+	shared := BuilderScope("project-a", "svc-1", 1)    // svc-1 after its first grant
+	regranted := BuilderScope("project-a", "svc-1", 2) // a second person
+	unshared := BuilderScope("project-a", "svc-1", 4)  // both removed: nobody has a grant on it now
 
 	// Control: two services of one project share the project's builder, and
 	// the second build reads the first one's cache mount.
@@ -139,7 +144,7 @@ func TestBuildersApartRealBuildx(t *testing.T) {
 	if saw != "CACHE_EMPTY" {
 		t.Fatalf("first build of project A: %s", saw)
 	}
-	if again, saw := build(BuilderScope("project-a", "svc-2", nil), "a-second"); again != builderA || saw != "CACHE_SEEN=a-first" {
+	if again, saw := build(sibling, "a-second"); again != builderA || saw != "CACHE_SEEN=a-first" {
 		t.Fatalf("control failed: the probe cannot see a shared cache mount (%s on %s)", saw, again)
 	}
 	// Another project.
@@ -153,7 +158,7 @@ func TestBuildersApartRealBuildx(t *testing.T) {
 	}
 	// Its sibling (the project's builder) sees the project's cache, never
 	// what the shared service's build left.
-	if _, saw := build(BuilderScope("project-a", "svc-2", nil), "a-third"); saw != "CACHE_SEEN=a-second" {
+	if _, saw := build(sibling, "a-third"); saw != "CACHE_SEEN=a-second" {
 		t.Fatalf("the sibling service: %s", saw)
 	}
 	if _, saw := build(shared, "shared-second"); saw != "CACHE_SEEN=shared-first" {
@@ -162,21 +167,30 @@ func TestBuildersApartRealBuildx(t *testing.T) {
 	if got := own(); len(got) != 3 || gauge != 3 {
 		t.Fatalf("builders %q, gauge %d", got, gauge)
 	}
-	// A changed set of grants starts from an empty cache, and so does the
-	// set after a person was removed.
+	// A changed set of people starts from an empty cache.
 	builderRegranted, saw := build(regranted, "regranted")
 	if builderRegranted == builderShared || saw != "CACHE_EMPTY" {
-		t.Fatalf("a changed grant set saw the old cache mount: %s", saw)
+		t.Fatalf("a changed set of people saw the old cache mount: %s", saw)
 	}
-	// The fifth builder: BUILDER_MAX is 4, so the longest idle one (project
-	// B's) goes, with its state.
+	// Everyone's access to the service ended. Its next build (a deployment
+	// one of them queued, or the settings they left) still runs on a builder
+	// of its own: it sees neither the project's cache mount nor what the
+	// service's earlier builds left. It is the fifth builder: BUILDER_MAX is
+	// 4, so the longest idle one (project B's) goes, with its state.
 	builderB := p.Name(projectB)
-	builderRevoked, saw := build(revoked, "revoked")
-	if builderRevoked == builderRegranted || builderRevoked == builderShared || saw != "CACHE_EMPTY" {
-		t.Fatalf("after a removed grant: %s", saw)
+	builderUnshared, saw := build(unshared, "unshared-first")
+	if builderUnshared == builderA || builderUnshared == builderRegranted || builderUnshared == builderShared || saw != "CACHE_EMPTY" {
+		t.Fatalf("the service that is no longer shared: %s on %s (the project's builder is %s)", saw, builderUnshared, builderA)
 	}
 	if got := own(); len(got) != 4 || gauge != 4 || strings.Contains(strings.Join(got, " "), builderB) || strings.Contains(leftovers(), builderB) {
 		t.Fatalf("cap: builders %q, gauge %d, leftovers:\n%s", got, gauge, leftovers())
+	}
+	// And the project does not see what that build left in the cache mount.
+	if again, saw := build(sibling, "a-fourth"); again != builderA || saw != "CACHE_SEEN=a-third" {
+		t.Fatalf("the project after the unshared service's build: %s on %s", saw, again)
+	}
+	if again, saw := build(unshared, "unshared-second"); again != builderUnshared || saw != "CACHE_SEEN=unshared-first" {
+		t.Fatalf("the unshared service's own cache: %s on %s", saw, again)
 	}
 	// Project B again: a new builder, nothing left of "b-first".
 	if _, saw := build(projectB, "b-second"); saw != "CACHE_EMPTY" {
@@ -185,7 +199,7 @@ func TestBuildersApartRealBuildx(t *testing.T) {
 
 	// Idle: a held builder stays, the others go with their containers and
 	// volumes.
-	held, release, err := p.Acquire(ctx, projectB, nil)
+	held, release, err := p.Acquire(ctx, workspaceOf(projectB), projectB, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,19 +209,56 @@ func TestBuildersApartRealBuildx(t *testing.T) {
 		t.Fatalf("idle sweep: builders %q, gauge %d", got, gauge)
 	}
 	release()
-	// Startup of a new worker on this stack: it knows none, so the one the
-	// dead worker left is removed. Another stack's is not.
+	// A worker restarts on this stack: it adopts the builder the old one
+	// left, with its cache. Another stack's is not its own.
 	foreign := BuilderName(itestBuilderPrefix, stack+"x", key, projectA)
 	if ownBuilder(itestBuilderPrefix, stack, foreign) {
 		t.Fatal("another stack's builder counts as own")
 	}
-	if err := newTestPool().SweepUnknown(ctx); err != nil {
+	p = newTestPool()
+	p.Gauge = func(n int) { gauge = n }
+	if err := p.Adopt(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := own(); len(got) != 0 || leftovers() != "" {
-		t.Fatalf("startup sweep: builders %q, leftovers:\n%s", got, leftovers())
+	if got := own(); len(got) != 1 || got[0] != held || gauge != 1 {
+		t.Fatalf("adoption: builders %q, gauge %d", got, gauge)
+	}
+	if again, saw := build(projectB, "b-third"); again != held || saw != "CACHE_SEEN=b-second" {
+		t.Fatalf("the adopted builder lost its cache: %s on %s", saw, again)
+	}
+	// It idles out like any other.
+	p.now = func() time.Time { return time.Now().Add(DefaultBuilderIdle + time.Minute) }
+	p.SweepIdle(ctx)
+	if got := own(); len(got) != 0 || gauge != 0 || leftovers() != "" {
+		t.Fatalf("idle sweep of the adopted builder: builders %q, leftovers:\n%s", got, leftovers())
+	}
+	// A builder buildx forgot (its record is gone, its BuildKit container
+	// and state volume are not) is nobody's: the next start removes both,
+	// and leaves a listed builder's alone.
+	p.now = nil
+	kept, _ := build(projectA, "kept")
+	lost, _ := build(projectB, "lost")
+	if _, err := r.Run(ctx, "", "docker", "buildx", "rm", "--keep-daemon", "--keep-state", lost); err != nil {
+		t.Fatal(err)
+	}
+	if left := leftovers(); !strings.Contains(left, nodePrefix+lost+"0") || !strings.Contains(left, nodePrefix+lost+"0_state") {
+		t.Fatalf("the test did not leave a container and a volume behind:\n%s", left)
+	}
+	p = newTestPool()
+	if err := p.Adopt(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if left := leftovers(); strings.Contains(left, lost) || !strings.Contains(left, nodePrefix+kept+"0") || !strings.Contains(left, nodePrefix+kept+"0_state") {
+		t.Fatalf("after the restart:\n%s", left)
+	}
+	if got := own(); len(got) != 1 || got[0] != kept {
+		t.Fatalf("after the restart: builders %q", got)
 	}
 }
+
+// workspaceOf gives each scope of the test a workspace of its own: the share
+// of one workspace is not what this test is about.
+func workspaceOf(scope string) string { return "ws-" + scope }
 
 type testWriter struct{ t *testing.T }
 

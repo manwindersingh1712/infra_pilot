@@ -62,9 +62,11 @@ type Spec struct {
 	// BuildEnv value holds on its own. Never passed to the build.
 	ScrubValues []string
 	// BuilderScope is what this build may share a BuildKit builder with
-	// (BuilderScope(): its project, or the service alone when it has
-	// service-level member grants). Required.
-	BuilderScope string
+	// (BuilderScope(): its project, or the service alone once someone was
+	// ever given member access to it on its own). BuilderWorkspace is the workspace of the project:
+	// one workspace holds only its share of the builders. Both required.
+	BuilderScope     string
+	BuilderWorkspace string
 
 	// GithubRepoID links the service to a GitHub repository (Plan 5, 0: not
 	// linked) and GithubInstallationID is the installation to read it
@@ -761,14 +763,14 @@ func (b Builder) BuildAndPush(ctx context.Context, s Spec) (_ BuildResult, retEr
 	}
 	// The builder of this build's scope, held until the build ended so the
 	// pool never removes it meanwhile. b is a copy: Name is this build's.
-	if s.BuilderScope == "" {
-		s.BuilderScope = b.testScope
+	if s.BuilderScope == "" && b.testScope != "" {
+		s.BuilderScope, s.BuilderWorkspace = b.testScope, "test"
 	}
-	if b.Pool == nil || s.BuilderScope == "" {
-		b.Log.Error("build refused: no builder pool or no builder scope", "deploymentId", s.DeploymentID)
+	if b.Pool == nil || s.BuilderScope == "" || s.BuilderWorkspace == "" {
+		b.Log.Error("build refused: no builder pool, builder scope or workspace", "deploymentId", s.DeploymentID)
 		return BuildResult{}, fmt.Errorf("builder scope: %w", ErrWorkerMisconfigured)
 	}
-	name, release, err := b.Pool.Acquire(ctx, s.BuilderScope, func() {
+	name, release, err := b.Pool.Acquire(ctx, s.BuilderWorkspace, s.BuilderScope, func() {
 		sink.Notice(SourceBuild, "[info] Waiting for a free builder.", false)
 	})
 	if err != nil {

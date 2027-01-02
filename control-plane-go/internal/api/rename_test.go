@@ -155,8 +155,22 @@ func TestRenameListsReferencingServices(t *testing.T) {
 	web := create(f.ProjectID, "Web", map[string]any{"repoUrl": "https://github.com/x/web.git"})
 	lookalike := create(f.ProjectID, "other", map[string]any{"repoUrl": "https://github.com/x/o.git"})
 	gone := create(f.ProjectID, "gone", map[string]any{"repoUrl": "https://github.com/x/g.git"})
-	setVar(api, "DATABASE_URL", "${{db.DATABASE_URL}}")
-	setVar(web, "H", "host=${{ db.PGHOST }} port=${{db.PGPORT}}")
+	// Written before references were bound (no targets): they go by the slug,
+	// so a rename leaves them behind.
+	unbound := func(id, key, value string) {
+		t.Helper()
+		enc, err := hs.box.Encrypt(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := hs.st.UpsertEnvVar(ctx, id, key, enc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unbound(api, "DATABASE_URL", "${{db.DATABASE_URL}}")
+	unbound(web, "H", "host=${{ db.PGHOST }} port=${{db.PGPORT}}")
+	// Bound: it follows the rename and needs no hand.
+	setVar(lookalike, "BOUND", "${{db.PGHOST}}")
 	setVar(lookalike, "A", "${{dbx.X}} ${{shared.db}} db.PGHOST ${{db}}")
 	setVar(gone, "B", "${{db.PGHOST}}")
 	if err := hs.st.SoftDeleteService(ctx, gone); err != nil {
@@ -213,7 +227,13 @@ func TestRenameReferencedByUndecryptableAndCap(t *testing.T) {
 	db := create("db", map[string]any{"database": "postgres"})
 	api := create("api", map[string]any{"repoUrl": "https://github.com/x/api.git"})
 	bad := create("bad", map[string]any{"repoUrl": "https://github.com/x/bad.git"})
-	expectStatus(t, hs.do("POST", "/services/"+api+"/env", tok, map[string]any{"key": "U", "value": "${{db.DATABASE_URL}}"}), 200)
+	enc, err := hs.box.Encrypt("${{db.DATABASE_URL}}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hs.st.UpsertEnvVar(ctx, api, "U", enc); err != nil { // from before references were bound
+		t.Fatal(err)
+	}
 	for _, k := range []string{"BROKEN_A", "BROKEN_B"} {
 		if _, err := hs.st.UpsertEnvVar(ctx, bad, k, "enc:v1:not-a-ciphertext-value"); err != nil {
 			t.Fatal(err)
@@ -230,7 +250,7 @@ func TestRenameReferencedByUndecryptableAndCap(t *testing.T) {
 		t.Fatalf("referencedBy %v", got["referencedBy"])
 	}
 	logs := buf.String()
-	if n := strings.Count(logs, "could not decrypt"); n != 1 || !strings.Contains(logs, "serviceId="+bad) ||
+	if n := strings.Count(logs, "skipped for referencedBy"); n != 1 || !strings.Contains(logs, "serviceId="+bad) ||
 		!strings.Contains(logs, "key=BROKEN_A") || strings.Contains(logs, "not-a-ciphertext") {
 		t.Fatalf("want one WARN naming the service and key, never the value:\n%s", logs)
 	}

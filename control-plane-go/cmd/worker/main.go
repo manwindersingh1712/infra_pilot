@@ -235,12 +235,14 @@ func run(cfg config.Config, logger *slog.Logger) error {
 	sweepLeftovers(sweepCtx, logger, docker.SweepOneShots, os.TempDir(), runtime.SweepEnvFiles)
 	sweepCancel()
 	sweepDetectDirs(logger, cfg.BuildWorkdir)
-	// Builders a dead worker of this stack left: removed with their caches,
-	// so BUILDER_IDLE and BUILDER_MAX hold from the start. Never the old
-	// global BUILDER_NAME builder and never another stack's.
+	// The builders of this stack that buildx knows are taken over with their
+	// caches (they idle out and make room as usual, so BUILDER_IDLE and
+	// BUILDER_MAX hold from the start); BuildKit containers and volumes of
+	// this stack that no builder owns are removed. Never the old global
+	// BUILDER_NAME builder and never another stack's.
 	bsCtx, bsCancel := context.WithTimeout(ctx, builderSweepTimeout)
-	if err := builders.SweepUnknown(bsCtx); err != nil {
-		logger.Warn("listing buildx builders failed; leftover builders were not removed", "err", err)
+	if err := builders.Adopt(bsCtx); err != nil {
+		logger.Warn("reading the buildx builders failed; leftover builders may remain", "err", err)
 	}
 	bsCancel()
 

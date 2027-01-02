@@ -19,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"infrapilot/internal/auth"
 	"testing"
 	"time"
 
@@ -203,9 +205,20 @@ func (s ghStatus) ids() []int64 {
 	return out
 }
 
+// ghPassword is the password of the users the harness makes.
+const ghPassword = "password1" // gitleaks:allow
+
+var ghPasswordHash = sync.OnceValue(func() string {
+	h, err := auth.HashPassword(ghPassword)
+	if err != nil {
+		panic(err)
+	}
+	return h
+})
+
 func (g *ghHarness) user(email string) (id, tok string) {
 	g.t.Helper()
-	u, err := g.st.CreateUser(context.Background(), email, "h", nil)
+	u, err := g.st.CreateUser(context.Background(), email, ghPasswordHash(), nil)
 	if err != nil {
 		g.t.Fatal(err)
 	}

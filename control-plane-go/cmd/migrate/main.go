@@ -1,5 +1,6 @@
 // Command migrate manages the Postgres schema: `migrate up`, `migrate status`, `migrate baseline`,
 // `migrate encrypt-env [--dry-run] [--yes] [--allow-suspect] [--print-key-fingerprint]` or
+// `migrate bind-references [--dry-run]` (binds the references of variables written before they were bound) or
 // `migrate convert-services [--dry-run] | --apply --ids a,b | --apply --all-clean` (Plan 4 Task 13) or
 // `migrate registry-htpasswd [--out <path>]` (Plan 4 P2-7 fix round: the internal registry's login).
 package main
@@ -70,10 +71,14 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		loadDotenv(stdout)
 		return runConvertServices(ctx, args[1:], os.Getenv, connectDB, stdout)
 	}
+	if len(args) >= 1 && args[0] == "bind-references" {
+		loadDotenv(stdout)
+		return runBindReferences(ctx, args[1:], os.Getenv, connectDB, stdout)
+	}
 	_ = godotenv.Load()
 	if len(args) != 1 {
 		return errors.New("usage: migrate up|status|baseline, or migrate encrypt-env [--dry-run] [--yes] [--allow-suspect] [--print-key-fingerprint], " +
-			"or migrate convert-services [--dry-run] | --apply --ids <id,...> | --apply --all-clean, or migrate registry-htpasswd [--out <path>]")
+			"or migrate convert-services [--dry-run] | --apply --ids <id,...> | --apply --all-clean, or migrate registry-htpasswd [--out <path>], or migrate bind-references [--dry-run]")
 	}
 	dbURL := os.Getenv("DATABASE_URL")
 	if dbURL == "" {
@@ -97,7 +102,7 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	case "baseline":
 		return db.MarkBaseline(ctx, pool)
 	default:
-		return fmt.Errorf("unknown command %q (want up|status|baseline|encrypt-env|convert-services|registry-htpasswd)", args[0])
+		return fmt.Errorf("unknown command %q (want up|status|baseline|encrypt-env|convert-services|registry-htpasswd|bind-references)", args[0])
 	}
 }
 

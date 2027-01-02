@@ -83,6 +83,9 @@ type githubStatusBody struct {
 	Installations []githubInstallation `json:"installations"`
 	// SignInLogin is the GitHub account the user signs in with, null when off.
 	SignInLogin *string `json:"signInLogin"`
+	// HasPassword: the account has a password, which turning GitHub sign-in
+	// on or off asks for. False for an account made with GitHub.
+	HasPassword bool `json:"hasPassword"`
 }
 
 // manageURL is GitHub's page for changing or uninstalling an installation.
@@ -125,8 +128,13 @@ func (s *Server) newGitHubStatus(ctx context.Context, uid string, ws store.Works
 	if err != nil {
 		return githubStatusBody{}, err
 	}
+	_, hasPassword, err := s.Store.UserPassword(ctx, uid)
+	if err != nil {
+		return githubStatusBody{}, err
+	}
 	out := githubStatusBody{
 		Configured:    true,
+		HasPassword:   hasPassword,
 		WorkspaceID:   ws.ID,
 		CanManage:     ws.Role.AtLeast(connectRole),
 		SignInLogin:   signIn,

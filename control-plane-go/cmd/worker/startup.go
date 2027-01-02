@@ -248,13 +248,15 @@ const builderNameLabel = "builder-name"
 // builderSweepInterval is how often idle builders are looked for.
 const builderSweepInterval = time.Minute
 
-// builderSweepTimeout bounds the startup removal of leftover builders.
+// builderSweepTimeout bounds the startup adoption of this stack's builders
+// and the removal of BuildKit containers and volumes no builder owns.
 const builderSweepTimeout = 3 * time.Minute
 
 // newBuilderPool makes the pool that names, creates and removes the BuildKit
 // builders of this installation (stack: the cp.stack hash): one per project,
-// or per service shared on its own, at most BUILDER_MAX, each removed with
-// its cache after BUILDER_IDLE. gauge receives the number alive.
+// or per service someone was ever a member of on its own, at most BUILDER_MAX (one
+// workspace at most BUILDER_MAX-1), each removed with its cache after
+// BUILDER_IDLE. gauge receives the number alive.
 func newBuilderPool(cfg config.Config, r runtime.Runner, stack string, logger *slog.Logger, gauge func(int)) (*build.Pool, error) {
 	if stack == "" {
 		return nil, errors.New("builder pool: no stack id")

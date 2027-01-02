@@ -224,13 +224,13 @@ func (s *Server) renameService(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	updated, err := s.Store.RenameServiceIf(r.Context(), svc.ID, name, func(*store.Store) error {
+	updated, err := s.Store.RenameServiceIf(r.Context(), svc.ID, name, func(tx *store.Store, _, slug string) error {
 		// The slug is an address that other services of the project use, and a
 		// freed one can be taken: it is the project's to change.
 		if !svc.ProjectRole.AtLeast(store.RoleMember) {
 			return store.ErrRoleForbidden
 		}
-		return nil
+		return s.rewriteBound(r.Context(), tx, svc, slug, requestID(r))
 	})
 	switch {
 	case errors.Is(err, store.ErrRoleForbidden):
@@ -261,7 +261,9 @@ func (s *Server) renameService(w http.ResponseWriter, r *http.Request) {
 
 // renameAnswer is the renamed service plus referencedBy (GATE-STAFF-1): the
 // names of the project's other live services, of those the caller can see,
-// whose variables reference the old slug, which must be updated by hand. Nil (omitted) when the scan did
+// that still need a hand: a variable of theirs references the old slug and
+// is not bound to the renamed service (written before references were bound,
+// or when no service had the name), so it does not follow the rename. Nil (omitted) when the scan did
 // not finish (RC-SEC-1 cap, or a read error): the UI then shows its generic
 // text.
 type renameAnswer struct {
@@ -289,8 +291,9 @@ func (s *Server) referencingServices(r *http.Request, old store.Service) *[]stri
 	ctx := r.Context()
 	matched := map[string]bool{}
 	warned := map[string]bool{}
-	complete, err := s.Store.ScanProjectEnvValues(ctx, old.ProjectID, old.ID, referenceScanMaxRows, referenceScanMaxBytes,
-		func(serviceID, key, value string) bool {
+	complete, err := s.Store.ScanProjectEnvVars(ctx, old.ProjectID, old.ID, referenceScanMaxRows, referenceScanMaxBytes,
+		func(v store.EnvVar) bool {
+			serviceID, key, value := v.ServiceID, v.Key, v.Value
 			if store.IsSystemVarKey(key) {
 				return true // never resolved (P2-2)
 			}
@@ -304,7 +307,7 @@ func (s *Server) referencingServices(r *http.Request, old store.Service) *[]stri
 				return true
 			}
 			for _, ref := range refs.Find(plain) {
-				if !ref.IsShared() && ref.Namespace == old.Slug {
+				if _, bound := v.RefTargets[ref.Namespace]; !bound && !ref.IsShared() && ref.Namespace == old.Slug {
 					matched[serviceID] = true
 					return false
 				}
@@ -699,6 +702,12 @@ func (s *Server) setServiceEnv(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var ev store.EnvVar
 	err = s.Store.InTx(ctx, func(tx *store.Store) error {
+		// The services the value names are locked with this one, so a rename
+		// of one of them comes wholly before or after this write.
+		live, err := tx.LockReferenceTargets(ctx, svc.ID, svc.ProjectID, referencedSlugs(*body.Value))
+		if err != nil {
+			return err
+		}
 		cur, err := tx.GetServiceForUpdate(ctx, svc.ID)
 		if err != nil {
 			return err
@@ -712,7 +721,7 @@ func (s *Server) setServiceEnv(w http.ResponseWriter, r *http.Request) {
 				return errInvalidPortVariable
 			}
 		}
-		targets, err := s.mayReference(ctx, tx, svc, userID(r), body.Key, *body.Value)
+		targets, err := s.mayReference(ctx, tx, svc, userID(r), body.Key, *body.Value, live)
 		if err != nil {
 			return err
 		}

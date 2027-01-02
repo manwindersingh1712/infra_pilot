@@ -95,10 +95,18 @@ func newRefTarget(in refTargetInput) *refTarget {
 // refScope is everything the references of one service can read.
 type refScope struct {
 	services map[string]*refTarget // by slug: live services of the project
+	byID     map[string]*refTarget // the same ones, by id
 	shared   map[string]string     // decrypted shared variables
 	// bound are the store.EnvVar.RefTargets of the consumer's variables that
-	// have them, by key.
+	// have them, by key. A reference with an entry there goes to the service
+	// with that id, whatever its slug is now; one without goes by the slug.
 	bound map[string]map[string]string
+	// ownMembers: someone has a member grant on the consumer itself now. A
+	// reference of a bound variable that has no entry (a project member
+	// saved it for a name no service had) then does not resolve: its writer
+	// may be limited to this service by now, and it would read whatever
+	// takes the name later into a service they control.
+	ownMembers bool
 }
 
 // refResult is the resolved env, the secret values the references put into
@@ -119,6 +127,12 @@ type refError struct {
 	// noService: unknown_reference because no live service of the project
 	// has the slug (else the service has no such variable; PROD-4).
 	noService bool
+	// gone: unknown_reference because the service the reference was saved
+	// for was deleted.
+	gone bool
+	// unbound: unknown_reference because the variable was saved for a name
+	// no service had, and someone has this service alone now.
+	unbound bool
 	// total: reference_too_large because of the whole env's cap, not the
 	// value's.
 	total bool
@@ -151,6 +165,14 @@ func (e *refError) line() string {
 	case e.code == codeUnresolvedRef:
 		return fmt.Sprintf("Variable %s references %s, which %s publishes only once it has been deployed. Deploy %s first, then deploy this service again. [%s]",
 			e.key, e.ref.String(), e.ref.Namespace, e.ref.Namespace, e.code)
+	}
+	if e.gone {
+		return fmt.Sprintf("Variable %s references %s, but the service it was saved for no longer exists. Save the variable again in Variables. [%s]",
+			e.key, e.ref.String(), e.code)
+	}
+	if e.unbound {
+		return fmt.Sprintf("Variable %s references %s, but it was saved when this project had no service named %s. Save the variable again in Variables. [%s]",
+			e.key, e.ref.String(), e.ref.Namespace, e.code)
 	}
 	where := "the service " + e.ref.Namespace + " has no variable " + e.ref.Key
 	switch {
@@ -229,13 +251,14 @@ func resolveRefs(env map[string]string, scope refScope) (refResult, error) {
 			return refResult{}, &refError{code: codeTooLarge, key: k, total: true}
 		}
 		v, err := refs.ReplaceLimit(env[k], limit, func(r refs.Ref) (string, error) {
-			val, secret, err := scope.lookup(k, r)
+			t, val, secret, err := scope.lookup(k, r)
 			if err != nil {
-				re := &refError{key: k, ref: r, code: codeUnknownRef, noService: errors.Is(err, errRefNoService)}
+				re := &refError{key: k, ref: r, code: codeUnknownRef, noService: errors.Is(err, errRefNoService), gone: errors.Is(err, errRefGone),
+					unbound: errors.Is(err, errRefUnbound)}
 				if errors.Is(err, errRefUnresolved) {
 					re.code = codeUnresolvedRef
 				}
-				if t := scope.services[r.Namespace]; errors.Is(err, errRefNoVar) && t != nil && !r.IsShared() {
+				if errors.Is(err, errRefNoVar) && t != nil {
 					re.suggest = suggestKeys(r.Key, t.published)
 				}
 				return "", re
@@ -254,7 +277,7 @@ func resolveRefs(env map[string]string, scope refScope) (refResult, error) {
 			if secret {
 				add(val)
 			}
-			if t := scope.services[r.Namespace]; t != nil && !r.IsShared() {
+			if t != nil {
 				for _, p := range t.passwords {
 					add(p)
 				}
@@ -337,30 +360,81 @@ var (
 	errRefNoService  = errors.New("no such service")  // unknown_reference
 	errRefNoVar      = errors.New("no such variable") // unknown_reference
 	errRefUnresolved = errors.New("not deployed yet") // unresolved_reference
+	errRefGone       = errors.New("service deleted")  // unknown_reference
+	errRefUnbound    = errors.New("saved for no one") // unknown_reference
 )
 
-// lookup is the value of one reference of the variable key, and whether it is
-// a secret. A bound reference to another service than the one that has the
-// slug now fails as if there were none.
-func (s refScope) lookup(key string, r refs.Ref) (string, bool, error) {
+// target is the service a reference of the variable key goes to: the one it
+// is bound to, whatever its slug is now (errRefGone when it was deleted,
+// errRefNoService for a binding to nothing), else the live one with the slug.
+// A variable that has bindings but none for this name goes by the slug only
+// while nobody has the consumer alone (errRefUnbound otherwise); a variable
+// from before references were bound goes by the slug as it always did.
+func (s refScope) target(key string, r refs.Ref) (*refTarget, error) {
+	if id, bound := s.bound[key][r.Namespace]; bound {
+		switch t := s.byID[id]; {
+		case id == "":
+			return nil, errRefNoService
+		case t == nil:
+			return nil, errRefGone
+		default:
+			return t, nil
+		}
+	}
+	if s.ownMembers && s.bound[key] != nil {
+		return nil, errRefUnbound
+	}
+	if t := s.services[r.Namespace]; t != nil {
+		return t, nil
+	}
+	return nil, errRefNoService
+}
+
+// lookup is the value of one reference of the variable key, whether it is a
+// secret, and the service it came from (nil for a shared variable).
+func (s refScope) lookup(key string, r refs.Ref) (*refTarget, string, bool, error) {
 	if r.IsShared() { // never a service, even if a row held the slug (P2-1 ruling 2)
 		v, ok := s.shared[r.Key]
 		if !ok {
-			return "", false, errRefNoVar
+			return nil, "", false, errRefNoVar
 		}
-		return v, true, nil
+		return nil, v, true, nil
 	}
-	t, ok := s.services[r.Namespace]
-	if targets, bound := s.bound[key]; !ok || bound && (t.id == "" || targets[r.Namespace] != t.id) {
-		return "", false, errRefNoService
+	t, err := s.target(key, r)
+	if err != nil {
+		return nil, "", false, err
 	}
 	if v, ok := t.vars[r.Key]; ok {
-		return v, t.secret[r.Key], nil
+		return t, v, t.secret[r.Key], nil
 	}
 	if t.needsPassword[r.Key] {
-		return "", false, errRefUnresolved
+		return t, "", false, errRefUnresolved
 	}
-	return "", false, errRefNoVar
+	return t, "", false, errRefNoVar
+}
+
+// refNeeds are the keys the env's references name: of services by id for the
+// bound ones, by slug for the others (GATE-SEC-1: only these rows are read).
+func refNeeds(env map[string]string, bound map[string]map[string]string) (byID, bySlug map[string][]string) {
+	byID, bySlug = map[string][]string{}, map[string][]string{}
+	for k, v := range env {
+		for _, r := range refs.Find(v) {
+			if r.IsShared() {
+				continue
+			}
+			m, name := bySlug, r.Namespace
+			if id, ok := bound[k][r.Namespace]; ok {
+				if id == "" {
+					continue
+				}
+				m, name = byID, id
+			}
+			if !slices.Contains(m[name], r.Key) {
+				m[name] = append(m[name], r.Key)
+			}
+		}
+	}
+	return byID, bySlug
 }
 
 // deployEnv is a service's variables for a deployment with every reference
@@ -389,15 +463,21 @@ func (a *Activities) deployEnv(ctx context.Context, job store.Job) (map[string]s
 	if err != nil {
 		return nil, nil, err
 	}
-	bySlug, shared := refKeys(env)
-	if len(bySlug) == 0 && len(shared) == 0 {
+	named, shared := refKeys(env)
+	if len(named) == 0 && len(shared) == 0 {
 		return env, nil, nil
 	}
-	scope, err := a.refScope(ctx, job.ProjectID, bySlug, shared)
+	byID, bySlug := refNeeds(env, bound)
+	scope, err := a.refScope(ctx, job.ProjectID, byID, bySlug, shared)
 	if err != nil {
 		return nil, nil, err
 	}
 	scope.bound = bound
+	if len(bound) > 0 {
+		if scope.ownMembers, err = a.Store.ServiceHasOwnMember(ctx, job.ServiceID); err != nil {
+			return nil, nil, err
+		}
+	}
 	res, err := resolveRefs(env, scope)
 	var re *refError
 	if errors.As(err, &re) {
@@ -415,27 +495,33 @@ func (a *Activities) deployEnv(ctx context.Context, job store.Job) (map[string]s
 	return res.env, res.scrub, nil
 }
 
-// refScope loads the services the references name (live services of the
+// refScope loads the services the references name, by id or by slug (live services of the
 // project only: another project's slug, or a deleted service, is unknown)
 // and the project's shared variables they name. GATE-SEC-1: only the named
 // keys are read and decrypted (plus a referenced managed database's
 // password, which its published URL and password variables carry), never
 // every row of the project or of a referenced service.
-func (a *Activities) refScope(ctx context.Context, projectID string, bySlug map[string][]string, sharedKeys []string) (refScope, error) {
-	scope := refScope{services: map[string]*refTarget{}, shared: map[string]string{}}
+func (a *Activities) refScope(ctx context.Context, projectID string, byID, bySlug map[string][]string, sharedKeys []string) (refScope, error) {
+	scope := refScope{services: map[string]*refTarget{}, byID: map[string]*refTarget{}, shared: map[string]string{}}
 	if projectID == "" {
 		return scope, nil // never ListServices(""), which lists every project
 	}
-	if len(bySlug) > 0 {
+	if len(byID) > 0 || len(bySlug) > 0 {
 		svcs, err := a.Store.ListServices(ctx, projectID)
 		if err != nil {
 			return refScope{}, err
 		}
 		for _, svc := range svcs {
-			keys, named := bySlug[svc.Slug]
-			if svc.Slug == refs.Shared || !named {
+			keys := slices.Clone(byID[svc.ID])
+			for _, k := range bySlug[svc.Slug] {
+				if svc.Slug != refs.Shared && !slices.Contains(keys, k) {
+					keys = append(keys, k)
+				}
+			}
+			if len(keys) == 0 {
 				continue
 			}
+			slices.Sort(keys)
 			m, managed := Managed[svc.ServiceType]
 			if managed && !slices.Contains(keys, m.PasswordEnv) {
 				keys = append(slices.Clone(keys), m.PasswordEnv)
@@ -448,7 +534,8 @@ func (a *Activities) refScope(ctx context.Context, projectID string, bySlug map[
 			if managed {
 				in.Password = user[m.PasswordEnv]
 			}
-			scope.services[svc.Slug] = newRefTarget(in)
+			t := newRefTarget(in)
+			scope.services[svc.Slug], scope.byID[svc.ID] = t, t
 		}
 	}
 	if len(sharedKeys) > 0 {

@@ -311,14 +311,23 @@ func (s *Store) checkInviteGrants(ctx context.Context, workspaceID string, grant
 	return json.Marshal(append([]NewGrant{}, grants...))
 }
 
-// ServiceMemberGrantIDs returns the ids, sorted, of the service-level member
-// grants of a service: the people who may change this service's build
-// without being members of its project. The worker gives such a service a
-// BuildKit builder of its own (build.BuilderScope).
-func (s *Store) ServiceMemberGrantIDs(ctx context.Context, serviceID string) ([]string, error) {
-	rows, err := s.db.Query(ctx, `SELECT "id" FROM "AccessGrant" WHERE "serviceId" = $1 AND "role" = 'member' ORDER BY "id"`, serviceID)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+// BuildScope returns what decides the BuildKit builder of a service's build
+// (build.BuilderScope): the workspace of its project and its build epoch. The
+// epoch is 0 for a service nobody ever had a member grant on, and is raised
+// by the database (migration 00014) whenever a member grant on the service
+// itself is made or removed, or a grant on it is given another role, by
+// whatever path. A viewer grant made or removed does not count.
+func (s *Store) BuildScope(ctx context.Context, serviceID string) (workspaceID string, epoch int, err error) {
+	err = s.db.QueryRow(ctx, `SELECT p."workspaceId", s."buildEpoch" FROM "Service" s JOIN "Project" p ON p."id" = s."projectId" WHERE s."id" = $1`,
+		serviceID).Scan(&workspaceID, &epoch)
+	return workspaceID, epoch, err
+}
+
+// ServiceHasOwnMember reports whether someone has a member grant on the
+// service itself now: they may change it without being a member of its
+// project.
+func (s *Store) ServiceHasOwnMember(ctx context.Context, serviceID string) (bool, error) {
+	var has bool
+	err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM "AccessGrant" WHERE "serviceId" = $1 AND "role" = 'member')`, serviceID).Scan(&has)
+	return has, err
 }

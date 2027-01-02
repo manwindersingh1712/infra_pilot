@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/lucsky/cuid"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/temporal"
@@ -522,58 +523,172 @@ func testBuilderPool(r runtime.Runner) *build.Pool {
 	return &build.Pool{R: r, Prefix: "cp-builder", Stack: "sttest", Key: bytes.Repeat([]byte{4}, 32), Memory: "1g", CPUs: 1, Log: slog.New(slog.DiscardHandler)}
 }
 
-// The builder scope is decided inside BuildImage from the store: the project,
-// or the service alone once it has a service-level member grant; a changed
-// set of grants is another scope.
-func TestBuildImageBuilderScope(t *testing.T) {
+// The builder scope is decided inside BuildImage from the store. A service
+// nobody ever had a member grant on builds on its project's builder (a viewer
+// of the service alone changes nothing). Once someone has a member grant on
+// the service itself it builds on a builder of its own, and
+// never on the project's again: not the next attempt of a deployment queued
+// by someone whose access ended meanwhile (they chose the commit, so their
+// Dockerfile would run beside the project's builds), and not a later build
+// of the settings they left. Every change of the people is another scope (an
+// empty cache). Each way access ends is walked with the store's own calls.
+func TestBuildImageOnceSharedNeverOnProjectBuilder(t *testing.T) {
 	e := newEnv(t)
-	j := e.job(t, store.TypeApp)
-	repo := "https://example.com/x.git"
-	e.setRepoURL(t, j.ServiceID, &repo)
 	ctx := context.Background()
-	scope := func() string {
+	st := e.acts.Store
+	user := func() string {
 		t.Helper()
-		e.builder.specs = nil
-		if _, err := e.run(t, e.acts.BuildImage, BuildInput{DeploymentID: j.DeploymentID}); err != nil {
-			t.Fatal(err)
-		}
-		return e.builder.specs[0].BuilderScope
-	}
-	if got := scope(); got == "" || got != build.BuilderScope(j.ProjectID, j.ServiceID, nil) {
-		t.Fatalf("project scope %q", got)
-	}
-	grant := func(id, role string) {
-		t.Helper()
-		u, err := e.acts.Store.CreateUser(ctx, id+"@test.local", "h", nil)
+		u, err := st.CreateUser(ctx, cuid.New()+"@test.local", "h", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := pool.Exec(ctx, `WITH m AS (INSERT INTO "WorkspaceMember" ("workspaceId","userId","role") SELECT p."workspaceId", $5, 'guest' FROM "Project" p WHERE p."id" = $2 RETURNING "workspaceId","userId")
-			INSERT INTO "AccessGrant" ("id","workspaceId","userId","serviceId","role") SELECT $1, m."workspaceId", m."userId", $3, $4 FROM m`,
-			id, j.ProjectID, j.ServiceID, role, u.ID); err != nil {
-			t.Fatal(err)
-		}
+		return u.ID
 	}
-	grant("scope-viewer-"+j.ServiceID, "viewer")
-	if got := scope(); got != build.BuilderScope(j.ProjectID, j.ServiceID, nil) {
-		t.Fatalf("a viewer grant changes nothing: %q", got)
-	}
-	g1 := "scope-m1-" + j.ServiceID
-	grant(g1, "member")
-	own := scope()
-	if own != build.BuilderScope(j.ProjectID, j.ServiceID, []string{g1}) || own == build.BuilderScope(j.ProjectID, j.ServiceID, nil) {
-		t.Fatalf("service scope %q", own)
-	}
-	g2 := "scope-m2-" + j.ServiceID
-	grant(g2, "member")
-	if got := scope(); got == own || got != build.BuilderScope(j.ProjectID, j.ServiceID, []string{g1, g2}) {
-		t.Fatalf("changed grant set %q", got)
-	}
-	if _, err := pool.Exec(ctx, `DELETE FROM "AccessGrant" WHERE "serviceId" = $1 AND "role" = 'member'`, j.ServiceID); err != nil {
+	owner := user()
+	ws, err := st.CreateWorkspace(ctx, owner, "Team")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := scope(); got != build.BuilderScope(j.ProjectID, j.ServiceID, nil) {
-		t.Fatalf("back to the project: %q", got)
+	project, err := st.CreateProject(ctx, "proj", owner, ws.ID, store.RoleOwner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := "https://example.com/x.git"
+	service := func(name string) string {
+		t.Helper()
+		svc, err := st.CreateService(ctx, store.NewService{ProjectID: project.ID, Name: name, ServiceType: store.TypeApp, RepoURL: &repo, Branch: "main"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return svc.ID
+	}
+	deployment := func(serviceID string) string {
+		t.Helper()
+		d, err := st.CreateDeployment(ctx, serviceID, "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d.ID
+	}
+	buildOf := func(deploymentID string) build.Spec {
+		t.Helper()
+		e.builder.specs = nil
+		if _, err := e.run(t, e.acts.BuildImage, BuildInput{DeploymentID: deploymentID}); err != nil {
+			t.Fatal(err)
+		}
+		return e.builder.specs[0]
+	}
+	plain := service("plain")
+	spec := buildOf(deployment(plain))
+	projectScope := spec.BuilderScope
+	if projectScope == "" || projectScope != build.BuilderScope(project.ID, plain, 0) {
+		t.Fatalf("project scope %q", projectScope)
+	}
+	if spec.BuilderWorkspace != ws.ID {
+		t.Fatalf("the build's workspace %q, want %q", spec.BuilderWorkspace, ws.ID)
+	}
+	if got := buildOf(deployment(service("sibling"))).BuilderScope; got != projectScope {
+		t.Fatalf("services nobody was given alone share the project's builder: %q, %q", got, projectScope)
+	}
+
+	// A viewer of a service alone cannot change its build: the service stays
+	// on the project's builder, whether the grant is made or removed. Raised
+	// to member it moves to a builder of its own, and lowered again it stays
+	// apart, on another one.
+	viewed, reader := service("viewed"), user()
+	if _, err := pool.Exec(ctx, `INSERT INTO "WorkspaceMember" ("workspaceId","userId","role") VALUES ($1,$2,'guest')`, ws.ID, reader); err != nil {
+		t.Fatal(err)
+	}
+	share := func(role store.Role) store.Grant {
+		t.Helper()
+		g, _, err := st.SetGrant(ctx, ws.ID, owner, reader, store.NewGrant{Type: store.LevelService, ID: viewed, Role: role}, store.RoleAdmin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	gv := share(store.RoleViewer)
+	if got := buildOf(deployment(viewed)).BuilderScope; got != projectScope {
+		t.Fatalf("a service with a viewer of its own left the project's builder: %q", got)
+	}
+	if err := st.RemoveGrant(ctx, ws.ID, owner, reader, gv.ID, store.RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	if got := buildOf(deployment(viewed)).BuilderScope; got != projectScope {
+		t.Fatalf("a removed viewer grant moved the service: %q", got)
+	}
+	share(store.RoleViewer)
+	share(store.RoleMember)
+	asMember := buildOf(deployment(viewed)).BuilderScope
+	if asMember == "" || asMember == projectScope {
+		t.Fatalf("a viewer raised to member builds beside the project: %q", asMember)
+	}
+	share(store.RoleViewer)
+	if got := buildOf(deployment(viewed)).BuilderScope; got == "" || got == projectScope || got == asMember {
+		t.Fatalf("after the member was lowered again: %q (as member %q)", got, asMember)
+	}
+
+	paths := map[string]func(t *testing.T, member string, g store.Grant){
+		"the grant is removed": func(t *testing.T, member string, g store.Grant) {
+			if err := st.RemoveGrant(ctx, ws.ID, owner, member, g.ID, store.RoleAdmin); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"the member is lowered to viewer": func(t *testing.T, member string, g store.Grant) {
+			if _, _, err := st.SetGrant(ctx, ws.ID, owner, member, store.NewGrant{Type: store.LevelService, ID: g.Target.ID, Role: store.RoleViewer}, store.RoleAdmin); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"the member leaves the workspace": func(t *testing.T, member string, _ store.Grant) {
+			if err := st.RemoveMember(ctx, ws.ID, member, member, store.RoleGuest); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"an admin removes the member": func(t *testing.T, member string, _ store.Grant) {
+			if err := st.RemoveMember(ctx, ws.ID, owner, member, store.RoleAdmin); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for name, end := range paths {
+		t.Run(name, func(t *testing.T) {
+			svc, member := service(cuid.New()), user()
+			if _, err := pool.Exec(ctx, `INSERT INTO "WorkspaceMember" ("workspaceId","userId","role") VALUES ($1,$2,'guest')`, ws.ID, member); err != nil {
+				t.Fatal(err)
+			}
+			g, _, err := st.SetGrant(ctx, ws.ID, owner, member, store.NewGrant{Type: store.LevelService, ID: svc, Role: store.RoleMember}, store.RoleAdmin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The member queues a deployment of a commit they control; its
+			// first attempt builds on the service's own builder.
+			queued := deployment(svc)
+			first := buildOf(queued).BuilderScope
+			if first == "" || first == projectScope {
+				t.Fatalf("a shared service builds beside the project: %q", first)
+			}
+			end(t, member, g)
+			// The next attempt of that deployment, after their access ended.
+			second := buildOf(queued).BuilderScope
+			if second == "" || second == projectScope {
+				t.Fatalf("attempt after the access ended builds on the project's builder: %q", second)
+			}
+			if second == first {
+				t.Fatal("a changed set of people kept the cache")
+			}
+			// A later build of what they left in the settings.
+			dockerfile := "evil.Dockerfile"
+			if _, err := pool.Exec(ctx, `UPDATE "Service" SET "dockerfilePath" = $2 WHERE "id" = $1`, svc, dockerfile); err != nil {
+				t.Fatal(err)
+			}
+			later := buildOf(deployment(svc))
+			if later.BuilderScope != second || later.BuilderWorkspace != ws.ID {
+				t.Fatalf("a later build: %q in %q, want the service's own %q", later.BuilderScope, later.BuilderWorkspace, second)
+			}
+			if got := buildOf(deployment(plain)).BuilderScope; got != projectScope {
+				t.Fatalf("the project's other services moved: %q", got)
+			}
+		})
 	}
 }
 
@@ -904,7 +1019,7 @@ func TestBuildImageWithRealBuilderCarriesRepoFileSettings(t *testing.T) {
 		t.Fatalf("info %s (%v)", out.Info, err)
 	}
 	if !slices.ContainsFunc(r.Commands(), func(c string) bool {
-		return strings.HasPrefix(c, "docker buildx build --builder "+testBuilderPool(nil).Name(build.BuilderScope(j.ProjectID, j.ServiceID, nil))+" --progress plain --provenance=false --sbom=false --build-arg BUILDKIT_SYNTAX=ghcr.io/railwayapp/railpack-frontend:v0.46.2 ") &&
+		return strings.HasPrefix(c, "docker buildx build --builder "+testBuilderPool(nil).Name(build.BuilderScope(j.ProjectID, j.ServiceID, 0))+" --progress plain --provenance=false --sbom=false --build-arg BUILDKIT_SYNTAX=ghcr.io/railwayapp/railpack-frontend:v0.46.2 ") &&
 			strings.Contains(c, " --build-arg cache-key="+build.CacheKey(bytes.Repeat([]byte{3}, 32), j.ServiceID)+" ")
 	}) {
 		t.Fatalf("commands:\n%s", strings.Join(r.Commands(), "\n"))

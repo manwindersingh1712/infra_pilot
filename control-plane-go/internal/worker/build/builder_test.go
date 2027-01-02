@@ -118,7 +118,7 @@ func TestBuildAndPushRefusesWithoutBuilderScope(t *testing.T) {
 	r := fakeDocker(map[string]string{"Dockerfile": "FROM custom\n"}, false, &dockerfile)
 	b := newBuilder(r)
 	s := spec(t)
-	s.BuilderScope = BuilderScope("p2", "s9", nil)
+	s.BuilderScope, s.BuilderWorkspace = BuilderScope("p2", "s9", 0), "w9"
 	if err := pushErr(b, context.Background(), s); err != nil {
 		t.Fatal(err)
 	}

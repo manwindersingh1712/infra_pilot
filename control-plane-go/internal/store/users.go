@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/lucsky/cuid"
@@ -95,15 +96,24 @@ func (s *Store) GithubSignIn(ctx context.Context, userID string) (*string, error
 	return login, noRows(err)
 }
 
+// ErrGithubSignInOnly: the account has no password, so GitHub is its only
+// way in and the GitHub user it has cannot be replaced.
+var ErrGithubSignInOnly = errors.New("github is the account's only sign-in")
+
 // SetGithubSignIn lets GitHub user githubID sign in as userID. When it replaces
 // another GitHub user, the account's sessions end, except the one that
 // keepHash (a refresh token's hash) belongs to. ErrConflict: that GitHub user
-// signs in to another account.
+// signs in to another account. ErrGithubSignInOnly: the account has no
+// password and another GitHub user; the same one again is fine.
 func (s *Store) SetGithubSignIn(ctx context.Context, userID string, githubID int64, login, keepHash string) error {
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var before *int64
-		if err := tx.QueryRow(ctx, `SELECT "githubUserId" FROM "User" WHERE "id" = $1 FOR UPDATE`, userID).Scan(&before); err != nil {
+		var hasPassword bool
+		if err := tx.QueryRow(ctx, `SELECT "githubUserId", "hasPassword" FROM "User" WHERE "id" = $1 FOR UPDATE`, userID).Scan(&before, &hasPassword); err != nil {
 			return noRows(err)
+		}
+		if !hasPassword && before != nil && *before != githubID {
+			return ErrGithubSignInOnly
 		}
 		if _, err := tx.Exec(ctx,
 			`UPDATE "User" SET "githubUserId" = $2, "githubLogin" = $3, "updatedAt" = now() WHERE "id" = $1`, userID, githubID, login); err != nil {
@@ -142,4 +152,11 @@ func (s *Store) ClearGithubSignIn(ctx context.Context, userID, keepHash string) 
 		}
 		return revokeOtherFamilies(ctx, tx, userID, keepHash)
 	})
+}
+
+// UserPassword is the user's password hash, and whether they have a password:
+// an account made with GitHub has the hash of one nobody knows.
+func (s *Store) UserPassword(ctx context.Context, userID string) (hash string, has bool, err error) {
+	err = s.db.QueryRow(ctx, `SELECT "password", "hasPassword" FROM "User" WHERE "id" = $1`, userID).Scan(&hash, &has)
+	return hash, has, noRows(err)
 }

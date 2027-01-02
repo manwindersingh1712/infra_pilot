@@ -141,3 +141,24 @@ func IsPure(value string) bool {
 
 // Expr is the reference expression for ns and key: "${{ns.key}}".
 func Expr(ns, key string) string { return Open + ns + "." + key + "}}" }
+
+// Rename returns value with the namespace of every reference to the service
+// slug from replaced by to; everything else, the spaces inside the braces
+// included, stays as written.
+func Rename(value, from, to string) string {
+	if !strings.Contains(value, Open) {
+		return value
+	}
+	var b strings.Builder
+	last := 0
+	for _, m := range re.FindAllStringSubmatchIndex(value, -1) {
+		if value[m[2]:m[3]] != from {
+			continue
+		}
+		b.WriteString(value[last:m[2]])
+		b.WriteString(to)
+		last = m[3]
+	}
+	b.WriteString(value[last:])
+	return b.String()
+}

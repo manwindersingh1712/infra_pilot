@@ -182,7 +182,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	// Access again at redeem time: the service may have been deleted, or the
 	// user removed from the workspace.
-	owned, err := s.mayReadLogs(r.Context(), id, uid)
+	owned, hide, err := s.mayReadLogs(r.Context(), id, uid)
 	if err != nil {
 		s.streamFailed(w, r, ticket, err, http.StatusInternalServerError, "internal_error")
 		return
@@ -218,7 +218,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer stop()
-	hist, err := s.Logs.Query(ctx, logs.Query{DeploymentID: id, Limit: historyEntries, Newest: true})
+	hist, err := s.Logs.Query(ctx, logs.Query{DeploymentID: id, Limit: historyEntries, Newest: true, HideReferences: hide})
 	if err != nil {
 		s.streamFailed(w, r, ticket, err, http.StatusInternalServerError, "internal_error")
 		return
@@ -290,15 +290,18 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 			if !s.servable(e) { // ruling 3: tool output outside development
 				continue
 			}
+			if hide {
+				e = logs.HideReference(e)
+			}
 			if send("log", capEntry(e)) != nil {
 				return
 			}
 		case <-recheck.C:
 			checkCtx, cancel := context.WithTimeout(ctx, recheckTimeout)
-			may, err := s.mayReadLogs(checkCtx, id, uid)
+			may, hidden, err := s.mayReadLogs(checkCtx, id, uid)
 			cancel()
 			if err == nil && may {
-				checked = time.Now()
+				checked, hide = time.Now(), hidden
 				continue
 			}
 			if err != nil && time.Since(checked) < maxUnchecked {

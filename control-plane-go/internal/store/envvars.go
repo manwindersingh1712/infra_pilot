@@ -7,11 +7,11 @@ import (
 	"github.com/lucsky/cuid"
 )
 
-const envCols = `"id", "serviceId", "key", "value", "createdAt"`
+const envCols = `"id", "serviceId", "key", "value", "createdAt", "refTargets"`
 
 func scanEnvVar(row pgx.Row) (EnvVar, error) {
 	var e EnvVar
-	err := row.Scan(&e.ID, &e.ServiceID, &e.Key, &e.Value, &e.CreatedAt.Time)
+	err := row.Scan(&e.ID, &e.ServiceID, &e.Key, &e.Value, &e.CreatedAt.Time, &e.RefTargets)
 	return e, noRows(err)
 }
 
@@ -21,12 +21,28 @@ func (s *Store) ListEnvVars(ctx context.Context, serviceID string) ([]EnvVar, er
 	return collect(rows, err, scanEnvVar)
 }
 
+// GetEnvVar returns one variable, or ErrNotFound.
+func (s *Store) GetEnvVar(ctx context.Context, serviceID, key string) (EnvVar, error) {
+	return scanEnvVar(s.db.QueryRow(ctx, `SELECT `+envCols+` FROM "EnvVar" WHERE "serviceId" = $1 AND "key" = $2`, serviceID, key))
+}
+
+// UpsertEnvVar stores a variable whose references go by the slug: one written
+// by somebody with the project's member role.
 func (s *Store) UpsertEnvVar(ctx context.Context, serviceID, key, value string) (EnvVar, error) {
+	return s.UpsertBoundEnvVar(ctx, serviceID, key, value, nil)
+}
+
+// UpsertBoundEnvVar stores a variable with its EnvVar.RefTargets.
+func (s *Store) UpsertBoundEnvVar(ctx context.Context, serviceID, key, value string, refTargets map[string]string) (EnvVar, error) {
+	var targets any // NULL, not the JSON null
+	if refTargets != nil {
+		targets = refTargets
+	}
 	return scanEnvVar(s.db.QueryRow(ctx,
-		`INSERT INTO "EnvVar" ("id", "serviceId", "key", "value") VALUES ($1, $2, $3, $4)
-		 ON CONFLICT ("serviceId", "key") DO UPDATE SET "value" = EXCLUDED."value"
+		`INSERT INTO "EnvVar" ("id", "serviceId", "key", "value", "refTargets") VALUES ($1, $2, $3, $4, $5)
+		 ON CONFLICT ("serviceId", "key") DO UPDATE SET "value" = EXCLUDED."value", "refTargets" = EXCLUDED."refTargets"
 		 RETURNING `+envCols,
-		cuid.New(), serviceID, key, value))
+		cuid.New(), serviceID, key, value, targets))
 }
 
 // InsertEnvVarIfAbsent stores the value only when the key is unset and reports

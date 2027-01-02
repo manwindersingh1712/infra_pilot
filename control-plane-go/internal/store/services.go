@@ -275,8 +275,9 @@ func (s *Store) ListServices(ctx context.Context, projectID string) ([]Service, 
 }
 
 // servicesFor reads live services with the roles of $1 on them.
-var servicesFor = `SELECT ` + serviceRole(`"Service"."id"`, `"Service"."projectId"`, "$1") + `, COALESCE(` +
-	projectRole(`"Service"."projectId"`, "$1") + `, ''), ` + serviceCols + ` FROM "Service" WHERE "deletedAt" IS NULL `
+var servicesFor = withReach("$1") + `SELECT ` + serviceRole("rp", "rs") + `, COALESCE(` + projectRole("rp") + `, ''), ` + serviceCols + `
+	FROM "Service"` + onReach("rp", LevelProject, `"Service"."projectId"`) + onReach("rs", LevelService, `"Service"."id"`) + `
+	WHERE "deletedAt" IS NULL `
 
 func scanServiceFor(row pgx.Row) (Service, error) {
 	var role *Role
@@ -292,11 +293,15 @@ func scanServiceFor(row pgx.Row) (Service, error) {
 	return v, nil
 }
 
+func servicesList(minRole Role) string {
+	return servicesFor + `AND ($2 = '' OR "projectId" = $2) AND "id" IN ` + servicesOf("$1", minRole) + `
+		 ORDER BY "createdAt" DESC`
+}
+
 // ListServicesFor returns the services on which the user's role is at least
 // minRole, optionally for one project.
 func (s *Store) ListServicesFor(ctx context.Context, userID, projectID string, minRole Role) ([]Service, error) {
-	rows, err := s.db.Query(ctx, servicesFor+`AND ($2 = '' OR "projectId" = $2) AND "id" IN `+servicesOf("$1", minRole)+`
-		 ORDER BY "createdAt" DESC`, userID, projectID)
+	rows, err := s.db.Query(ctx, servicesList(minRole), userID, projectID)
 	return collect(rows, err, scanServiceFor)
 }
 

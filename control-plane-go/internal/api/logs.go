@@ -101,15 +101,20 @@ func parseLogQuery(deploymentID string, v url.Values) (logs.Query, error) {
 	return q, nil
 }
 
-// mayReadLogs reports whether uid may read the deployment's logs now. Missing,
-// foreign and soft-deleted deployments are all false.
-func (s *Server) mayReadLogs(ctx context.Context, id, uid string) (bool, error) {
-	_, err := s.Store.GetDeploymentFor(ctx, id, uid, logsRole)
+// mayReadLogs reports whether uid may read the deployment's logs now, and
+// whether hidesReferences applies. Missing, foreign and soft-deleted
+// deployments are all false.
+func (s *Server) mayReadLogs(ctx context.Context, id, uid string) (may, hide bool, err error) {
+	d, err := s.Store.GetDeploymentFor(ctx, id, uid, logsRole)
 	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrRoleForbidden) {
-		return false, nil
+		return false, true, nil
 	}
-	return err == nil, err
+	return err == nil, hidesReferences(d), err
 }
+
+// hidesReferences reports whether the log must not name other services of the
+// project: the caller of GetDeploymentFor may not know of them.
+func hidesReferences(d store.Deployment) bool { return !d.ProjectRole.AtLeast(store.RoleViewer) }
 
 // ownedDeployment returns the path's deployment after the access check.
 // It writes the same 404 for missing, malformed, hidden and soft-deleted ids.
@@ -185,6 +190,7 @@ func (s *Server) getLogs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	q.HideReferences = hidesReferences(dep)
 	res, err := s.Logs.Query(r.Context(), q)
 	if err != nil {
 		s.internalError(w, r, err)

@@ -45,14 +45,15 @@ func (s *Store) CreateConnectionFor(ctx context.Context, sourceID, targetID, use
 		return ServiceConnection{}, err
 	}
 	c, err := scanConnection(s.db.QueryRow(ctx,
-		`INSERT INTO "ServiceConnection" ("id", "sourceId", "targetId", "label")
+		withReach("$5")+`INSERT INTO "ServiceConnection" ("id", "sourceId", "targetId", "label")
 		 SELECT $1::text, a."id", b."id", $4::text
 		 FROM "Service" a
-		 JOIN "Service" b ON b."projectId" = a."projectId"
+		 JOIN "Service" b ON b."projectId" = a."projectId"`+
+			onReach("rp", LevelProject, `a."projectId"`)+onReach("ra", LevelService, `a."id"`)+onReach("rb", LevelService, `b."id"`)+`
 		 WHERE a."id" = $2 AND b."id" = $3 AND a."id" <> b."id"
 		   AND a."deletedAt" IS NULL AND b."deletedAt" IS NULL
-		   AND `+serviceRole(`a."id"`, `a."projectId"`, "$5")+` IN `+rolesFrom(minRole)+`
-		   AND `+serviceRole(`b."id"`, `b."projectId"`, "$5")+` IN `+rolesFrom(minRole)+`
+		   AND `+serviceRole("rp", "ra")+` IN `+rolesFrom(minRole)+`
+		   AND `+serviceRole("rp", "rb")+` IN `+rolesFrom(minRole)+`
 		 RETURNING `+connCols, cuid.New(), sourceID, targetID, label, userID))
 	switch {
 	case isUniqueViolation(err):
@@ -83,12 +84,13 @@ func (s *Store) ListProjectConnections(ctx context.Context, projectID, userID st
 // be at least minRole on both, else ErrRoleForbidden.
 func (s *Store) GetConnectionFor(ctx context.Context, id, userID string, minRole Role) (ServiceConnection, error) {
 	end := func(col string) string {
-		return `(SELECT ` + serviceRole(`s."id"`, `s."projectId"`, "$2") + ` FROM "Service" s WHERE s."id" = ` + col + ` AND s."deletedAt" IS NULL)`
+		return `(SELECT ` + serviceRole("rp", "rs") + ` FROM "Service" s` +
+			onReach("rp", LevelProject, `s."projectId"`) + onReach("rs", LevelService, `s."id"`) + `WHERE s."id" = ` + col + ` AND s."deletedAt" IS NULL)`
 	}
 	var c ServiceConnection
 	var source, target *Role
 	err := s.db.QueryRow(ctx,
-		`SELECT `+connCols+`, `+end(`"sourceId"`)+`, `+end(`"targetId"`)+` FROM "ServiceConnection" WHERE "id" = $1`, id, userID).
+		withReach("$2")+`SELECT `+connCols+`, `+end(`"sourceId"`)+`, `+end(`"targetId"`)+` FROM "ServiceConnection" WHERE "id" = $1`, id, userID).
 		Scan(&c.ID, &c.SourceID, &c.TargetID, &c.Label, &c.CreatedAt.Time, &source, &target)
 	if err != nil {
 		return ServiceConnection{}, noRows(err)

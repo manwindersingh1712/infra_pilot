@@ -42,6 +42,7 @@ func TestMigration00012AccessGrants(t *testing.T) {
 	exec(`INSERT INTO "Project" ("id","name","ownerUserId","workspaceId") VALUES ('p1','one','u1','w1')`)
 	exec(`INSERT INTO "Service" ("id","projectId","name","slug","serviceType","branch") VALUES ('s1','p1','one','one','app','main')`)
 	exec(`INSERT INTO "Deployment" ("id","serviceId","commitSha","status","updatedAt") VALUES ('d1','s1','main','queued',now())`)
+	exec(`INSERT INTO "EnvVar" ("id","serviceId","key","value") VALUES ('e1','s1','K','v')`)
 	exec(`INSERT INTO "WorkspaceInvite" ("id","workspaceId","email","role","tokenHash","invitedByUserId","expiresAt") VALUES ('v1','w1','c@x.co','member','h1','u1',now())`)
 	for range 2 {
 		if err := db.MigrateTo(ctx, pool, 12); err != nil {
@@ -49,6 +50,9 @@ func TestMigration00012AccessGrants(t *testing.T) {
 		}
 		count(1, `SELECT count(*) FROM "WorkspaceInvite" WHERE "grants" = '[]'`)
 		refused(`UPDATE "WorkspaceInvite" SET "grants" = '{}'`)
+		count(1, `SELECT count(*) FROM "EnvVar" WHERE "refTargets" IS NULL`) // as before
+		refused(`UPDATE "EnvVar" SET "refTargets" = '[]'`)
+		exec(`UPDATE "EnvVar" SET "refTargets" = '{"db":""}'`)
 		refused(`UPDATE "WorkspaceMember" SET "role" = 'root'`)
 		grant := `INSERT INTO "AccessGrant" ("id","workspaceId","userId","projectId","serviceId","deploymentId","role","grantedByUserId") VALUES `
 		refused(grant + `('g0','w1','u2','p1',NULL,NULL,'viewer','u1')`) // no member

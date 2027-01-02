@@ -10,10 +10,10 @@ import (
 
 // projectsFor reads the projects $1 can see. Who made it and when is for
 // people of the workspace only.
-var projectsFor = `SELECT p."id", p."name", CASE WHEN m."role" = 'guest' THEN '' ELSE p."ownerUserId" END,
-	CASE WHEN m."role" <> 'guest' THEN p."createdAt" END, p."workspaceId", a."role", m."role"
+var projectsFor = withReach("$1") + `SELECT p."id", p."name", CASE WHEN m."role" = 'guest' THEN '' ELSE p."ownerUserId" END,
+	CASE WHEN m."role" <> 'guest' THEN p."createdAt" END, p."workspaceId", ` + projectRole("rp") + `, m."role"
 	FROM "Project" p ` + joinMember(`p."workspaceId"`, "$1") + `
-	CROSS JOIN LATERAL ` + projectRole(`p."id"`, "$1") + ` a `
+	` + onReach("rp", LevelProject, `p."id"`) + `WHERE rp."rank" IS NOT NULL `
 
 func scanProject(row pgx.Row) (Project, error) {
 	var p Project
@@ -48,14 +48,14 @@ func (s *Store) CreateProject(ctx context.Context, name, userID, workspaceID str
 // only see a service or a deployment.
 func (s *Store) ListProjects(ctx context.Context, userID, workspaceID string) ([]Project, error) {
 	rows, err := s.db.Query(ctx,
-		projectsFor+`WHERE $2 = '' OR p."workspaceId" = $2 ORDER BY p."createdAt" DESC`, userID, workspaceID)
+		projectsFor+`AND ($2 = '' OR p."workspaceId" = $2) ORDER BY p."createdAt" DESC`, userID, workspaceID)
 	return collect(rows, err, scanProject)
 }
 
 // GetProjectFor returns a project the user can see. ErrNotFound for a
 // stranger, ErrRoleForbidden for a role below minRole.
 func (s *Store) GetProjectFor(ctx context.Context, id, userID string, minRole Role) (Project, error) {
-	p, err := scanProject(s.db.QueryRow(ctx, projectsFor+`WHERE p."id" = $2`, userID, id))
+	p, err := scanProject(s.db.QueryRow(ctx, projectsFor+`AND p."id" = $2`, userID, id))
 	if err != nil {
 		return Project{}, err
 	}

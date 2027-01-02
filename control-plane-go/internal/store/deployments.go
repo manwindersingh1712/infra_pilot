@@ -135,9 +135,20 @@ func (s *Store) QueueDeployment(ctx context.Context, in QueueInput) (Deployment,
 	return d, nil
 }
 
+const supersededPush = "Superseded by a newer push"
+
 // supersededByPush is the warning of a push deployment a newer push replaced.
 func supersededByPush(sha string) string {
-	return "Superseded by a newer push (" + sha[:min(7, len(sha))] + ")."
+	return supersededPush + " (" + sha[:min(7, len(sha))] + ")."
+}
+
+// WithoutPushCommit is a deployment warning without the commit of another
+// deployment that supersededByPush names.
+func WithoutPushCommit(warning string) string {
+	if strings.HasPrefix(warning, supersededPush+" (") {
+		return supersededPush + "."
+	}
+	return warning
 }
 
 const supersededByManual = "Superseded by a newer deployment."
@@ -634,10 +645,11 @@ func (s *Store) GetJob(ctx context.Context, id string) (Job, error) {
 
 // deploymentsFor reads deployments of live services with the roles of $1 on
 // them.
-var deploymentsFor = `SELECT ` + deploymentRole(`"Deployment"."id"`, `s."sid"`, `s."pid"`, "$1") + `, COALESCE(` +
-	serviceRole(`s."sid"`, `s."pid"`, "$1") + `, ''), COALESCE(` + projectRole(`s."pid"`, "$1") + `, ''), ` + deploymentCols + `
+var deploymentsFor = withReach("$1") + `SELECT ` + deploymentRole("rp", "rs", "rd") + `, COALESCE(` + serviceRole("rp", "rs") + `, ''), COALESCE(` +
+	projectRole("rp") + `, ''), ` + deploymentCols + `
 	FROM "Deployment" CROSS JOIN LATERAL
-	  (SELECT v."id" AS "sid", v."projectId" AS "pid" FROM "Service" v WHERE v."id" = "Deployment"."serviceId" AND v."deletedAt" IS NULL) s `
+	  (SELECT v."id" AS "sid", v."projectId" AS "pid" FROM "Service" v WHERE v."id" = "Deployment"."serviceId" AND v."deletedAt" IS NULL) s ` +
+	onReach("rp", LevelProject, `s."pid"`) + onReach("rs", LevelService, `s."sid"`) + onReach("rd", LevelDeployment, `"Deployment"."id"`)
 
 func scanDeploymentFor(row pgx.Row) (Deployment, error) {
 	var role *Role

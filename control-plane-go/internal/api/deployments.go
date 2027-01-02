@@ -32,6 +32,9 @@ func answerDeployment(d store.Deployment) deploymentAnswer {
 		}
 	}
 	if !d.ServiceRole.AtLeast(store.RoleViewer) {
+		for i, w := range a.Warnings { // a copy: no role on the service, none on the project
+			a.Warnings[i] = store.WithoutPushCommit(w)
+		}
 		a.CommitURL, a.ContainerID, a.HostPort, a.VolumePath = nil, nil, nil, nil
 		if d.BuildInfo != nil {
 			var info struct {

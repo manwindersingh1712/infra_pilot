@@ -611,6 +611,39 @@ func TestLeavingDisconnectsThePersonalAccount(t *testing.T) {
 	link(u.ID, store.PersonalWorkspaceID(u.ID), installation(101, "octo")) // theirs again
 }
 
+// A guest could not disconnect their own GitHub account any more.
+func TestBecomingAGuestDisconnectsThePersonalAccount(t *testing.T) {
+	st, ctx := newStore(t), context.Background()
+	f := testutil.Seed(t, st, store.TypeApp)
+	ws, u := sharedWorkspace(t, st, f.UserID), newAccount(t, st)
+	addMember(t, ws, u.ID, store.RoleAdmin)
+	org := installation(102, "acme")
+	org.AccountType = "Organization"
+	for _, in := range []store.GithubInstallation{installation(101, "octo"), org} {
+		if err := st.LinkInstallation(ctx, u.ID, ws, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := must(st.CreateProject(ctx, "shared", f.UserID, ws, store.RoleMember))
+	repo, inst := int64(55), int64(101)
+	svc := must(st.CreateService(ctx, store.NewService{ProjectID: p.ID, Name: "x", ServiceType: store.TypeApp, Branch: "main", GithubRepoID: &repo, GithubInstallationID: &inst}))
+	for _, c := range []struct {
+		role    store.Role
+		removed []int64
+	}{{store.RoleMember, nil}, {store.RoleViewer, nil}, {store.RoleGuest, []int64{101}}} {
+		if _, _, err := st.SetMemberRole(ctx, ws, f.UserID, u.ID, c.role, store.RoleAdmin); err != nil {
+			t.Fatal(err)
+		}
+		if got := must(st.RemovedInstallationIDs(ctx, ws)); !slices.Equal(got, c.removed) {
+			t.Fatalf("as %s: removed %v", c.role, got)
+		}
+		linked := 1 - len(c.removed)
+		if n := countRows(t, `SELECT count(*)::int FROM "Service" WHERE "id" = $1 AND "githubInstallationId" IS NOT NULL AND "githubRepoId" = 55`, svc.ID); n != linked {
+			t.Errorf("as %s: the service's link: %d", c.role, n)
+		}
+	}
+}
+
 // A user of an older API gets the missing workspace, once.
 func TestEnsurePersonalWorkspace(t *testing.T) {
 	st, ctx := newStore(t), context.Background()

@@ -27,6 +27,7 @@ import (
 
 // refTargetInput is what a reference to a service can read.
 type refTargetInput struct {
+	ID          string
 	Slug        string
 	ServiceType string
 	// Password is a managed database's generated password ("" = none yet).
@@ -40,6 +41,7 @@ type refTargetInput struct {
 // variables win, then the published variables, then the service's own
 // (P2-5 STAFF-2 (c)).
 type refTarget struct {
+	id     string
 	slug   string
 	vars   map[string]string
 	secret map[string]bool // values to scrub from the consumer's output
@@ -58,7 +60,7 @@ type refTarget struct {
 }
 
 func newRefTarget(in refTargetInput) *refTarget {
-	t := &refTarget{slug: in.Slug, vars: map[string]string{}, secret: map[string]bool{}, needsPassword: map[string]bool{}}
+	t := &refTarget{id: in.ID, slug: in.Slug, vars: map[string]string{}, secret: map[string]bool{}, needsPassword: map[string]bool{}}
 	for k, v := range in.User {
 		t.vars[k], t.secret[k] = v, true // every own variable is treated as a secret, like the consumer's
 	}
@@ -94,6 +96,9 @@ func newRefTarget(in refTargetInput) *refTarget {
 type refScope struct {
 	services map[string]*refTarget // by slug: live services of the project
 	shared   map[string]string     // decrypted shared variables
+	// bound are the store.EnvVar.RefTargets of the consumer's variables that
+	// have them, by key.
+	bound map[string]map[string]string
 }
 
 // refResult is the resolved env, the secret values the references put into
@@ -224,7 +229,7 @@ func resolveRefs(env map[string]string, scope refScope) (refResult, error) {
 			return refResult{}, &refError{code: codeTooLarge, key: k, total: true}
 		}
 		v, err := refs.ReplaceLimit(env[k], limit, func(r refs.Ref) (string, error) {
-			val, secret, err := scope.lookup(r)
+			val, secret, err := scope.lookup(k, r)
 			if err != nil {
 				re := &refError{key: k, ref: r, code: codeUnknownRef, noService: errors.Is(err, errRefNoService)}
 				if errors.Is(err, errRefUnresolved) {
@@ -334,8 +339,10 @@ var (
 	errRefUnresolved = errors.New("not deployed yet") // unresolved_reference
 )
 
-// lookup is one reference's value and whether it is a secret.
-func (s refScope) lookup(r refs.Ref) (string, bool, error) {
+// lookup is the value of one reference of the variable key, and whether it is
+// a secret. A bound reference to another service than the one that has the
+// slug now fails as if there were none.
+func (s refScope) lookup(key string, r refs.Ref) (string, bool, error) {
 	if r.IsShared() { // never a service, even if a row held the slug (P2-1 ruling 2)
 		v, ok := s.shared[r.Key]
 		if !ok {
@@ -344,7 +351,7 @@ func (s refScope) lookup(r refs.Ref) (string, bool, error) {
 		return v, true, nil
 	}
 	t, ok := s.services[r.Namespace]
-	if !ok {
+	if targets, bound := s.bound[key]; !ok || bound && (t.id == "" || targets[r.Namespace] != t.id) {
 		return "", false, errRefNoService
 	}
 	if v, ok := t.vars[r.Key]; ok {
@@ -357,7 +364,7 @@ func (s refScope) lookup(r refs.Ref) (string, bool, error) {
 }
 
 // deployEnv is a service's variables for a deployment with every reference
-// resolved (decryptedEnv, then resolveRefs), and the secret values the
+// resolved (resolveRefs), and the secret values the
 // references added (to scrub). Without a reference nothing more is read.
 // A reference that cannot be resolved, or a value that resolves too large,
 // is a non-retryable error (UnknownReference, UnresolvedReference,
@@ -367,7 +374,18 @@ func (s refScope) lookup(r refs.Ref) (string, bool, error) {
 // to the deployment (the store drops duplicates: each activity that uses
 // the env resolves it again).
 func (a *Activities) deployEnv(ctx context.Context, job store.Job) (map[string]string, []string, error) {
-	env, err := a.decryptedEnv(ctx, job.ServiceID)
+	vars, err := a.Store.ListEnvVars(ctx, job.ServiceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	raw, bound := make(map[string]string, len(vars)), map[string]map[string]string{}
+	for _, v := range vars {
+		raw[v.Key] = v.Value
+		if v.RefTargets != nil {
+			bound[v.Key] = v.RefTargets
+		}
+	}
+	env, err := a.decryptEnv(job.ServiceID, raw)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -379,6 +397,7 @@ func (a *Activities) deployEnv(ctx context.Context, job store.Job) (map[string]s
 	if err != nil {
 		return nil, nil, err
 	}
+	scope.bound = bound
 	res, err := resolveRefs(env, scope)
 	var re *refError
 	if errors.As(err, &re) {
@@ -425,7 +444,7 @@ func (a *Activities) refScope(ctx context.Context, projectID string, bySlug map[
 			if err != nil {
 				return refScope{}, err
 			}
-			in := refTargetInput{Slug: svc.Slug, ServiceType: svc.ServiceType, User: user, System: a.targetSystemVars(svc)}
+			in := refTargetInput{ID: svc.ID, Slug: svc.Slug, ServiceType: svc.ServiceType, User: user, System: a.targetSystemVars(svc)}
 			if managed {
 				in.Password = user[m.PasswordEnv]
 			}

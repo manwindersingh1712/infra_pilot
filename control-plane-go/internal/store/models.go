@@ -168,6 +168,9 @@ type EnvVar struct {
 	Key       string    `json:"key"`
 	Value     string    `json:"value"`
 	CreatedAt Timestamp `json:"createdAt"`
+	// RefTargets are the services, by slug, to which the value's references
+	// are bound ("": none). Nil: references go by the slug.
+	RefTargets map[string]string `json:"-"`
 	// Reference is set by the API on a value made only of references
 	// (refs.IsPure): it holds no secret, so it is listed as written (P2-6
 	// PROD-2).

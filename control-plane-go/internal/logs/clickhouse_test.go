@@ -92,6 +92,7 @@ func TestClickHouseRoundTrip(t *testing.T) {
 	if len(got) != 2 || got[0] != entries[0] || got[1] != entries[1] {
 		t.Fatalf("Query = %+v", got)
 	}
+	checkHiddenReferences(t, ctx, ch)
 	errs, _ := ch.Query(ctx, Query{DeploymentID: "d1", Search: "it's", Sources: []string{"stderr"}})
 	if len(errs) != 1 || errs[0].Message != "it's an error" {
 		t.Fatalf("filtered = %+v", errs)
@@ -109,5 +110,52 @@ func TestClickHouseRoundTrip(t *testing.T) {
 	}
 	if n, err := ch.Count(ctx, "d1"); err != nil || n != 2 {
 		t.Fatalf("Count = %d %v", n, err)
+	}
+}
+
+// A search finds what the reader is shown, and never the text that is hidden,
+// in both tiers.
+func checkHiddenReferences(t *testing.T, ctx context.Context, ch *ClickHouse) {
+	t.Helper()
+	now := time.Now()
+	line := func(source, message string) Entry {
+		return Entry{DeploymentID: "refs", Source: source, Message: message, Timestamp: FormatTime(now)}
+	}
+	unknown := line("system", "[error] Variable A references secretdb.X, but the service secretdb has no variable X. It publishes HIDDEN_URL. Fix the reference in Variables. [unknown_reference]")
+	unresolved := line("system", "[error] Variable B references secretdb.URL, which secretdb publishes only once it has been deployed. [unresolved_reference]")
+	app := line("stdout", "[error] Variable A references secretdb.X of the app itself [unknown_reference]")
+	other := line("system", "[error] Target port must be a whole number. [invalid_target_port]")
+	if err := ch.Insert(ctx, []Entry{unknown, unresolved, app, other}); err != nil {
+		t.Fatal(err)
+	}
+	for _, hot := range [][]Entry{nil, {unknown, app}} { // flushed already: merged by message
+		a := &Aggregator{Hot: newFakeHot(map[string][]Entry{"refs": hot}), Warm: ch, Now: func() time.Time { return now.Add(time.Hour) }}
+		for _, c := range []struct {
+			search             string
+			hide               bool
+			hidden, named, all int
+		}{{"", false, 0, 3, 4}, {"", true, 2, 1, 4}, {"SecretDB", true, 0, 1, 1}, {"hidden_url", true, 0, 0, 0}, {"hidden_url", false, 0, 1, 1}, {"could not be resolved", true, 2, 0, 2}} {
+			if hot != nil && c.search != "" {
+				continue // the recent lines are not searched
+			}
+			start := now.Add(-time.Hour)
+			end := now.Add(2 * time.Hour)
+			res, err := a.Query(ctx, Query{DeploymentID: "refs", Start: &start, End: &end, Search: c.search, HideReferences: c.hide, Limit: 50})
+			if err != nil {
+				t.Fatal(err)
+			}
+			hidden, named := 0, 0
+			for _, e := range res.Logs {
+				if e.Message == HiddenReferenceError {
+					hidden++
+				}
+				if strings.Contains(e.Message, "secretdb") {
+					named++
+				}
+			}
+			if hidden != c.hidden || named != c.named || len(res.Logs) != c.all {
+				t.Errorf("search %q, hide %v, %d recent: %+v", c.search, c.hide, len(hot), res.Logs)
+			}
+		}
 	}
 }

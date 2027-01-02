@@ -92,37 +92,55 @@ func inside(user string) string {
 		 WHERE g."userId" = ` + user + ` AND s."deletedAt" IS NULL)`
 }
 
-// highest is the subquery of the highest role of rows, a query of roles. It is
-// NULL, or no row in a LATERAL join, when there is none.
-func highest(rows string) string {
-	order := make([]string, len(roles))
-	for i, r := range roles {
-		order[i] = "'" + string(r) + "'"
-	}
-	return `(SELECT r."role" FROM (` + rows + `) r ORDER BY array_position(ARRAY[` + strings.Join(order, ", ") + `], r."role") DESC LIMIT 1)`
+// withReach starts a query that needs the user's roles. It reads access and
+// inside once into reach: the highest role on each target they name, as a rank
+// (the place in roles, from 1). The query joins the targets it reads with
+// onReach, so a list costs one join and not one look at the grants per row.
+func withReach(user string) string {
+	return `WITH reach AS MATERIALIZED (SELECT x."level", x."target", max(array_position(` + roleArray + `, x."role")) AS "rank" FROM (
+		 SELECT CASE WHEN acc."projectId" IS NOT NULL THEN 'project' WHEN acc."serviceId" IS NOT NULL THEN 'service' ELSE 'deployment' END AS "level",
+		   COALESCE(acc."projectId", acc."serviceId", acc."deploymentId") AS "target", acc."role" FROM ` + access(user) + ` acc
+		UNION ALL
+		 SELECT v."level", v."target", 'guest' FROM ` + inside(user) + ` ins
+		 CROSS JOIN LATERAL (VALUES ('project', ins."projectId"), ('service', ins."serviceId")) v("level", "target")
+		) x GROUP BY x."level", x."target") `
 }
 
-// projectRole is the subquery of the user's role on a project: RoleGuest when
-// they can only see something inside it, NULL when they cannot see it. The
-// arguments, here and below, are placeholders or columns of an outer table:
-// targets not under the alias acc, ins or r, the user not under p, m, g, s or d.
-func projectRole(projectID, user string) string {
-	return highest(`SELECT acc."role" FROM ` + access(user) + ` acc WHERE acc."projectId" = ` + projectID + `
-		UNION ALL SELECT 'guest' FROM ` + inside(user) + ` ins WHERE ins."projectId" = ` + projectID)
+// roleArray is roles in SQL.
+var roleArray = func() string {
+	list := make([]string, len(roles))
+	for i, r := range roles {
+		list[i] = "'" + string(r) + "'"
+	}
+	return `ARRAY[` + strings.Join(list, ", ") + `]`
+}()
+
+// onReach joins the user's row of reach for one target, a column, as alias.
+func onReach(alias string, level Level, target string) string {
+	return ` LEFT JOIN reach ` + alias + ` ON ` + alias + `."level" = '` + string(level) + `' AND ` + alias + `."target" = ` + target + ` `
 }
+
+// projectRole is the user's role on a project, in SQL: RoleGuest when they can
+// only see something inside it, NULL when they cannot see it. The arguments,
+// here and below, are aliases of onReach.
+func projectRole(project string) string { return roleOf(project + `."rank"`) }
 
 // serviceRole is projectRole for a service; the caller checks "deletedAt".
-func serviceRole(serviceID, projectID, user string) string {
-	return highest(`SELECT acc."role" FROM ` + access(user) + ` acc WHERE acc."projectId" = ` + projectID + ` OR acc."serviceId" = ` + serviceID + `
-		UNION ALL SELECT 'guest' FROM ` + inside(user) + ` ins WHERE ins."serviceId" = ` + serviceID)
+func serviceRole(project, service string) string {
+	return roleOf(`GREATEST(` + passedDown(project) + `, ` + service + `."rank")`)
 }
 
 // deploymentRole is projectRole for a deployment; the caller checks the
 // service's "deletedAt".
-func deploymentRole(deploymentID, serviceID, projectID, user string) string {
-	return highest(`SELECT acc."role" FROM ` + access(user) + ` acc
-		WHERE acc."projectId" = ` + projectID + ` OR acc."serviceId" = ` + serviceID + ` OR acc."deploymentId" = ` + deploymentID)
+func deploymentRole(project, service, deployment string) string {
+	return roleOf(`GREATEST(` + passedDown(project) + `, ` + passedDown(service) + `, ` + deployment + `."rank")`)
 }
+
+// passedDown is the rank that what is inside a target takes from it: none from
+// RoleGuest, the lowest, which only says that the target exists.
+func passedDown(alias string) string { return `NULLIF(` + alias + `."rank", 1)` }
+
+func roleOf(rank string) string { return `(` + roleArray + `)[` + rank + `]` }
 
 // projectsOf is the subquery of the ids of the projects on which the user's
 // role is at least minRole. It is the same rule as projectRole, read from the

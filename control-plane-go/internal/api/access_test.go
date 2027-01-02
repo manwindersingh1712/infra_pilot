@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,7 +11,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"infrapilot/internal/logs"
 	"infrapilot/internal/store"
 )
 
@@ -139,8 +142,11 @@ func TestDeploymentGrantShowsTheDeployment(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE "Deployment" SET "hostPort" = 20001, "containerId" = 'cafe', "volumePath" = 'vol' WHERE "id" = $1`, w.dep); err != nil {
 		t.Fatal(err)
 	}
+	if err := h.st.AddDeploymentWarning(ctx, w.dep, "Superseded by a newer push (abcdef1)."); err != nil {
+		t.Fatal(err)
+	}
 	_, tok := h.guestOf(w, [3]string{"deploymentId", w.dep, "viewer"})
-	hidden = append(hidden, "run-me", "20001", "cafe", `"vol"`, "github.com", "acme")
+	hidden = append(hidden, "abcdef1", "run-me", "20001", "cafe", `"vol"`, "github.com", "acme")
 	for _, url := range []string{"/deployments", "/deployments/" + w.dep, "/projects", "/services", "/projects/" + w.project + "/canvas", "/projects/" + w.project + "/references"} {
 		rec := h.send("GET", url, tok, nil)
 		if rec.Code != 200 {
@@ -158,9 +164,12 @@ func TestDeploymentGrantShowsTheDeployment(t *testing.T) {
 	if rec := h.send("POST", "/logs/deployments/"+w.dep+"/stream-ticket", tok, nil); rec.Code != 200 {
 		t.Errorf("ticket: %d %s", rec.Code, rec.Body)
 	}
+	if fmt.Sprint(d["warnings"]) != "[Superseded by a newer push.]" {
+		t.Errorf("warnings %v", d["warnings"])
+	}
 	// The service's own viewer sees the rest.
 	_, tok = h.guestOf(w, [3]string{"serviceId", w.app, "viewer"})
-	if b := h.send("GET", "/deployments/"+w.dep, tok, nil).Body.String(); !strings.Contains(b, "run-me") || !strings.Contains(b, "20001") {
+	if b := h.send("GET", "/deployments/"+w.dep, tok, nil).Body.String(); !strings.Contains(b, "run-me") || !strings.Contains(b, "(abcdef1)") || !strings.Contains(b, "20001") {
 		t.Errorf("as a viewer of the service: %s", b)
 	}
 }
@@ -423,4 +432,95 @@ func TestGuestStory(t *testing.T) {
 			t.Errorf("the audit lines hold %q", private)
 		}
 	}
+}
+
+// A guest's workspace does not say how many people it has, or since when.
+func TestWorkspaceOfAGuest(t *testing.T) {
+	h := newRoleHarness(t)
+	w := h.world()
+	_, guest := h.guestOf(w)
+	for who, c := range map[string]struct {
+		tok  string
+		want bool
+	}{"guest": {guest, false}, "viewer": {w.tok[store.RoleViewer], true}} {
+		for _, ws := range decode[[]map[string]any](t, h.send("GET", "/workspaces", c.tok, nil)) {
+			if ws["id"] != w.ws {
+				continue
+			}
+			_, count := ws["memberCount"]
+			_, created := ws["createdAt"]
+			if count != c.want || created != c.want || ws["name"] == nil {
+				t.Errorf("%s: %v", who, ws)
+			}
+		}
+	}
+}
+
+// The log of a deployment names other services only to who may see the project:
+// in the history, in the stream's history and live.
+func TestLogsHideOtherServices(t *testing.T) {
+	sf := newStreamFixture(t, func(d *Deps) { d.Stream.Recheck = 20 * time.Millisecond })
+	ctx := context.Background()
+	ws, owner := store.PersonalWorkspaceID(sf.user), sf.hs.token(sf.user)
+	line := logs.Entry{DeploymentID: sf.dep.ID, Source: "system", Timestamp: logs.FormatTime(time.Now()),
+		Message: "[error] Variable A references secretdb.X, but the service secretdb has no variable X. It publishes HIDDEN_URL. Fix the reference in Variables. [unknown_reference]"}
+	sf.hs.hot.entries[sf.dep.ID] = []logs.Entry{line}
+	u, err := sf.hs.st.CreateUser(ctx, "guest@x.co", "h", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := sf.hs.token(u.ID)
+	if _, err := pool.Exec(ctx, `INSERT INTO "WorkspaceMember" ("workspaceId","userId","role") VALUES ($1,$2,'guest')`, ws, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	grants := "/workspaces/" + ws + "/members/" + u.ID + "/grants"
+	give := func(level, id string) string {
+		rec := sf.hs.do("PUT", grants, owner, obj{"target": obj{"type": level, "id": id}, "role": "viewer"})
+		expectStatus(t, rec, 200)
+		out, _ := decode[map[string]any](t, rec)["id"].(string)
+		return out
+	}
+	shows := func(what, body string, named bool) {
+		t.Helper()
+		if strings.Contains(body, "secretdb") != named || strings.Contains(body, "HIDDEN_URL") != named || strings.Contains(body, "[reference_error]") == named {
+			t.Errorf("%s: %s", what, body)
+		}
+	}
+	url := "/logs/deployments/" + sf.dep.ID
+	history := func(what, tok string, named bool) {
+		t.Helper()
+		for _, q := range []string{"", "?search=secretdb", "?sources=system"} {
+			rec := sf.hs.do("GET", url+q, tok, nil)
+			expectStatus(t, rec, 200)
+			shows(what+q, rec.Body.String(), named)
+		}
+	}
+	history("owner", owner, true)
+	give("deployment", sf.dep.ID)
+	history("deployment", tok, false)
+	give("service", sf.dep.ServiceID)
+	history("service", tok, false)
+	svc, err := sf.hs.st.GetService(ctx, sf.dep.ServiceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	onProject := give("project", svc.ProjectID)
+	history("project", tok, true)
+
+	ticket := decode[map[string]string](t, sf.hs.do("POST", url+"/stream-ticket", tok, nil))["ticket"]
+	resp, _ := sf.open(t, ticket)
+	rd := &sseReader{t: t, rd: bufio.NewReader(resp.Body)}
+	shows("stream history", rd.next().data, true)
+	sf.hs.live.ch <- line
+	shows("live", rd.next().data, true)
+	// The stream goes on with the grant on the service, and hides them from now on.
+	expectStatus(t, sf.hs.do("DELETE", grants+"/"+onProject, owner, nil), 204)
+	time.Sleep(300 * time.Millisecond)
+	sf.hs.live.ch <- line
+	shows("live, without the project", rd.next().data, false)
+
+	ticket = decode[map[string]string](t, sf.hs.do("POST", url+"/stream-ticket", tok, nil))["ticket"]
+	resp, _ = sf.open(t, ticket)
+	rd = &sseReader{t: t, rd: bufio.NewReader(resp.Body)}
+	shows("a new stream", rd.next().data, false)
 }

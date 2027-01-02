@@ -1,6 +1,8 @@
 -- Access by project, service and deployment: a grant gives one member of a
 -- workspace one role on one target and what belongs to it. A guest is a member
--- who reaches nothing but their grants. Additive: code of 00011 runs with it.
+-- who reaches nothing but their grants. Stop the API first. Binaries of 00011
+-- do not know guests and would list the whole workspace to them: before going
+-- back to them, migrate down to 11, which removes guests.
 
 -- +goose Up
 ALTER TABLE "WorkspaceMember" DROP CONSTRAINT "WorkspaceMember_role_check",
@@ -8,6 +10,12 @@ ALTER TABLE "WorkspaceMember" DROP CONSTRAINT "WorkspaceMember_role_check",
 ALTER TABLE "WorkspaceInvite" DROP CONSTRAINT "WorkspaceInvite_role_check",
   ADD CONSTRAINT "WorkspaceInvite_role_check" CHECK ("role" IN ('admin', 'member', 'viewer', 'guest')),
   ADD COLUMN "grants" JSONB NOT NULL DEFAULT '[]' CHECK (jsonb_typeof("grants") = 'array'); -- [{type, id, role}], made when it is accepted
+
+-- The services that a variable's references name, {slug: service id} ("": there
+-- was none), when its writer may not use every variable of the project: they
+-- resolve to these services only. NULL: written by a project member, or older;
+-- references go by the slug.
+ALTER TABLE "EnvVar" ADD COLUMN "refTargets" JSONB CHECK (jsonb_typeof("refTargets") = 'object');
 
 -- "workspaceId" is the target's workspace: the store checks it under the
 -- workspace's lock, and projects never move. The key to the membership ends a
@@ -34,7 +42,9 @@ CREATE UNIQUE INDEX "AccessGrant_serviceId_userId_key" ON "AccessGrant"("service
 CREATE UNIQUE INDEX "AccessGrant_deploymentId_userId_key" ON "AccessGrant"("deploymentId", "userId") WHERE "deploymentId" IS NOT NULL;
 
 -- +goose Down
--- Every grant is lost, and guests are removed from their workspaces.
+-- Every grant is lost, and guests are removed from their workspaces. Every
+-- reference goes by its slug again.
+ALTER TABLE "EnvVar" DROP COLUMN "refTargets";
 DROP TABLE "AccessGrant";
 DELETE FROM "WorkspaceInvite" WHERE "role" = 'guest';
 DELETE FROM "WorkspaceMember" WHERE "role" = 'guest';

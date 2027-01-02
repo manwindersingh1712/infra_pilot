@@ -46,8 +46,8 @@ type Workspace struct {
 	Name        string    `json:"name"`
 	Personal    bool      `json:"personal"`
 	Role        Role      `json:"role"`
-	MemberCount int       `json:"memberCount"`
-	CreatedAt   Timestamp `json:"createdAt"`
+	MemberCount int       `json:"memberCount,omitzero"` // these two are not read for a guest
+	CreatedAt   Timestamp `json:"createdAt,omitzero"`
 }
 
 type WorkspaceMember struct {
@@ -81,7 +81,8 @@ type InvitePreview struct {
 
 const (
 	workspaceCols = `w."id", w."name", w."personal", m."role",
-		(SELECT count(*)::int FROM "WorkspaceMember" c WHERE c."workspaceId" = w."id"), w."createdAt"`
+		CASE WHEN m."role" = 'guest' THEN 0 ELSE (SELECT count(*)::int FROM "WorkspaceMember" c WHERE c."workspaceId" = w."id") END,
+		CASE WHEN m."role" <> 'guest' THEN w."createdAt" END`
 	// openInvite matches an invite i that can still be accepted.
 	openInvite = `i."acceptedAt" IS NULL AND i."revokedAt" IS NULL AND i."expiresAt" > now()`
 )
@@ -90,7 +91,11 @@ var workspaceFrom = ` FROM "Workspace" w ` + joinMember(`w."id"`, "$1") + ` `
 
 func scanWorkspace(row pgx.Row) (Workspace, error) {
 	var w Workspace
-	err := row.Scan(&w.ID, &w.Name, &w.Personal, &w.Role, &w.MemberCount, &w.CreatedAt.Time)
+	var created *time.Time
+	err := row.Scan(&w.ID, &w.Name, &w.Personal, &w.Role, &w.MemberCount, &created)
+	if created != nil {
+		w.CreatedAt.Time = *created
+	}
 	return w, noRows(err)
 }
 
@@ -220,7 +225,8 @@ func (s *Store) lockedMember(ctx context.Context, w Workspace, targetID string) 
 
 // SetMemberRole changes the target's role and returns them with the role they
 // had. Only an owner makes or changes an owner. Who can no longer invite loses
-// the invites they made.
+// the invites they made, and a guest, who can no longer manage it, their own
+// GitHub account as in RemoveMember.
 func (s *Store) SetMemberRole(ctx context.Context, workspaceID, actorID, targetID string, role, minRole Role) (m WorkspaceMember, was Role, err error) {
 	if !role.Valid() {
 		return m, "", errors.New("set member role: invalid role")
@@ -245,6 +251,11 @@ func (s *Store) SetMemberRole(ctx context.Context, workspaceID, actorID, targetI
 		}
 		if role.AtLeast(RoleAdmin) {
 			return nil
+		}
+		if role == RoleGuest {
+			if err := tx.unlinkPersonalInstallations(ctx, workspaceID, targetID); err != nil {
+				return err
+			}
 		}
 		return tx.revokeInvitesOf(ctx, workspaceID, targetID)
 	})

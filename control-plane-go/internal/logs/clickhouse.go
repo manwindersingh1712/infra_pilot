@@ -39,6 +39,9 @@ type Query struct {
 	// within them) instead of the first Limit; the SSE history needs the tail,
 	// the HTTP endpoint keeps the head for its pagination.
 	Newest bool
+	// HideReferences returns every line through HideReference, and a search
+	// finds only what is returned.
+	HideReferences bool
 }
 
 type ClickHouse struct{ conn driver.Conn }
@@ -131,7 +134,12 @@ func buildQuery(q Query) (string, []any) {
 		args = append(args, q.Sources)
 	}
 	if q.Search != "" {
-		where = append(where, "message ILIKE ?")
+		message := "message"
+		if q.HideReferences {
+			message = "if(source = 'system' AND match(message, ?), ?, message)"
+			args = append(args, referenceError, HiddenReferenceError)
+		}
+		where = append(where, message+" ILIKE ?")
 		args = append(args, "%"+q.Search+"%")
 	}
 	limit := q.Limit

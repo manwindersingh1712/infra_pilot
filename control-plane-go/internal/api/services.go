@@ -712,10 +712,11 @@ func (s *Server) setServiceEnv(w http.ResponseWriter, r *http.Request) {
 				return errInvalidPortVariable
 			}
 		}
-		if err := s.mayReference(ctx, tx, svc, userID(r), body.Key, *body.Value); err != nil {
+		targets, err := s.mayReference(ctx, tx, svc, userID(r), body.Key, *body.Value)
+		if err != nil {
 			return err
 		}
-		ev, err = tx.UpsertEnvVar(ctx, svc.ID, body.Key, enc)
+		ev, err = tx.UpsertBoundEnvVar(ctx, svc.ID, body.Key, enc, targets)
 		return err
 	})
 	var forbidden *referenceForbidden

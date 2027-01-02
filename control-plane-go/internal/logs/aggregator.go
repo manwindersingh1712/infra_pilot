@@ -59,6 +59,17 @@ const (
 // Query reads from Redis when the range is recent and Redis has data,
 // otherwise from ClickHouse, merging in Redis when the range reaches now.
 func (a *Aggregator) Query(ctx context.Context, q Query) (Result, error) {
+	res, err := a.query(ctx, q)
+	if q.HideReferences {
+		res.Logs = slices.Clone(res.Logs)
+		for i, e := range res.Logs { // after the tiers were merged by message
+			res.Logs[i] = HideReference(e)
+		}
+	}
+	return res, err
+}
+
+func (a *Aggregator) query(ctx context.Context, q Query) (Result, error) {
 	if q.Limit <= 0 {
 		q.Limit = 100
 	}

@@ -150,7 +150,10 @@ func TestBuildEpochUnderConcurrentWrites(t *testing.T) {
 				if _, err := tx.GetServiceForUpdate(ctx, svc.id); err != nil {
 					return err
 				}
-				_, err := pool.Exec(ctx, `SELECT 1`) // held across another round trip
+				// Held across another round trip, on the transaction's own
+				// connection: one from the pool would wait for ever once the
+				// other writers hold them all while they wait for this row.
+				_, err := tx.GetServiceForUpdate(ctx, svc.id)
 				return err
 			}))
 		}

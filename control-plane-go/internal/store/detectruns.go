@@ -136,13 +136,12 @@ func (s *Store) PendingDetectRun(ctx context.Context, serviceID string, maxAge t
 }
 
 // GetDetectRunFor returns run runID of service serviceID when the service is
-// live and in a project the user can see; ErrNotFound otherwise.
+// live and the user can see it; ErrNotFound otherwise.
 func (s *Store) GetDetectRunFor(ctx context.Context, userID, serviceID, runID string) (DetectRun, error) {
 	return scanDetectRun(s.db.QueryRow(ctx,
 		`SELECT `+detectRunCols+` FROM "DetectRun"
-		 WHERE "id" = $1 AND "serviceId" = $2 AND "serviceId" IN (
-		     SELECT s."id" FROM "Service" s
-		     WHERE s."projectId" IN `+projectsOf("$3")+` AND s."deletedAt" IS NULL)`,
+		 WHERE "id" = $1 AND "serviceId" = $2 AND "serviceId" IN `+servicesOf("$3", RoleViewer)+`
+		   AND EXISTS (SELECT 1 FROM "Service" s WHERE s."id" = "serviceId" AND s."deletedAt" IS NULL)`,
 		runID, serviceID, userID))
 }
 

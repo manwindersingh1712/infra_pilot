@@ -61,6 +61,12 @@ func (s *Server) workspaceRefused(w http.ResponseWriter, r *http.Request, err er
 	case errors.Is(err, store.ErrMemberNotFound):
 		writeError(w, http.StatusNotFound, "member_not_found")
 		return true
+	case errors.Is(err, store.ErrTargetNotFound):
+		writeError(w, http.StatusNotFound, "target_not_found")
+		return true
+	case errors.Is(err, store.ErrGrantNotFound):
+		writeError(w, http.StatusNotFound, "grant_not_found")
+		return true
 	case errors.Is(err, store.ErrInviteNotFound):
 		writeError(w, http.StatusNotFound, "invite_not_found")
 		return true
@@ -75,6 +81,8 @@ func (s *Server) workspaceRefused(w http.ResponseWriter, r *http.Request, err er
 		conflict = "workspace_not_empty"
 	case errors.Is(err, store.ErrAlreadyMember):
 		conflict = "already_member"
+	case errors.Is(err, store.ErrGrantLimit):
+		conflict = "grant_limit"
 	case errors.Is(err, store.ErrInviteLimit):
 		conflict = "invite_limit"
 	default:
@@ -266,19 +274,24 @@ func inviteHash(token string) string {
 // which reaches no server and no log.
 func (s *Server) createInvite(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Email string     `json:"email"`
-		Role  store.Role `json:"role"`
+		Email  string        `json:"email"`
+		Role   store.Role    `json:"role"`
+		Grants []inviteGrant `json:"grants"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeDecodeError(w, err, "invalid_request")
 		return
 	}
 	if !validEmail(body.Email) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "field": "email"})
+		writeInvalidField(w, "email")
 		return
 	}
 	if !body.Role.Valid() || body.Role == store.RoleOwner {
 		writeError(w, http.StatusBadRequest, "invalid_role")
+		return
+	}
+	grants, ok := inviteGrants(w, body.Role, body.Grants)
+	if !ok {
 		return
 	}
 	ws, ok := s.pathWorkspace(w, r)
@@ -288,11 +301,11 @@ func (s *Server) createInvite(w http.ResponseWriter, r *http.Request) {
 	buf := make([]byte, 32)
 	_, _ = rand.Read(buf) // never fails (crypto/rand)
 	token := base64.RawURLEncoding.EncodeToString(buf)
-	inv, err := s.Store.CreateInvite(r.Context(), ws.ID, userID(r), body.Email, body.Role, inviteHash(token), requiredRole(r))
+	inv, err := s.Store.CreateInvite(r.Context(), ws.ID, userID(r), body.Email, body.Role, inviteHash(token), requiredRole(r), grants...)
 	if s.workspaceRefused(w, r, err) {
 		return
 	}
-	s.auditWorkspace(r, "workspace invite made", ws.ID, "inviteId", inv.ID, "role", inv.Role)
+	s.auditWorkspace(r, "workspace invite made", ws.ID, "inviteId", inv.ID, "role", inv.Role, "grants", auditGrants(inv.Grants))
 	writeJSON(w, http.StatusOK, struct {
 		store.WorkspaceInvite
 		Token string `json:"token"`
@@ -349,10 +362,10 @@ func (s *Server) acceptInvite(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ws, err := s.Store.AcceptInvite(r.Context(), userID(r), hash)
+	ws, grants, err := s.Store.AcceptInvite(r.Context(), userID(r), hash)
 	if s.workspaceRefused(w, r, err) {
 		return
 	}
-	s.auditWorkspace(r, "workspace invite accepted", ws.ID, "role", ws.Role)
+	s.auditWorkspace(r, "workspace invite accepted", ws.ID, "role", ws.Role, "grants", auditGrants(grants))
 	writeJSON(w, http.StatusOK, ws)
 }

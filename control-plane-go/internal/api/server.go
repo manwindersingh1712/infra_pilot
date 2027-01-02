@@ -1,6 +1,6 @@
 // Package api is the HTTP API used by cp-ui. Every route except health, auth
 // and the ticket-authenticated log stream requires a JWT and checks the caller's
-// role in the workspace (routeRoles).
+// role on what it names (routeRoles).
 package api
 
 import (
@@ -195,6 +195,12 @@ func (s *Server) routes(mux router) {
 	mux.Handle("GET /workspaces/{id}/members", s.private(s.listMembers))
 	mux.Handle("PATCH /workspaces/{id}/members/{userId}", s.private(s.setMemberRole))
 	mux.Handle("DELETE /workspaces/{id}/members/{userId}", s.private(s.removeMember))
+	mux.Handle("GET /workspaces/{id}/access", s.private(s.workspaceAccess))
+	mux.Handle("PUT /workspaces/{id}/members/{userId}/grants", s.private(s.setGrant))
+	mux.Handle("DELETE /workspaces/{id}/members/{userId}/grants/{grantId}", s.private(s.removeGrant))
+	mux.Handle("GET /projects/{id}/access", s.private(s.projectAccess))
+	mux.Handle("GET /services/{id}/access", s.private(s.serviceAccess))
+	mux.Handle("GET /deployments/{id}/access", s.private(s.deploymentAccess))
 	mux.Handle("GET /workspaces/{id}/invites", s.private(s.listInvites))
 	mux.Handle("POST /workspaces/{id}/invites", s.private(userLimited(s.makeInviteLimit, s.createInvite)))
 	mux.Handle("DELETE /workspaces/{id}/invites/{inviteId}", s.private(s.revokeInvite))
@@ -253,6 +259,7 @@ func (s *Server) routes(mux router) {
 	mux.HandleFunc("POST /webhooks/github", s.needsGitHub(s.githubWebhook))
 
 	mux.Handle("GET /deployments", s.private(s.listDeployments))
+	mux.Handle("GET /deployments/{id}", s.private(s.getDeployment))
 
 	// Log history. Rate-limit bucket: logsLimit, one per client address
 	// (Plan 4 Task 7 SEC-R2-1: a ?sources= query scans Redis pages, bounded,

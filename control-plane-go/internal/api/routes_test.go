@@ -59,7 +59,7 @@ func TestEveryRouteIsPrivateOrListedPublic(t *testing.T) {
 		if !ok {
 			t.Fatalf("pattern %q has no method", pattern)
 		}
-		path = strings.NewReplacer("{id}", "someid", "{key}", "SOME_KEY", "{runId}", "somerun", "{installationId}", "77", "{userId}", "someuser", "{inviteId}", "someinvite", "{repoId}", "1").Replace(path)
+		path = strings.NewReplacer("{id}", "someid", "{key}", "SOME_KEY", "{runId}", "somerun", "{installationId}", "77", "{userId}", "someuser", "{inviteId}", "someinvite", "{grantId}", "somegrant", "{repoId}", "1").Replace(path)
 		if strings.Contains(path, "{") {
 			t.Fatalf("pattern %q has a wildcard this test does not fill in", pattern)
 		}

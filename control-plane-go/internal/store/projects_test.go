@@ -117,7 +117,7 @@ func TestCanvasServicesCountDeployments(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cs, err := st.ListCanvasServices(ctx, f.ProjectID)
+	cs, err := st.ListCanvasServices(ctx, f.ProjectID, f.UserID)
 	if err != nil {
 		t.Fatal(err)
 	}

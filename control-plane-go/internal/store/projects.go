@@ -2,17 +2,26 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/lucsky/cuid"
 )
 
-// projectCols are read with memberOf, as the user it names.
-const projectCols = `p."id", p."name", p."ownerUserId", p."createdAt", p."workspaceId", m."role"`
+// projectsFor reads the projects $1 can see. Who made it and when is for
+// people of the workspace only.
+var projectsFor = `SELECT p."id", p."name", CASE WHEN m."role" = 'guest' THEN '' ELSE p."ownerUserId" END,
+	CASE WHEN m."role" <> 'guest' THEN p."createdAt" END, p."workspaceId", a."role", m."role"
+	FROM "Project" p ` + joinMember(`p."workspaceId"`, "$1") + `
+	CROSS JOIN LATERAL ` + projectRole(`p."id"`, "$1") + ` a `
 
 func scanProject(row pgx.Row) (Project, error) {
 	var p Project
-	err := row.Scan(&p.ID, &p.Name, &p.OwnerUserID, &p.CreatedAt.Time, &p.WorkspaceID, &p.Role)
+	var created *time.Time
+	err := row.Scan(&p.ID, &p.Name, &p.OwnerUserID, &created, &p.WorkspaceID, &p.Role, &p.WorkspaceRole)
+	if created != nil {
+		p.CreatedAt.Time = *created
+	}
 	return p, noRows(err)
 }
 
@@ -26,7 +35,7 @@ func (s *Store) CreateProject(ctx context.Context, name, userID, workspaceID str
 	}
 	p, err := scanProject(s.db.QueryRow(ctx,
 		`WITH p AS (INSERT INTO "Project" ("id", "name", "ownerUserId", "workspaceId") VALUES ($1, $2, $3, $4) RETURNING *)
-		 SELECT p."id", p."name", p."ownerUserId", p."createdAt", p."workspaceId", $5::text FROM p`,
+		 SELECT p."id", p."name", p."ownerUserId", p."createdAt", p."workspaceId", $5::text, $5::text FROM p`,
 		cuid.New(), name, userID, workspaceID, ws.Role))
 	if isForeignKeyViolation(err) { // the workspace was deleted meanwhile
 		return Project{}, ErrNotFound
@@ -34,19 +43,19 @@ func (s *Store) CreateProject(ctx context.Context, name, userID, workspaceID str
 	return p, err
 }
 
-// ListProjects returns the projects of every workspace the user is a member
-// of, or of one workspace, newest first.
+// ListProjects returns the projects the user can see, or those of one
+// workspace, newest first. Role is RoleGuest on a project in which they can
+// only see a service or a deployment.
 func (s *Store) ListProjects(ctx context.Context, userID, workspaceID string) ([]Project, error) {
 	rows, err := s.db.Query(ctx,
-		`SELECT `+projectCols+` `+memberOf("$1")+`
-		 WHERE $2 = '' OR p."workspaceId" = $2 ORDER BY p."createdAt" DESC`, userID, workspaceID)
+		projectsFor+`WHERE $2 = '' OR p."workspaceId" = $2 ORDER BY p."createdAt" DESC`, userID, workspaceID)
 	return collect(rows, err, scanProject)
 }
 
-// GetProjectFor returns a project of one of the user's workspaces. ErrNotFound
-// for a stranger, ErrRoleForbidden for a role below minRole.
+// GetProjectFor returns a project the user can see. ErrNotFound for a
+// stranger, ErrRoleForbidden for a role below minRole.
 func (s *Store) GetProjectFor(ctx context.Context, id, userID string, minRole Role) (Project, error) {
-	p, err := scanProject(s.db.QueryRow(ctx, `SELECT `+projectCols+` `+memberOf("$2")+` WHERE p."id" = $1`, id, userID))
+	p, err := scanProject(s.db.QueryRow(ctx, projectsFor+`WHERE p."id" = $2`, userID, id))
 	if err != nil {
 		return Project{}, err
 	}

@@ -411,7 +411,7 @@ func TestConnectionLifecycle(t *testing.T) {
 	rec = hs.do("DELETE", "/services/connections/"+id, tok, nil)
 	expectStatus(t, rec, 404)
 	expectBody(t, rec, `{"error":"Connection not found"}`)
-	if l, _ := hs.st.ListProjectConnections(ctx, f.ProjectID); len(l) != 1 {
+	if l, _ := hs.st.ListProjectConnections(ctx, f.ProjectID, f.UserID); len(l) != 1 {
 		t.Fatalf("connections after delete: %+v", l)
 	}
 }
@@ -462,8 +462,8 @@ func TestCreateConnectionNeverRevealsWhichEndFailed(t *testing.T) {
 	expectStatus(t, rec, 404)
 
 	// Nothing was written by any of the above.
-	for _, p := range []string{f.ProjectID, p2.ID, g.ProjectID} {
-		if l, _ := hs.st.ListProjectConnections(ctx, p); len(l) != 0 {
+	for p, user := range map[string]string{f.ProjectID: f.UserID, p2.ID: f.UserID, g.ProjectID: g.UserID} {
+		if l, _ := hs.st.ListProjectConnections(ctx, p, user); len(l) != 0 {
 			t.Fatalf("rejected requests created %+v", l)
 		}
 	}
@@ -489,7 +489,7 @@ func TestCreateConnectionRejectsBadBodies(t *testing.T) {
 	}
 	big := strings.NewReader(`{"label":"` + strings.Repeat("x", 2<<20) + `"}`)
 	expectStatus(t, hs.doRaw("POST", "/services/connections", tok, big, nil), 413)
-	if l, _ := hs.st.ListProjectConnections(ctx, f.ProjectID); len(l) != 0 {
+	if l, _ := hs.st.ListProjectConnections(ctx, f.ProjectID, f.UserID); len(l) != 0 {
 		t.Fatalf("created %+v", l)
 	}
 }

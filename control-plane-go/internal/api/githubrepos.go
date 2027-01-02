@@ -263,12 +263,20 @@ var errBranchNotFound = errors.New("no such branch")
 // and checks that src.Branch, or the default branch when that will be used,
 // exists. Otherwise it answers: 404,
 // 409 or 503 like the lists, and a missing branch through badBranch. The caller
-// has checked access to the project. The installation must be of the project's
-// workspace: one the user holds elsewhere would bring that workspace's
+// has checked access to the project. The GitHub account belongs to the
+// workspace, so a member's role is needed there, not on the project alone. The
+// installation must be of the project's workspace: one the user holds elsewhere would bring that workspace's
 // repositories to people who have no access to them.
 func (s *Server) readGithubSource(w http.ResponseWriter, r *http.Request, projectID string, src githubSource, badBranch func()) (github.Repo, bool) {
 	if s.GitHub == nil {
 		writeError(w, http.StatusNotFound, "github_not_configured")
+		return github.Repo{}, false
+	}
+	project, err := s.Store.GetProjectFor(r.Context(), projectID, userID(r), store.RoleGuest)
+	if err == nil && !project.WorkspaceRole.AtLeast(store.RoleMember) {
+		err = store.ErrRoleForbidden
+	}
+	if s.refused(w, r, err, "github_installation_not_found") {
 		return github.Repo{}, false
 	}
 	if ok, wait := s.githubLinkLimit.take(userID(r)); !ok {
@@ -411,8 +419,24 @@ func (s *Server) serviceAnswers(r *http.Request, svcs ...store.Service) ([]servi
 			return nil, err
 		}
 	}
+	var unread []string // services read without naming the caller
+	for _, v := range svcs {
+		if v.Role == "" {
+			unread = append(unread, v.ID)
+		}
+	}
+	var roles map[string]store.Role
+	if len(unread) > 0 {
+		var err error
+		if roles, err = s.Store.ServiceRoles(r.Context(), userID(r), unread); err != nil {
+			return nil, err
+		}
+	}
 	out := make([]serviceAnswer, 0, len(svcs))
 	for _, v := range svcs {
+		if v.Role == "" {
+			v.Role = roles[v.ID]
+		}
 		a := serviceAnswer{Service: publicService(v)}
 		if v.GithubRepoID != nil {
 			a.Github = &serviceGithub{RepoID: *v.GithubRepoID}

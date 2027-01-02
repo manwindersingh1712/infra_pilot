@@ -109,7 +109,7 @@ func TestScrubDeletedService(t *testing.T) {
 	if m, _ := st.EnvMap(ctx, keep.ServiceID); len(m) != 1 {
 		t.Fatal("another service's env vars were deleted")
 	}
-	conns, _ := st.ListProjectConnections(ctx, f.ProjectID)
+	conns, _ := st.ListProjectConnections(ctx, f.ProjectID, f.UserID)
 	if len(conns) != 0 {
 		t.Fatalf("connections left: %+v", conns)
 	}
@@ -164,7 +164,7 @@ func TestScrubDeletedServiceKeepsOnlyTheGeneratedPassword(t *testing.T) {
 			if pm, _ := st.EnvMap(ctx, peer.ServiceID); len(pm) != 1 {
 				t.Errorf("%s: another service's env rows changed: %v", c.typ, pm)
 			}
-			if conns, _ := st.ListProjectConnections(ctx, f.ProjectID); len(conns) != 0 {
+			if conns, _ := st.ListProjectConnections(ctx, f.ProjectID, f.UserID); len(conns) != 0 {
 				t.Errorf("%s: connections left", c.typ)
 			}
 			if s, _ := st.GetServiceAnyState(ctx, f.ServiceID); s.RepoURL != nil {

@@ -22,8 +22,9 @@ type canvasConnection struct {
 // ownedProjectID returns the path's project id after the access check (403 for
 // a role that is too low); it writes 404 "Project not found" (same for malformed, missing and foreign ids).
 func (s *Server) ownedProjectID(w http.ResponseWriter, r *http.Request) (string, bool) {
-	id, _ := pathID(r) // a malformed id fails the shape check inside ownsProject too
-	return id, s.ownsProject(w, r, id)
+	id, _ := pathID(r) // a malformed id fails the shape check inside ownedProject too
+	_, ok := s.ownedProject(w, r, id)
+	return id, ok
 }
 
 func (s *Server) getCanvas(w http.ResponseWriter, r *http.Request) {
@@ -31,12 +32,12 @@ func (s *Server) getCanvas(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	services, err := s.Store.ListCanvasServices(r.Context(), id)
+	services, err := s.Store.ListCanvasServices(r.Context(), id, userID(r))
 	if err != nil {
 		s.internalError(w, r, err)
 		return
 	}
-	conns, err := s.Store.ListProjectConnections(r.Context(), id)
+	conns, err := s.Store.ListProjectConnections(r.Context(), id, userID(r))
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -150,7 +151,7 @@ func (s *Server) autoLayout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	services, err := s.Store.ListCanvasServices(ctx, id)
+	services, err := s.Store.ListCanvasServices(ctx, id, userID(r))
 	if err != nil {
 		s.internalError(w, r, err)
 		return

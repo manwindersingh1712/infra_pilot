@@ -92,7 +92,7 @@ func TestServiceSettingsRoundTrip(t *testing.T) {
 	if err != nil || owned.Settings.TargetPort == nil || *owned.Settings.TargetPort != 8081 {
 		t.Fatalf("GetServiceForOwner: %+v %v", owned.Settings, err)
 	}
-	list, err := st.ListServicesFor(ctx, f.UserID, f.ProjectID)
+	list, err := st.ListServicesFor(ctx, f.UserID, f.ProjectID, store.RoleViewer)
 	if err != nil || len(list) != 1 || list[0].Settings.StartCommand == nil || *list[0].Settings.StartCommand != "npm start" {
 		t.Fatalf("ListServicesFor: %+v %v", list, err)
 	}

@@ -67,7 +67,7 @@ func race(fns ...func() error) []error {
 }
 
 func TestRoleOrder(t *testing.T) {
-	order := []store.Role{store.RoleViewer, store.RoleMember, store.RoleAdmin, store.RoleOwner}
+	order := []store.Role{store.RoleGuest, store.RoleViewer, store.RoleMember, store.RoleAdmin, store.RoleOwner}
 	for i, a := range order {
 		for j, b := range order {
 			if a.AtLeast(b) != (i >= j) {
@@ -188,7 +188,7 @@ func TestAccessRule(t *testing.T) {
 		}
 		ps, _ := st.ListProjects(ctx, uid, "")
 		one, _ := st.ListProjects(ctx, uid, ws)
-		ss, _ := st.ListServicesFor(ctx, uid, "")
+		ss, _ := st.ListServicesFor(ctx, uid, "", store.RoleViewer)
 		ds, _ := st.ListDeploymentsFor(ctx, uid, "")
 		if len(ps) != n || len(one) != n || len(ss) != 2*n || len(ds) != n {
 			t.Errorf("%q lists %d %d projects, %d services, %d deployments", have, len(ps), len(one), len(ss), len(ds))
@@ -375,10 +375,10 @@ func TestInviteLifecycle(t *testing.T) {
 	if l, err := st.ListInvites(ctx, ws); err != nil || len(l) != 1 {
 		t.Fatalf("list %+v %v", l, err)
 	}
-	if _, err := st.AcceptInvite(ctx, guest.ID, "h1"); !errors.Is(err, store.ErrInviteNotFound) {
+	if _, _, err := st.AcceptInvite(ctx, guest.ID, "h1"); !errors.Is(err, store.ErrInviteNotFound) {
 		t.Fatalf("replaced invite: %v", err)
 	}
-	if _, err := st.AcceptInvite(ctx, other.ID, "h2"); !errors.Is(err, store.ErrInviteOtherEmail) {
+	if _, _, err := st.AcceptInvite(ctx, other.ID, "h2"); !errors.Is(err, store.ErrInviteOtherEmail) {
 		t.Fatalf("other email: %v", err)
 	}
 	if p, err := st.PreviewInvite(ctx, other.ID, "h2"); !errors.Is(err, store.ErrInviteOtherEmail) || p.WorkspaceName != "" {
@@ -387,11 +387,11 @@ func TestInviteLifecycle(t *testing.T) {
 	if p, err := st.PreviewInvite(ctx, guest.ID, "h2"); err != nil || p.WorkspaceName != "Team" || p.InvitedByEmail != owner.Email {
 		t.Fatalf("preview %+v %v", p, err)
 	}
-	w, err := st.AcceptInvite(ctx, guest.ID, "h2")
+	w, _, err := st.AcceptInvite(ctx, guest.ID, "h2")
 	if err != nil || w.ID != ws || w.Role != store.RoleMember || w.MemberCount != 2 {
 		t.Fatalf("accept %+v %v", w, err)
 	}
-	if _, err := st.AcceptInvite(ctx, guest.ID, "h2"); !errors.Is(err, store.ErrInviteNotFound) {
+	if _, _, err := st.AcceptInvite(ctx, guest.ID, "h2"); !errors.Is(err, store.ErrInviteNotFound) {
 		t.Fatalf("used twice: %v", err)
 	}
 	if _, err := st.CreateInvite(ctx, ws, owner.ID, "GUEST@x.co", store.RoleAdmin, "h3", store.RoleAdmin); !errors.Is(err, store.ErrAlreadyMember) {
@@ -401,7 +401,7 @@ func TestInviteLifecycle(t *testing.T) {
 	if err := st.RemoveMember(ctx, ws, owner.ID, guest.ID, store.RoleAdmin); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.AcceptInvite(ctx, guest.ID, "h2"); !errors.Is(err, store.ErrInviteNotFound) {
+	if _, _, err := st.AcceptInvite(ctx, guest.ID, "h2"); !errors.Is(err, store.ErrInviteNotFound) {
 		t.Fatalf("used invite after removal: %v", err)
 	}
 	// Expired.
@@ -409,7 +409,7 @@ func TestInviteLifecycle(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE "WorkspaceInvite" SET "expiresAt" = now() - interval '1 second' WHERE "id" = $1`, v.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.AcceptInvite(ctx, guest.ID, "h4"); !errors.Is(err, store.ErrInviteNotFound) {
+	if _, _, err := st.AcceptInvite(ctx, guest.ID, "h4"); !errors.Is(err, store.ErrInviteNotFound) {
 		t.Fatalf("expired: %v", err)
 	}
 	if l, _ := st.ListInvites(ctx, ws); len(l) != 0 {
@@ -424,7 +424,7 @@ func TestInviteLifecycle(t *testing.T) {
 	if err := st.RevokeInvite(ctx, ws, owner.ID, v.ID, store.RoleAdmin); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.AcceptInvite(ctx, guest.ID, "h5"); !errors.Is(err, store.ErrInviteNotFound) {
+	if _, _, err := st.AcceptInvite(ctx, guest.ID, "h5"); !errors.Is(err, store.ErrInviteNotFound) {
 		t.Fatalf("revoked: %v", err)
 	}
 	if _, err := st.CreateInvite(ctx, ws, owner.ID, "x@x.co", store.RoleOwner, "h6", store.RoleAdmin); err == nil {
@@ -496,7 +496,7 @@ func TestAcceptInviteRace(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		accept := func() error { _, err := st.AcceptInvite(ctx, guest.ID, hash); return err }
+		accept := func() error { _, _, err := st.AcceptInvite(ctx, guest.ID, hash); return err }
 		errs := race(accept, accept, accept, func() error { return st.RevokeInvite(ctx, ws, owner.ID, v.ID, store.RoleAdmin) })
 		won := 0
 		for _, err := range errs {
@@ -534,7 +534,7 @@ func TestDeleteWorkspaceRace(t *testing.T) {
 				_, err := st.CreateProject(ctx, "p", owner.ID, ws, store.RoleMember)
 				return err
 			},
-			func() error { _, err := st.AcceptInvite(ctx, guest.ID, hash); return err })
+			func() error { _, _, err := st.AcceptInvite(ctx, guest.ID, hash); return err })
 		if (errs[0] == nil) == (errs[1] == nil) {
 			t.Fatalf("delete %v, project %v", errs[0], errs[1])
 		}

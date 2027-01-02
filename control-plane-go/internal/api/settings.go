@@ -230,6 +230,31 @@ func takeSource(patch settingsPatch, serviceType string) (sourcePatch, error) {
 	return out, nil
 }
 
+// takeUnchangedSource is the first field of patch that would change where the
+// service's code comes from, for a caller who is no member of its project: a
+// role on the service alone does not reach other repositories and images. What
+// the service has already is taken out, so a form may send it back.
+func takeUnchangedSource(patch settingsPatch, svc store.Service) string {
+	if svc.ProjectRole.AtLeast(store.RoleMember) {
+		return ""
+	}
+	for key, have := range map[string]*string{"repoUrl": publicService(svc).RepoURL, "image": svc.Settings.Image} {
+		raw, has := patch[key]
+		if !has {
+			continue
+		}
+		var v *string
+		if json.Unmarshal(raw, &v) != nil || v == nil || have == nil || *v != *have {
+			return key
+		}
+		delete(patch, key)
+	}
+	if _, has := patch["github"]; has {
+		return "github"
+	}
+	return ""
+}
+
 // updateSettings is PATCH /services/{id}/settings: a partial ServiceSettings
 // (JSON null clears a field) merged into the stored settings, normalized
 // (svcconfig.Normalize: "" is null, paths cleaned) and validated
@@ -253,6 +278,10 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 	if store.IsManaged(svc.ServiceType) {
 		// A managed database has no build, and ignores the deploy settings.
 		writeError(w, http.StatusBadRequest, "settings_not_supported")
+		return
+	}
+	if field := takeUnchangedSource(patch, svc); field != "" {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "role_forbidden", "field": field})
 		return
 	}
 	// Source fields (fix round 1, PROD-1) are taken out of the patch and

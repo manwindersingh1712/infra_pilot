@@ -72,7 +72,7 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 }
 
 // listProjects lists one workspace's projects with ?workspaceId=, otherwise
-// those of every workspace the caller is a member of.
+// those of every workspace the caller is a member of. Only what they can see.
 func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("workspaceId")
 	if id != "" {
@@ -88,17 +88,11 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, ps)
 }
 
-// getProject answers 404 for a missing project and for one of a workspace the
-// caller is no member of, so ids cannot be probed.
+// getProject answers 404 for a missing project and for one the caller cannot
+// see, so ids cannot be probed.
 func (s *Server) getProject(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(r)
-	if !ok {
-		writeError(w, http.StatusNotFound, "Project not found")
-		return
+	id, _ := pathID(r)
+	if p, ok := s.ownedProject(w, r, id); ok {
+		writeJSON(w, http.StatusOK, p)
 	}
-	p, err := s.Store.GetProjectFor(r.Context(), id, userID(r), requiredRole(r))
-	if s.refused(w, r, err, "Project not found") {
-		return
-	}
-	writeJSON(w, http.StatusOK, p)
 }

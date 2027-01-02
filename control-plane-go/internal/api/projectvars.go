@@ -162,15 +162,17 @@ var refSystemKeys = []string{
 }
 
 // getProjectReferences answers the names a reference can use in the
-// project (the Variables tab's ${{ autocomplete): every live service's slug
-// and keys, and the shared variables' keys. Never a value.
+// project (the Variables tab's ${{ autocomplete): the slug and keys of every
+// service the caller can see, and for a viewer of the project the shared
+// variables' keys. Never a value.
 func (s *Server) getProjectReferences(w http.ResponseWriter, r *http.Request) {
-	id, ok := s.ownedProjectID(w, r)
+	id, _ := pathID(r)
+	project, ok := s.ownedProject(w, r, id)
 	if !ok {
 		return
 	}
 	ctx := r.Context()
-	svcs, err := s.Store.ListServicesFor(ctx, userID(r), id)
+	svcs, err := s.Store.ListServicesFor(ctx, userID(r), id, store.RoleViewer)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -212,12 +214,14 @@ func (s *Server) getProjectReferences(w http.ResponseWriter, r *http.Request) {
 		out.Services = append(out.Services, rs)
 	}
 	slices.SortFunc(out.Services, func(a, b refService) int { return strings.Compare(a.Slug, b.Slug) })
-	shared, err := s.Store.ProjectVarMap(ctx, id)
-	if err != nil {
-		s.internalError(w, r, err)
-		return
+	if project.Role.AtLeast(store.RoleViewer) {
+		shared, err := s.Store.ProjectVarMap(ctx, id)
+		if err != nil {
+			s.internalError(w, r, err)
+			return
+		}
+		out.Shared = append(out.Shared, slices.Sorted(maps.Keys(shared))...)
 	}
-	out.Shared = append(out.Shared, slices.Sorted(maps.Keys(shared))...)
 	writeJSON(w, http.StatusOK, out)
 }
 

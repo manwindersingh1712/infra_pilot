@@ -32,7 +32,7 @@ type connectLocal struct {
 }
 
 // getServiceConnect answers a managed database's connection variables.
-// Masked for every member of the workspace; 400 connect_not_applicable
+// Masked for every viewer of the service; 400 connect_not_applicable
 // for a service that is not a managed database. Only the generated password
 // is decrypted, and it leaves the API only with ?reveal=true, which a viewer may not use and which writes
 // getServiceEnv's audit line (no keys, no values).

@@ -219,6 +219,12 @@ func (s *Store) liveSlugs(ctx context.Context, projectID string) (map[string]boo
 // ErrNotFound: missing or soft-deleted. The running containers keep the old
 // private domain until the next deploy.
 func (s *Store) RenameService(ctx context.Context, id, name string) (Service, error) {
+	return s.RenameServiceIf(ctx, id, name, nil)
+}
+
+// RenameServiceIf is RenameService that first calls newSlug, when the slug
+// changes, with the row locked; its error stops the rename.
+func (s *Store) RenameServiceIf(ctx context.Context, id, name string, newSlug func(tx *Store) error) (Service, error) {
 	var out Service
 	err := s.InTx(ctx, func(tx *Store) error {
 		var stored string
@@ -233,6 +239,11 @@ func (s *Store) RenameService(ctx context.Context, id, name string) (Service, er
 				return ErrNameReserved
 			}
 			slug = base
+			if newSlug != nil {
+				if err := newSlug(tx); err != nil {
+					return err
+				}
+			}
 		}
 		svc, err := scanService(tx.db.QueryRow(ctx,
 			`UPDATE "Service" SET "name" = $2, "slug" = $3 WHERE "id" = $1 RETURNING `+serviceCols,
@@ -263,23 +274,67 @@ func (s *Store) ListServices(ctx context.Context, projectID string) ([]Service, 
 	return collect(rows, err, scanService)
 }
 
-// ListServicesFor returns the services the user can see, optionally for one
-// project.
-func (s *Store) ListServicesFor(ctx context.Context, userID, projectID string) ([]Service, error) {
-	rows, err := s.db.Query(ctx,
-		`SELECT `+serviceCols+` FROM "Service"
-		 WHERE "deletedAt" IS NULL AND ($2 = '' OR "projectId" = $2)
-		   AND "projectId" IN `+projectsOf("$1")+`
-		 ORDER BY "createdAt" DESC`, userID, projectID)
-	return collect(rows, err, scanService)
+// servicesFor reads live services with the roles of $1 on them.
+var servicesFor = `SELECT ` + serviceRole(`"Service"."id"`, `"Service"."projectId"`, "$1") + `, COALESCE(` +
+	projectRole(`"Service"."projectId"`, "$1") + `, ''), ` + serviceCols + ` FROM "Service" WHERE "deletedAt" IS NULL `
+
+func scanServiceFor(row pgx.Row) (Service, error) {
+	var role *Role
+	var project Role
+	v, err := scanService(&prefixed{row, []any{&role, &project}})
+	if err != nil {
+		return Service{}, err
+	}
+	if role == nil {
+		return Service{}, ErrNotFound
+	}
+	v.Role, v.ProjectRole = *role, project
+	return v, nil
 }
 
-// GetServiceFor returns a live service. ErrNotFound for a stranger to its
-// project's workspace, ErrRoleForbidden for a role below minRole.
+// ListServicesFor returns the services on which the user's role is at least
+// minRole, optionally for one project.
+func (s *Store) ListServicesFor(ctx context.Context, userID, projectID string, minRole Role) ([]Service, error) {
+	rows, err := s.db.Query(ctx, servicesFor+`AND ($2 = '' OR "projectId" = $2) AND "id" IN `+servicesOf("$1", minRole)+`
+		 ORDER BY "createdAt" DESC`, userID, projectID)
+	return collect(rows, err, scanServiceFor)
+}
+
+// GetServiceFor returns a live service. ErrNotFound for who cannot see it,
+// ErrRoleForbidden for a role on it below minRole.
 func (s *Store) GetServiceFor(ctx context.Context, id, userID string, minRole Role) (Service, error) {
-	return scanFor(s.db.QueryRow(ctx,
-		`SELECT `+roleOn(`"Service"."projectId"`, "$2")+`, `+serviceCols+` FROM "Service"
-		 WHERE "id" = $1 AND "deletedAt" IS NULL`, id, userID), minRole, scanService)
+	return s.GetServiceAt(ctx, id, userID, LevelService, minRole)
+}
+
+// GetServiceAt is GetServiceFor with the level at which minRole is needed:
+// LevelProject for what a role on the service alone does not allow.
+func (s *Store) GetServiceAt(ctx context.Context, id, userID string, level Level, minRole Role) (Service, error) {
+	v, err := scanServiceFor(s.db.QueryRow(ctx, servicesFor+`AND "id" = $2`, userID, id))
+	if err != nil {
+		return Service{}, err
+	}
+	role := Role("") // no other level: refuse
+	switch level {
+	case LevelService:
+		role = v.Role
+	case LevelProject:
+		role = v.ProjectRole
+	}
+	if err := allow(&role, minRole); err != nil {
+		return Service{}, err
+	}
+	return v, nil
+}
+
+// ServiceRoles are the user's roles on the given live services, by id.
+func (s *Store) ServiceRoles(ctx context.Context, userID string, ids []string) (map[string]Role, error) {
+	rows, err := s.db.Query(ctx, servicesFor+`AND "id" = ANY($2)`, userID, ids)
+	svcs, err := collect(rows, err, scanServiceFor)
+	out := make(map[string]Role, len(svcs))
+	for _, v := range svcs {
+		out[v.ID] = v.Role
+	}
+	return out, err
 }
 
 // SoftDeleteService hides the service; TeardownWorkflow removes its containers.
@@ -395,12 +450,13 @@ type CanvasService struct {
 	DeploymentCount int     `json:"deploymentCount"`
 }
 
-func (s *Store) ListCanvasServices(ctx context.Context, projectID string) ([]CanvasService, error) {
+// ListCanvasServices lists the project's services the user can see.
+func (s *Store) ListCanvasServices(ctx context.Context, projectID, userID string) ([]CanvasService, error) {
 	rows, err := s.db.Query(ctx,
 		`SELECT s."id", s."name", s."serviceType"::text, s."positionX", s."positionY",
 		        (SELECT count(*) FROM "Deployment" d WHERE d."serviceId" = s."id")::int
-		 FROM "Service" s WHERE s."projectId" = $1 AND s."deletedAt" IS NULL
-		 ORDER BY s."createdAt" ASC, s."id" ASC`, projectID)
+		 FROM "Service" s WHERE s."projectId" = $1 AND s."deletedAt" IS NULL AND s."id" IN `+servicesOf("$2", RoleViewer)+`
+		 ORDER BY s."createdAt" ASC, s."id" ASC`, projectID, userID)
 	return collect(rows, err, func(row pgx.Row) (CanvasService, error) {
 		var c CanvasService
 		err := row.Scan(&c.ID, &c.Name, &c.ServiceType, &c.PositionX, &c.PositionY, &c.DeploymentCount)

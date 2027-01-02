@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -65,6 +66,7 @@ type WorkspaceInvite struct {
 	InvitedByEmail string    `json:"invitedByEmail"`
 	CreatedAt      Timestamp `json:"createdAt"`
 	ExpiresAt      Timestamp `json:"expiresAt"`
+	Grants         []Grant   `json:"grants"` // without the targets that are gone
 }
 
 // InvitePreview is what the invited user sees before accepting.
@@ -74,6 +76,7 @@ type InvitePreview struct {
 	InvitedByEmail string    `json:"invitedByEmail"`
 	InvitedByName  *string   `json:"invitedByName"`
 	ExpiresAt      Timestamp `json:"expiresAt"`
+	Grants         []Grant   `json:"grants"`
 }
 
 const (
@@ -295,8 +298,10 @@ func InviteEmail(email string) string {
 }
 
 // CreateInvite stores an invite for the SHA-256 hash of its token and revokes
-// an older open one for the same address. An owner is never invited.
-func (s *Store) CreateInvite(ctx context.Context, workspaceID, actorID, email string, role Role, tokenHash string, minRole Role) (WorkspaceInvite, error) {
+// an older open one for the same address. An owner is never invited. The
+// grants, at most MaxInviteGrants on different targets, are made when it is
+// accepted; ErrTargetNotFound: one names nothing of this workspace.
+func (s *Store) CreateInvite(ctx context.Context, workspaceID, actorID, email string, role Role, tokenHash string, minRole Role, grants ...NewGrant) (WorkspaceInvite, error) {
 	if !role.Valid() || role == RoleOwner {
 		return WorkspaceInvite{}, errors.New("create invite: invalid role")
 	}
@@ -311,6 +316,10 @@ func (s *Store) CreateInvite(ctx context.Context, workspaceID, actorID, email st
 			if InviteEmail(m.Email) == email {
 				return ErrAlreadyMember
 			}
+		}
+		stored, err := tx.checkInviteGrants(ctx, workspaceID, grants)
+		if err != nil {
+			return err
 		}
 		// The hour counts over all workspaces, so the user's row is locked too.
 		if _, err := tx.db.Exec(ctx, `SELECT 1 FROM "User" WHERE "id" = $1 FOR NO KEY UPDATE`, actorID); err != nil {
@@ -338,10 +347,15 @@ func (s *Store) CreateInvite(ctx context.Context, workspaceID, actorID, email st
 			return ErrInviteLimit
 		}
 		out, err = scanInvite(tx.db.QueryRow(ctx,
-			`WITH i AS (INSERT INTO "WorkspaceInvite" ("id", "workspaceId", "email", "role", "tokenHash", "invitedByUserId", "expiresAt")
-			   VALUES ($1, $2, $3, $4, $5, $6, now() + $7::bigint * interval '1 millisecond') RETURNING *)
+			`WITH i AS (INSERT INTO "WorkspaceInvite" ("id", "workspaceId", "email", "role", "tokenHash", "invitedByUserId", "expiresAt", "grants")
+			   VALUES ($1, $2, $3, $4, $5, $6, now() + $7::bigint * interval '1 millisecond', $8) RETURNING *)
 			 SELECT `+inviteCols+` FROM i JOIN "User" u ON u."id" = i."invitedByUserId"`,
-			cuid.New(), workspaceID, email, role, tokenHash, actorID, InviteTTL.Milliseconds()))
+			cuid.New(), workspaceID, email, role, tokenHash, actorID, InviteTTL.Milliseconds(), stored))
+		if err != nil {
+			return err
+		}
+		of, err := tx.inviteGrants(ctx, out.ID)
+		out.Grants = of[out.ID]
 		return err
 	})
 	return out, err
@@ -360,7 +374,19 @@ func scanInvite(row pgx.Row) (WorkspaceInvite, error) {
 func (s *Store) ListInvites(ctx context.Context, workspaceID string) ([]WorkspaceInvite, error) {
 	rows, err := s.db.Query(ctx, `SELECT `+inviteCols+` FROM "WorkspaceInvite" i JOIN "User" u ON u."id" = i."invitedByUserId"
 		WHERE i."workspaceId" = $1 AND `+openInvite+` ORDER BY i."createdAt" DESC, i."id" DESC`, workspaceID)
-	return collect(rows, err, scanInvite)
+	list, err := collect(rows, err, scanInvite)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(list))
+	for i, v := range list {
+		ids[i] = v.ID
+	}
+	grants, err := s.inviteGrants(ctx, ids...)
+	for i := range list {
+		list[i].Grants = grants[list[i].ID]
+	}
+	return list, err
 }
 
 // ErrInviteNotFound: no open invite of this id or token.
@@ -411,14 +437,21 @@ func (s *Store) inviteByToken(ctx context.Context, userID, tokenHash string) (in
 // PreviewInvite shows an open invite to the user it is for.
 func (s *Store) PreviewInvite(ctx context.Context, userID, tokenHash string) (InvitePreview, error) {
 	v, err := s.inviteByToken(ctx, userID, tokenHash)
+	if err != nil {
+		return InvitePreview{}, err
+	}
+	grants, err := s.inviteGrants(ctx, v.id)
+	v.Grants = grants[v.id]
 	return v.InvitePreview, err
 }
 
-// AcceptInvite makes the user a member with the invite's role and uses the
-// invite up. An existing member keeps their role and the invite stays open
+// AcceptInvite makes the user a member with the invite's role and grants and
+// uses the invite up. It returns the grants it made: one whose target is gone
+// by then is left out. An existing member keeps their role and the invite stays open
 // (ErrAlreadyMember).
-func (s *Store) AcceptInvite(ctx context.Context, userID, tokenHash string) (Workspace, error) {
+func (s *Store) AcceptInvite(ctx context.Context, userID, tokenHash string) (Workspace, []Grant, error) {
 	var out Workspace
+	var made []Grant
 	err := s.InTxRetry(ctx, func(tx *Store) error {
 		v, err := tx.inviteByToken(ctx, userID, tokenHash)
 		if err != nil {
@@ -430,8 +463,10 @@ func (s *Store) AcceptInvite(ctx context.Context, userID, tokenHash string) (Wor
 			return err
 		}
 		var role Role
+		var invitedBy string
+		var stored []byte
 		err = tx.db.QueryRow(ctx, `UPDATE "WorkspaceInvite" i SET "acceptedAt" = now()
-			WHERE i."id" = $1 AND `+openInvite+` RETURNING i."role"`, v.id).Scan(&role)
+			WHERE i."id" = $1 AND `+openInvite+` RETURNING i."role", i."invitedByUserId", i."grants"`, v.id).Scan(&role, &invitedBy, &stored)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrInviteNotFound
 		}
@@ -446,8 +481,23 @@ func (s *Store) AcceptInvite(ctx context.Context, userID, tokenHash string) (Wor
 		if tag.RowsAffected() == 0 {
 			return ErrAlreadyMember // rolls the invite back
 		}
-		out, err = tx.WorkspaceFor(ctx, v.workspaceID, userID, RoleViewer)
+		var grants []NewGrant
+		if err := json.Unmarshal(stored, &grants); err != nil {
+			return err
+		}
+		made = nil
+		for _, in := range grants {
+			g, _, err := tx.putGrant(ctx, v.workspaceID, userID, invitedBy, in)
+			if errors.Is(err, ErrTargetNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			made = append(made, g)
+		}
+		out, err = tx.WorkspaceFor(ctx, v.workspaceID, userID, RoleGuest)
 		return err
 	})
-	return out, err
+	return out, made, err
 }

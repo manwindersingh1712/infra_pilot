@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 
@@ -27,15 +28,20 @@ func (s *Store) CreateConnection(ctx context.Context, sourceID, targetID string,
 	return c, err
 }
 
-// CreateConnectionFor connects two live services of ONE project, in which the
-// user's role must be at least minRole. Both ends are checked in a single
-// statement (so a concurrent soft delete cannot slip between the check and the
-// insert). It returns ErrNotFound when either end is missing, soft-deleted, a
-// stranger's, in a different project, or when source == target, without saying
-// which; ErrRoleForbidden when the source alone is reason enough; ErrConflict
-// when the pair exists.
+// CreateConnectionFor connects two live services of ONE project, when the
+// user's role on both is at least minRole. The ends are read first for the
+// answer and checked again in the insert, so a concurrent soft delete or
+// removed grant cannot slip in between. ErrNotFound: either end is missing,
+// soft-deleted or not visible to the user, in a different project, or source ==
+// target, without saying which. ErrRoleForbidden: both are visible, and the
+// role on one is too low. ErrConflict: the pair exists.
 func (s *Store) CreateConnectionFor(ctx context.Context, sourceID, targetID, userID string, minRole Role, label *string) (ServiceConnection, error) {
-	if _, err := s.GetServiceFor(ctx, sourceID, userID, minRole); err != nil {
+	_, sourceErr := s.GetServiceFor(ctx, sourceID, userID, minRole)
+	_, targetErr := s.GetServiceFor(ctx, targetID, userID, minRole)
+	if errors.Is(targetErr, ErrNotFound) { // a hidden end wins over a low role
+		return ServiceConnection{}, ErrNotFound
+	}
+	if err := cmp.Or(sourceErr, targetErr); err != nil {
 		return ServiceConnection{}, err
 	}
 	c, err := scanConnection(s.db.QueryRow(ctx,
@@ -44,7 +50,9 @@ func (s *Store) CreateConnectionFor(ctx context.Context, sourceID, targetID, use
 		 FROM "Service" a
 		 JOIN "Service" b ON b."projectId" = a."projectId"
 		 WHERE a."id" = $2 AND b."id" = $3 AND a."id" <> b."id"
-		   AND a."deletedAt" IS NULL AND b."deletedAt" IS NULL AND a."projectId" IN `+projectsOf("$5")+`
+		   AND a."deletedAt" IS NULL AND b."deletedAt" IS NULL
+		   AND `+serviceRole(`a."id"`, `a."projectId"`, "$5")+` IN `+rolesFrom(minRole)+`
+		   AND `+serviceRole(`b."id"`, `b."projectId"`, "$5")+` IN `+rolesFrom(minRole)+`
 		 RETURNING `+connCols, cuid.New(), sourceID, targetID, label, userID))
 	switch {
 	case isUniqueViolation(err):
@@ -59,22 +67,23 @@ func (s *Store) CreateConnectionFor(ctx context.Context, sourceID, targetID, use
 const aliveIn = `(SELECT "id" FROM "Service" WHERE "projectId" = $1 AND "deletedAt" IS NULL)`
 
 // ListProjectConnections returns connections whose two ends are both live
-// services of the project. Legacy rows may link other projects or tenants; they
+// services of the project that the user can see. Legacy rows may link other projects or tenants; they
 // are never returned, whichever end is in the project.
-func (s *Store) ListProjectConnections(ctx context.Context, projectID string) ([]ServiceConnection, error) {
+func (s *Store) ListProjectConnections(ctx context.Context, projectID, userID string) ([]ServiceConnection, error) {
 	rows, err := s.db.Query(ctx,
 		`SELECT `+connCols+` FROM "ServiceConnection"
 		 WHERE "sourceId" IN `+aliveIn+` AND "targetId" IN `+aliveIn+`
-		 ORDER BY "createdAt" ASC`, projectID)
+		   AND "sourceId" IN `+servicesOf("$2", RoleViewer)+` AND "targetId" IN `+servicesOf("$2", RoleViewer)+`
+		 ORDER BY "createdAt" ASC`, projectID, userID)
 	return collect(rows, err, scanConnection)
 }
 
-// GetConnectionFor finds a connection whose two services are both live and in
-// projects the user can see. Legacy rows may link two projects: the role must
-// be at least minRole in both, else ErrRoleForbidden.
+// GetConnectionFor finds a connection whose two services are both live and
+// visible to the user. Legacy rows may link two projects: the role must
+// be at least minRole on both, else ErrRoleForbidden.
 func (s *Store) GetConnectionFor(ctx context.Context, id, userID string, minRole Role) (ServiceConnection, error) {
 	end := func(col string) string {
-		return `(SELECT ` + roleOn(`s."projectId"`, "$2") + ` FROM "Service" s WHERE s."id" = ` + col + ` AND s."deletedAt" IS NULL)`
+		return `(SELECT ` + serviceRole(`s."id"`, `s."projectId"`, "$2") + ` FROM "Service" s WHERE s."id" = ` + col + ` AND s."deletedAt" IS NULL)`
 	}
 	var c ServiceConnection
 	var source, target *Role

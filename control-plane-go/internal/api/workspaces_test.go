@@ -91,7 +91,7 @@ func TestWorkspaceStory(t *testing.T) {
 	}
 	rec = h.send("POST", "/invites/preview", bob, obj{"token": inv.Token})
 	expectStatus(t, rec, 200)
-	if p := decode[map[string]any](t, rec); p["workspaceName"] != "Crew" || p["role"] != "member" || p["invitedByEmail"] != "ann@x.co" || len(p) != 5 {
+	if p := decode[map[string]any](t, rec); p["workspaceName"] != "Crew" || p["role"] != "member" || p["invitedByEmail"] != "ann@x.co" || len(p) != 6 {
 		t.Fatalf("preview %v", p)
 	}
 	rec = h.send("POST", "/invites/accept", bob, obj{"token": inv.Token})
@@ -466,6 +466,39 @@ func TestStreamEndsWithTheMembership(t *testing.T) {
 		t.Fatalf("after the removal: %+v", fr)
 	}
 	waitFor(t, "the subscription's release", func() bool { return sf.hs.live.active.Load() == 0 })
+}
+
+// An open stream of somebody with one grant ends with the grant.
+func TestStreamEndsWithTheGrant(t *testing.T) {
+	sf := newStreamFixture(t, func(d *Deps) { d.Stream.Recheck = 20 * time.Millisecond })
+	ctx := context.Background()
+	u, err := sf.hs.st.CreateUser(ctx, "guest@x.co", "h", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, tok, owner := store.PersonalWorkspaceID(sf.user), sf.hs.token(u.ID), sf.hs.token(sf.user)
+	if _, err := pool.Exec(ctx, `INSERT INTO "WorkspaceMember" ("workspaceId","userId","role") VALUES ($1,$2,'guest')`, ws, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, sf.hs.do("POST", "/logs/deployments/"+sf.dep.ID+"/stream-ticket", tok, nil), 404)
+	grants := "/workspaces/" + ws + "/members/" + u.ID + "/grants"
+	rec := sf.hs.do("PUT", grants, owner, obj{"target": obj{"type": "deployment", "id": sf.dep.ID}, "role": "viewer"})
+	expectStatus(t, rec, 200)
+	id, _ := decode[map[string]any](t, rec)["id"].(string)
+	ticket := decode[map[string]string](t, sf.hs.do("POST", "/logs/deployments/"+sf.dep.ID+"/stream-ticket", tok, nil))["ticket"]
+	unused := decode[map[string]string](t, sf.hs.do("POST", "/logs/deployments/"+sf.dep.ID+"/stream-ticket", tok, nil))["ticket"]
+	resp, _ := sf.open(t, ticket)
+	rd := &sseReader{t: t, rd: bufio.NewReader(resp.Body)}
+	if fr := rd.next(); fr.event != "history" {
+		t.Fatal(fr)
+	}
+	expectStatus(t, sf.hs.do("DELETE", grants+"/"+id, owner, nil), 204)
+	if fr := rd.next(); fr.event != "end" || !strings.Contains(fr.data, "access_removed") {
+		t.Fatalf("after the removal: %+v", fr)
+	}
+	if code, body := sf.get(t, sf.dep.ID, unused); code != 401 || strings.Contains(body, "event:") {
+		t.Errorf("a ticket from before: %d %q", code, body)
+	}
 }
 
 // A missing user is no member of anything: their valid token opens nothing.

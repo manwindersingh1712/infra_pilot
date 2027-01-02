@@ -39,6 +39,9 @@ func TestEveryPrivateRouteHasARole(t *testing.T) {
 				t.Errorf("%q: unknown role %q", p, r)
 			}
 		}
+		if known := slices.Contains([]store.Level{store.LevelWorkspace, store.LevelProject, store.LevelService, store.LevelDeployment}, rr2.level); known == (rr2 == accountRoute) {
+			t.Errorf("%q: level %q", p, rr2.level)
+		}
 	}
 }
 
@@ -59,14 +62,14 @@ func TestPrivateRouteWithoutARoleIsClosed(t *testing.T) {
 // organisation's installation that nobody linked.
 type roleWorld struct {
 	ws, project, app, app2, db, legacy, dep, conn string
-	detect, legacyDetect, invite, target          string
+	detect, legacyDetect, invite, target, grant   string
 	n, connectable                                int64
 	tok, id                                       map[store.Role]string
 }
 
 const stranger store.Role = "stranger"
 
-var worldRoles = []store.Role{stranger, store.RoleViewer, store.RoleMember, store.RoleAdmin, store.RoleOwner}
+var worldRoles = []store.Role{stranger, store.RoleGuest, store.RoleViewer, store.RoleMember, store.RoleAdmin, store.RoleOwner}
 
 type roleHarness struct {
 	*repoHarness
@@ -126,7 +129,7 @@ func (h *roleHarness) world() *roleWorld {
 	ws, err := h.st.CreateWorkspace(ctx, w.id[store.RoleOwner], "Team")
 	must(err)
 	w.ws = ws.ID
-	for _, r := range []store.Role{store.RoleViewer, store.RoleMember, store.RoleAdmin} {
+	for _, r := range []store.Role{store.RoleGuest, store.RoleViewer, store.RoleMember, store.RoleAdmin} {
 		h.member(w.ws, w.id[r], r)
 	}
 	w.target, _ = h.newUser()
@@ -151,6 +154,9 @@ func (h *roleHarness) world() *roleWorld {
 	d, err := h.st.CreateDeployment(ctx, w.app, "main")
 	must(err)
 	w.dep = d.ID
+	g, _, err := h.st.SetGrant(ctx, w.ws, w.id[store.RoleOwner], w.target, store.NewGrant{Type: store.LevelService, ID: w.app, Role: store.RoleViewer}, store.RoleAdmin)
+	must(err)
+	w.grant = g.ID
 	c, err := h.st.CreateConnection(ctx, w.app, w.db, nil)
 	must(err)
 	w.conn = c.ID
@@ -179,7 +185,7 @@ func (h *roleHarness) world() *roleWorld {
 func (h *roleHarness) snapshot() string {
 	h.t.Helper()
 	var parts []string
-	for _, tbl := range []string{"User", "Workspace", "WorkspaceMember", "WorkspaceInvite", "Project", "ProjectVariable", "Service", "ServiceConnection", "EnvVar", "Deployment", "DetectRun", "OutboxEvent", "GithubInstallation"} {
+	for _, tbl := range []string{"User", "Workspace", "WorkspaceMember", "WorkspaceInvite", "Project", "ProjectVariable", "Service", "ServiceConnection", "EnvVar", "Deployment", "DetectRun", "OutboxEvent", "GithubInstallation", "AccessGrant"} {
 		var sum string
 		if err := pool.QueryRow(context.Background(), `SELECT md5(COALESCE(string_agg(t::text, '|' ORDER BY t::text), '')) FROM "`+tbl+`" t`).Scan(&sum); err != nil {
 			h.t.Fatal(err)
@@ -196,6 +202,8 @@ type roleCase struct {
 	query   string
 	body    func(w *roleWorld) any
 	path    func(w *roleWorld) string // the pattern's wildcards, by default from paths
+	named   string                    // what it names, by default from the pattern
+	level   store.Level               // where min is needed
 	min     store.Role                // "" is open to every signed-in user
 	ok      int
 }
@@ -207,68 +215,86 @@ type obj = map[string]any
 var roleCases = []roleCase{
 	{pattern: "GET /workspaces", ok: 200},
 	{pattern: "POST /workspaces", body: body(obj{"name": "Mine"}), ok: 200},
-	{pattern: "PATCH /workspaces/{id}", body: body(obj{"name": "Renamed"}), min: store.RoleAdmin, ok: 200},
-	{pattern: "DELETE /workspaces/{id}", min: store.RoleOwner, ok: 409}, // it has a project
-	{pattern: "GET /workspaces/{id}/members", min: store.RoleViewer, ok: 200},
-	{pattern: "PATCH /workspaces/{id}/members/{userId}", body: body(obj{"role": "viewer"}), min: store.RoleAdmin, ok: 200},
-	{pattern: "PATCH /workspaces/{id}/members/{userId}", body: body(obj{"role": "owner"}), min: store.RoleOwner, ok: 200},
-	{pattern: "DELETE /workspaces/{id}/members/{userId}", min: store.RoleAdmin, ok: 204},
-	{pattern: "GET /workspaces/{id}/invites", min: store.RoleAdmin, ok: 200},
-	{pattern: "POST /workspaces/{id}/invites", body: body(obj{"email": "new@x.co", "role": "member"}), min: store.RoleAdmin, ok: 200},
-	{pattern: "DELETE /workspaces/{id}/invites/{inviteId}", min: store.RoleAdmin, ok: 204},
+	{pattern: "PATCH /workspaces/{id}", body: body(obj{"name": "Renamed"}), level: store.LevelWorkspace, min: store.RoleAdmin, ok: 200},
+	{pattern: "DELETE /workspaces/{id}", level: store.LevelWorkspace, min: store.RoleOwner, ok: 409}, // it has a project
+	{pattern: "GET /workspaces/{id}/members", level: store.LevelWorkspace, min: store.RoleViewer, ok: 200},
+	{pattern: "PATCH /workspaces/{id}/members/{userId}", body: body(obj{"role": "viewer"}), level: store.LevelWorkspace, min: store.RoleAdmin, ok: 200},
+	{pattern: "PATCH /workspaces/{id}/members/{userId}", body: body(obj{"role": "owner"}), level: store.LevelWorkspace, min: store.RoleOwner, ok: 200},
+	{pattern: "DELETE /workspaces/{id}/members/{userId}", level: store.LevelWorkspace, min: store.RoleAdmin, ok: 204},
+	{pattern: "GET /workspaces/{id}/invites", level: store.LevelWorkspace, min: store.RoleAdmin, ok: 200},
+	{pattern: "POST /workspaces/{id}/invites", body: body(obj{"email": "new@x.co", "role": "member"}), level: store.LevelWorkspace, min: store.RoleAdmin, ok: 200},
+	{pattern: "DELETE /workspaces/{id}/invites/{inviteId}", level: store.LevelWorkspace, min: store.RoleAdmin, ok: 204},
+	{pattern: "POST /workspaces/{id}/invites", body: func(w *roleWorld) any {
+		return obj{"email": "new@x.co", "role": "guest", "grants": []obj{{"target": obj{"type": "service", "id": w.app}, "role": "member"}}}
+	}, level: store.LevelWorkspace, min: store.RoleAdmin, ok: 200},
+	{pattern: "GET /workspaces/{id}/access", level: store.LevelWorkspace, min: store.RoleAdmin, ok: 200},
+	{pattern: "PUT /workspaces/{id}/members/{userId}/grants", body: func(w *roleWorld) any {
+		return obj{"target": obj{"type": "project", "id": w.project}, "role": "member"}
+	}, level: store.LevelWorkspace, min: store.RoleAdmin, ok: 200},
+	{pattern: "DELETE /workspaces/{id}/members/{userId}/grants/{grantId}", level: store.LevelWorkspace, min: store.RoleAdmin, ok: 204},
+	{pattern: "GET /projects/{id}/access", level: store.LevelProject, min: store.RoleAdmin, ok: 200},
+	{pattern: "GET /services/{id}/access", level: store.LevelService, min: store.RoleAdmin, ok: 200},
+	{pattern: "GET /deployments/{id}/access", path: depPath, level: store.LevelDeployment, min: store.RoleAdmin, ok: 200},
 	{pattern: "POST /invites/preview", body: body(obj{"token": strings.Repeat("a", 43)}), ok: 404},
 	{pattern: "POST /invites/accept", body: body(obj{"token": strings.Repeat("a", 43)}), ok: 404},
 
-	{pattern: "POST /projects", body: func(w *roleWorld) any { return obj{"name": "New", "workspaceId": w.ws} }, min: store.RoleMember, ok: 200},
-	{pattern: "GET /projects", query: "workspaceId={ws}", min: store.RoleViewer, ok: 200},
-	{pattern: "GET /projects/{id}", min: store.RoleViewer, ok: 200},
-	{pattern: "GET /projects/{id}/variables", min: store.RoleViewer, ok: 200},
-	{pattern: "GET /projects/{id}/variables", query: "reveal=true", min: store.RoleMember, ok: 200},
-	{pattern: "POST /projects/{id}/variables", body: body(obj{"key": "A", "value": "b"}), min: store.RoleMember, ok: 200},
-	{pattern: "DELETE /projects/{id}/variables/{key}", min: store.RoleMember, ok: 200},
-	{pattern: "GET /projects/{id}/references", min: store.RoleViewer, ok: 200},
-	{pattern: "GET /projects/{id}/canvas", min: store.RoleViewer, ok: 200},
+	{pattern: "POST /projects", body: func(w *roleWorld) any { return obj{"name": "New", "workspaceId": w.ws} }, level: store.LevelWorkspace, min: store.RoleMember, ok: 200},
+	{pattern: "GET /projects", query: "workspaceId={ws}", level: store.LevelWorkspace, min: store.RoleGuest, ok: 200},
+	{pattern: "GET /projects/{id}", level: store.LevelProject, min: store.RoleGuest, ok: 200},
+	{pattern: "GET /projects/{id}/variables", level: store.LevelProject, min: store.RoleViewer, ok: 200},
+	{pattern: "GET /projects/{id}/variables", query: "reveal=true", level: store.LevelProject, min: store.RoleMember, ok: 200},
+	{pattern: "POST /projects/{id}/variables", body: body(obj{"key": "A", "value": "b"}), level: store.LevelProject, min: store.RoleMember, ok: 200},
+	{pattern: "DELETE /projects/{id}/variables/{key}", level: store.LevelProject, min: store.RoleMember, ok: 200},
+	{pattern: "GET /projects/{id}/references", level: store.LevelProject, min: store.RoleGuest, ok: 200},
+	{pattern: "GET /projects/{id}/canvas", level: store.LevelProject, min: store.RoleGuest, ok: 200},
 	{pattern: "PUT /projects/{id}/canvas", body: func(w *roleWorld) any {
 		return obj{"services": []obj{{"id": w.app, "positionX": 5, "positionY": 6}}}
-	}, min: store.RoleMember, ok: 200},
-	{pattern: "POST /projects/{id}/canvas/auto-layout", min: store.RoleMember, ok: 200},
+	}, level: store.LevelProject, min: store.RoleMember, ok: 200},
+	{pattern: "POST /projects/{id}/canvas/auto-layout", level: store.LevelProject, min: store.RoleMember, ok: 200},
 
-	{pattern: "POST /services", body: func(w *roleWorld) any { return obj{"projectId": w.project, "name": "fresh"} }, min: store.RoleMember, ok: 200},
+	{pattern: "POST /services", body: func(w *roleWorld) any { return obj{"projectId": w.project, "name": "fresh"} }, level: store.LevelProject, min: store.RoleMember, ok: 200},
 	{pattern: "POST /services", body: func(w *roleWorld) any {
 		return obj{"projectId": w.project, "github": obj{"installationId": w.n, "repoId": w.n, "branch": "main"}}
-	}, min: store.RoleMember, ok: 200},
-	{pattern: "GET /services/{id}", min: store.RoleViewer, ok: 200},
-	{pattern: "PATCH /services/{id}", body: body(obj{"name": "other"}), min: store.RoleMember, ok: 200},
-	{pattern: "DELETE /services/{id}", min: store.RoleMember, ok: 202},
-	{pattern: "POST /services/{id}/deploy", min: store.RoleMember, ok: 200},
-	{pattern: "GET /services/{id}/env", min: store.RoleViewer, ok: 200},
-	{pattern: "GET /services/{id}/env", query: "reveal=true", min: store.RoleMember, ok: 200},
-	{pattern: "GET /services/{id}/env", query: "keys=TOKEN&reveal=true", min: store.RoleMember, ok: 200},
-	{pattern: "POST /services/{id}/env", body: body(obj{"key": "A", "value": "b"}), min: store.RoleMember, ok: 200},
-	{pattern: "DELETE /services/{id}/env/{key}", min: store.RoleMember, ok: 200},
-	{pattern: "GET /services/{id}/connect", path: dbPath, min: store.RoleViewer, ok: 200},
-	{pattern: "GET /services/{id}/connect", path: dbPath, query: "reveal=true", min: store.RoleMember, ok: 200},
-	{pattern: "PATCH /services/{id}/settings", body: body(obj{"targetPort": 3000}), min: store.RoleMember, ok: 200},
-	{pattern: "POST /services/{id}/detect", min: store.RoleMember, ok: 202},
-	{pattern: "GET /services/{id}/detect/{runId}", min: store.RoleViewer, ok: 200},
+	}, level: store.LevelWorkspace, min: store.RoleMember, ok: 200},
+	{pattern: "GET /services/{id}", level: store.LevelService, min: store.RoleViewer, ok: 200},
+	{pattern: "PATCH /services/{id}", body: body(obj{"name": "other"}), level: store.LevelService, min: store.RoleMember, ok: 200},
+	{pattern: "DELETE /services/{id}", level: store.LevelProject, min: store.RoleMember, ok: 202},
+	{pattern: "POST /services/{id}/deploy", level: store.LevelService, min: store.RoleMember, ok: 200},
+	{pattern: "GET /services/{id}/env", level: store.LevelService, min: store.RoleViewer, ok: 200},
+	{pattern: "GET /services/{id}/env", query: "reveal=true", level: store.LevelService, min: store.RoleMember, ok: 200},
+	{pattern: "GET /services/{id}/env", query: "keys=TOKEN&reveal=true", level: store.LevelService, min: store.RoleMember, ok: 200},
+	{pattern: "POST /services/{id}/env", body: body(obj{"key": "A", "value": "b"}), level: store.LevelService, min: store.RoleMember, ok: 200},
+	{pattern: "DELETE /services/{id}/env/{key}", level: store.LevelService, min: store.RoleMember, ok: 200},
+	{pattern: "GET /services/{id}/connect", path: dbPath, level: store.LevelService, min: store.RoleViewer, ok: 200},
+	{pattern: "GET /services/{id}/connect", path: dbPath, query: "reveal=true", level: store.LevelService, min: store.RoleMember, ok: 200},
+	{pattern: "PATCH /services/{id}/settings", body: body(obj{"targetPort": 3000}), level: store.LevelService, min: store.RoleMember, ok: 200},
+	{pattern: "PATCH /services/{id}/settings", body: body(obj{"repoUrl": "https://github.com/acme/other"}), level: store.LevelProject, min: store.RoleMember, ok: 200},
+	{pattern: "PATCH /services/{id}/settings", body: func(w *roleWorld) any { return obj{"github": nil} }, level: store.LevelProject, min: store.RoleMember, ok: 200},
+	{pattern: "PATCH /services/{id}/settings", body: func(w *roleWorld) any {
+		return obj{"repoUrl": fmt.Sprintf("https://github.com/acme/r%d", w.n), "github": obj{"installationId": w.n, "repoId": w.n}}
+	}, level: store.LevelWorkspace, min: store.RoleMember, ok: 200},
+	{pattern: "POST /services/{id}/env", body: body(obj{"key": "A", "value": "${{shared.SHARED}}"}), level: store.LevelProject, min: store.RoleMember, ok: 200},
+	{pattern: "POST /services/{id}/detect", level: store.LevelService, min: store.RoleMember, ok: 202},
+	{pattern: "GET /services/{id}/detect/{runId}", level: store.LevelService, min: store.RoleViewer, ok: 200},
 	{pattern: "POST /services/{id}/convert", path: func(w *roleWorld) string { return w.legacy }, // its run is not done
-		body: func(w *roleWorld) any { return obj{"detectRunId": w.legacyDetect} }, min: store.RoleMember, ok: 409},
-	{pattern: "POST /services/{id}/position", body: body(obj{"positionX": 9, "positionY": 9}), min: store.RoleMember, ok: 200},
-	{pattern: "POST /services/connections", body: func(w *roleWorld) any { return obj{"sourceId": w.app2, "targetId": w.db} }, min: store.RoleMember, ok: 200},
-	{pattern: "POST /services/connections", body: func(w *roleWorld) any { return obj{"sourceId": w.app, "targetId": w.app} }, min: store.RoleMember, ok: 400},
-	{pattern: "DELETE /services/connections/{id}", path: func(w *roleWorld) string { return w.conn }, min: store.RoleMember, ok: 200},
+		body: func(w *roleWorld) any { return obj{"detectRunId": w.legacyDetect} }, level: store.LevelService, min: store.RoleMember, ok: 409},
+	{pattern: "POST /services/{id}/position", body: body(obj{"positionX": 9, "positionY": 9}), level: store.LevelService, min: store.RoleMember, ok: 200},
+	{pattern: "POST /services/connections", body: func(w *roleWorld) any { return obj{"sourceId": w.app2, "targetId": w.db} }, level: store.LevelService, min: store.RoleMember, ok: 200},
+	{pattern: "POST /services/connections", body: func(w *roleWorld) any { return obj{"sourceId": w.app, "targetId": w.app} }, named: "service", level: store.LevelService, min: store.RoleMember, ok: 400},
+	{pattern: "DELETE /services/connections/{id}", path: func(w *roleWorld) string { return w.conn }, level: store.LevelService, min: store.RoleMember, ok: 200},
 
-	{pattern: "GET /github/status", query: "workspaceId={ws}", min: store.RoleViewer, ok: 200},
-	{pattern: "POST /github/installations", min: store.RoleAdmin, ok: 200}, // the state is made in the test
-	{pattern: "DELETE /github/installations/{installationId}", min: store.RoleAdmin, ok: 204},
-	{pattern: "GET /github/repos", query: "installationId={n}", min: store.RoleMember, ok: 200},
-	{pattern: "GET /github/repos/{repoId}/branches", query: "installationId={n}", min: store.RoleMember, ok: 200},
+	{pattern: "GET /github/status", query: "workspaceId={ws}", level: store.LevelWorkspace, min: store.RoleViewer, ok: 200},
+	{pattern: "POST /github/installations", level: store.LevelWorkspace, min: store.RoleAdmin, ok: 200}, // the state is made in the test
+	{pattern: "DELETE /github/installations/{installationId}", level: store.LevelWorkspace, min: store.RoleAdmin, ok: 204},
+	{pattern: "GET /github/repos", query: "installationId={n}", level: store.LevelWorkspace, min: store.RoleMember, ok: 200},
+	{pattern: "GET /github/repos/{repoId}/branches", query: "installationId={n}", level: store.LevelWorkspace, min: store.RoleMember, ok: 200},
 	{pattern: "POST /github/signin/start", ok: 200},
 	{pattern: "POST /github/signin", body: body(obj{"code": "x", "state": "y", "verifier": "z"}), ok: 400},
 	{pattern: "DELETE /github/signin", body: body(obj{}), ok: 204},
 
-	{pattern: "GET /logs/deployments/{id}", path: depPath, min: store.RoleViewer, ok: 200},
-	{pattern: "POST /logs/deployments/{id}/stream-ticket", path: depPath, min: store.RoleViewer, ok: 200},
+	{pattern: "GET /deployments/{id}", path: depPath, level: store.LevelDeployment, min: store.RoleViewer, ok: 200},
+	{pattern: "GET /logs/deployments/{id}", path: depPath, level: store.LevelDeployment, min: store.RoleViewer, ok: 200},
+	{pattern: "POST /logs/deployments/{id}/stream-ticket", path: depPath, level: store.LevelDeployment, min: store.RoleViewer, ok: 200},
 	{pattern: "GET /logs/health", ok: 200},
 
 	// Without a filter these list what the caller can see: TestListsAreFiltered.
@@ -291,7 +317,7 @@ func (c roleCase) url(w *roleWorld) (method, url string) {
 		id = w.ws
 	}
 	n := fmt.Sprint(w.n)
-	r := strings.NewReplacer("{id}", id, "{userId}", w.target, "{inviteId}", w.invite, "{key}", "TOKEN", "{runId}", w.detect,
+	r := strings.NewReplacer("{id}", id, "{userId}", w.target, "{inviteId}", w.invite, "{grantId}", w.grant, "{key}", "TOKEN", "{runId}", w.detect,
 		"{installationId}", n, "{repoId}", n, "{n}", n, "{ws}", w.ws)
 	if c.query != "" {
 		p += "?" + c.query
@@ -328,7 +354,175 @@ func (h *roleHarness) connectState(userID, workspaceID string) string {
 	return github.NewState(ghStateKey, subject, nonce, time.Now())
 }
 
-// Every route as a stranger, a viewer, a member, an admin and an owner: who
+// grantCase is a guest with one grant, relative to what the route names: to the
+// project, the service or the deployment of it, or to a sibling.
+type grantCase struct {
+	name   string
+	target string // "" is no grant
+	role   store.Role
+}
+
+var grantCases = []grantCase{
+	{"guest without grants", "", ""},
+	{"viewer of this service", "service", store.RoleViewer},
+	{"member of this service", "service", store.RoleMember},
+	{"member of a sibling service", "sibling", store.RoleMember},
+	{"viewer of the project", "project", store.RoleViewer},
+	{"member of the project", "project", store.RoleMember},
+	{"viewer of this deployment", "deployment", store.RoleViewer},
+	{"viewer of a sibling deployment", "sibling deployment", store.RoleViewer},
+}
+
+// names is what the route of the case names: its visibility decides 404 or 403.
+func (c roleCase) names() string {
+	_, p, _ := strings.Cut(c.pattern, " ")
+	switch {
+	case c.named != "":
+		return c.named
+	case strings.Contains(p, "/connections"):
+		return "connection" // a grant on one service covers one end
+	case strings.HasPrefix(p, "/projects/"), c.pattern == "POST /services":
+		return "project"
+	case strings.HasPrefix(p, "/services/"):
+		return "service"
+	case strings.Contains(p, "deployments/"):
+		return "deployment"
+	}
+	return "workspace"
+}
+
+// on is the guest's role on a level of what the route names, "" when they
+// cannot see it. Written out, like the cases.
+func (g grantCase) on(what string) store.Role {
+	switch what {
+	case "workspace":
+		return store.RoleGuest
+	case "project":
+		switch g.target {
+		case "":
+			return ""
+		case "project":
+			return g.role
+		}
+		return store.RoleGuest
+	case "service":
+		switch g.target {
+		case "service", "project":
+			return g.role
+		case "deployment", "sibling deployment":
+			return store.RoleGuest
+		}
+		return ""
+	case "deployment":
+		switch g.target {
+		case "service", "project", "deployment":
+			return g.role
+		}
+		return ""
+	case "connection":
+		if g.target == "project" {
+			return g.role
+		}
+	}
+	return ""
+}
+
+// guestWith makes a guest of the world with the grant. service is the one the
+// route names.
+func (h *roleHarness) guestWith(w *roleWorld, g grantCase, service, deployment string) (id, tok string) {
+	h.t.Helper()
+	ctx := context.Background()
+	id, tok = h.newUser()
+	h.member(w.ws, id, store.RoleGuest)
+	column, target := "", ""
+	switch g.target {
+	case "":
+		return id, tok
+	case "project":
+		column, target = "projectId", w.project
+	case "service":
+		column, target = "serviceId", service
+	case "deployment":
+		column, target = "deploymentId", deployment
+	case "sibling":
+		svc, err := h.st.CreateService(ctx, store.NewService{ProjectID: w.project, Name: "sibling", ServiceType: store.TypeApp, Branch: "main"})
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		column, target = "serviceId", svc.ID
+	case "sibling deployment":
+		d, err := h.st.CreateDeployment(ctx, service, "main")
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		column, target = "deploymentId", d.ID
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO "AccessGrant" ("id","workspaceId","userId","`+column+`","role") VALUES ($1,$2,$3,$4,$5)`, cuid.New(), w.ws, id, target, g.role); err != nil {
+		h.t.Fatal(err)
+	}
+	return id, tok
+}
+
+// Every route as a guest with each kind of grant: who cannot see what it names
+// is told 404, who can see it with too low a role 403, and both change nothing.
+func TestEveryRouteWithEveryGrant(t *testing.T) {
+	h := newRoleHarness(t)
+	for _, c := range roleCases {
+		t.Run(strings.ReplaceAll(c.pattern+" "+c.query, "/", "_"), func(t *testing.T) {
+			h.t = t
+			if c.min == "" {
+				t.Skip("open to everyone")
+			}
+			for _, g := range grantCases {
+				w := h.world()
+				method, url := c.url(w)
+				service, dep := w.app, w.dep
+				if c.path != nil && c.names() == "service" {
+					service = c.path(w)
+					d, err := h.st.CreateDeployment(context.Background(), service, "main")
+					if err != nil {
+						t.Fatal(err)
+					}
+					dep = d.ID
+				}
+				id, tok := h.guestWith(w, g, service, dep)
+				var v any
+				if c.body != nil {
+					v = c.body(w)
+				}
+				if c.pattern == "POST /github/installations" {
+					v = obj{"code": ghCode, "state": h.connectState(id, w.ws), "installationId": w.connectable}
+				}
+				level := string(c.level)
+				if c.names() == "connection" {
+					level = "connection"
+				}
+				before := h.snapshot()
+				rec := h.send(method, url, tok, v)
+				switch body := rec.Body.String(); {
+				case g.on(c.names()) == "":
+					if rec.Code != 404 || strings.Contains(body, "secret") {
+						t.Errorf("%s: %d %s, want 404", g.name, rec.Code, body)
+					}
+				case !g.on(level).AtLeast(c.min):
+					if rec.Code != 403 || !strings.HasPrefix(body, `{"error":"role_forbidden"`) && !strings.HasPrefix(body, `{"error":"reference_forbidden"`) {
+						t.Errorf("%s: %d %s, want 403", g.name, rec.Code, body)
+					}
+				default:
+					if rec.Code != c.ok {
+						t.Errorf("%s: %d %s, want %d", g.name, rec.Code, body, c.ok)
+					}
+					continue
+				}
+				if h.snapshot() != before {
+					t.Errorf("%s: a refused request changed the database", g.name)
+				}
+			}
+		})
+	}
+}
+
+// Every route as a stranger, a guest without grants, a viewer, a member, an admin and an owner: who
 // may not is told 404 or 403 and changes nothing.
 func TestEveryRouteAsEveryRole(t *testing.T) {
 	h := newRoleHarness(t)
@@ -352,15 +546,16 @@ func TestEveryRouteAsEveryRole(t *testing.T) {
 				}
 				before := h.snapshot()
 				rec := h.send(method, url, w.tok[role], v)
+				hidden := role == stranger || role == store.RoleGuest && c.names() != "workspace"
 				switch {
-				case c.min == "" || role != stranger && role.AtLeast(c.min):
+				case c.min == "" || !hidden && role.AtLeast(c.min):
 					if rec.Code != c.ok {
 						t.Errorf("%s: %d %s, want %d", role, rec.Code, rec.Body, c.ok)
 					}
 					continue
-				case role == stranger:
+				case hidden:
 					if rec.Code != 404 || strings.Contains(rec.Body.String(), "secret") {
-						t.Errorf("stranger: %d %s", rec.Code, rec.Body)
+						t.Errorf("%s: %d %s, want 404", role, rec.Code, rec.Body)
 					}
 				default:
 					if rec.Code != 403 || rec.Body.String() != `{"error":"role_forbidden"}`+"\n" {

@@ -32,10 +32,10 @@ func TestSoftDeletedServicesDisappear(t *testing.T) {
 	if err := st.UpdateServicePosition(ctx, other.ID, 1, 1); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("UpdateServicePosition err = %v", err)
 	}
-	cs, _ := st.ListCanvasServices(ctx, f.ProjectID)
-	conns, _ := st.ListProjectConnections(ctx, f.ProjectID)
+	cs, _ := st.ListCanvasServices(ctx, f.ProjectID, f.UserID)
+	conns, _ := st.ListProjectConnections(ctx, f.ProjectID, f.UserID)
 	edges, _ := st.ListSourceEdges(ctx, f.ProjectID)
-	mine, _ := st.ListServicesFor(ctx, f.UserID, "")
+	mine, _ := st.ListServicesFor(ctx, f.UserID, "", store.RoleViewer)
 	if len(cs) != 1 || len(conns) != 0 || len(edges) != 0 || len(mine) != 1 {
 		t.Fatalf("canvas=%d conns=%d edges=%d mine=%d", len(cs), len(conns), len(edges), len(mine))
 	}
@@ -48,10 +48,10 @@ func TestOwnerScopedServicesAndDeployments(t *testing.T) {
 	da, _ := st.CreateDeployment(ctx, a.ServiceID, "main")
 	db, _ := st.CreateDeployment(ctx, b.ServiceID, "main")
 
-	if s, _ := st.ListServicesFor(ctx, a.UserID, ""); len(s) != 1 || s[0].ID != a.ServiceID {
+	if s, _ := st.ListServicesFor(ctx, a.UserID, "", store.RoleViewer); len(s) != 1 || s[0].ID != a.ServiceID {
 		t.Fatalf("services %+v", s)
 	}
-	if s, _ := st.ListServicesFor(ctx, a.UserID, b.ProjectID); len(s) != 0 {
+	if s, _ := st.ListServicesFor(ctx, a.UserID, b.ProjectID, store.RoleViewer); len(s) != 0 {
 		t.Fatalf("foreign project leaked: %+v", s)
 	}
 	if _, err := st.GetDeploymentFor(ctx, db.ID, a.UserID, store.RoleViewer); !errors.Is(err, store.ErrNotFound) {

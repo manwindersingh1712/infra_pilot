@@ -111,16 +111,16 @@ func (s *Server) mayReadLogs(ctx context.Context, id, uid string) (bool, error) 
 	return err == nil, err
 }
 
-// ownedDeployment returns the path's deployment id after the access check.
-// It writes the same 404 for missing, malformed, foreign and soft-deleted ids.
-func (s *Server) ownedDeployment(w http.ResponseWriter, r *http.Request) (string, bool) {
+// ownedDeployment returns the path's deployment after the access check.
+// It writes the same 404 for missing, malformed, hidden and soft-deleted ids.
+func (s *Server) ownedDeployment(w http.ResponseWriter, r *http.Request) (store.Deployment, bool) {
 	id, shaped := pathID(r)
 	if !shaped {
 		writeError(w, http.StatusNotFound, "deployment not found")
-		return "", false
+		return store.Deployment{}, false
 	}
-	_, err := s.Store.GetDeploymentFor(r.Context(), id, userID(r), requiredRole(r))
-	return id, !s.refused(w, r, err, "deployment not found")
+	d, err := s.Store.GetDeploymentFor(r.Context(), id, userID(r), requiredRole(r))
+	return d, !s.refused(w, r, err, "deployment not found")
 }
 
 // streamTicket issues a short-lived (the ticket store's TTL, 60 s in cmd/api),
@@ -128,11 +128,11 @@ func (s *Server) ownedDeployment(w http.ResponseWriter, r *http.Request) (string
 // send an Authorization header, so the stream route accepts the ticket in the
 // query string instead of the JWT.
 func (s *Server) streamTicket(w http.ResponseWriter, r *http.Request) {
-	id, ok := s.ownedDeployment(w, r)
+	dep, ok := s.ownedDeployment(w, r)
 	if !ok {
 		return
 	}
-	ticket, err := s.Tickets.Issue(r.Context(), userID(r)+":"+id)
+	ticket, err := s.Tickets.Issue(r.Context(), userID(r)+":"+dep.ID)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -176,11 +176,11 @@ func (s *Server) servableEntries(in []logs.Entry) []logs.Entry {
 // getLogs returns history from the right tier (Redis for the last 10 minutes,
 // ClickHouse otherwise; the aggregator decides). Same JSON as the Node API.
 func (s *Server) getLogs(w http.ResponseWriter, r *http.Request) {
-	id, ok := s.ownedDeployment(w, r)
+	dep, ok := s.ownedDeployment(w, r)
 	if !ok {
 		return
 	}
-	q, err := parseLogQuery(id, r.URL.Query())
+	q, err := parseLogQuery(dep.ID, r.URL.Query())
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

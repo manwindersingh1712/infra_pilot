@@ -237,7 +237,7 @@ func resolveRefs(env map[string]string, scope refScope) (refResult, error) {
 			}
 			if strings.Contains(val, refs.Open) {
 				res.warnings = append(res.warnings, fmt.Sprintf(
-					"Variable %s: the value of %s holds another reference, which was used as written. References are resolved one level only.",
+					refs.NestedWarning,
 					k, r.String()))
 			}
 			add := func(v string) {

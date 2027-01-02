@@ -59,6 +59,18 @@ func Find(value string) []Ref {
 	return out
 }
 
+// NestedWarning is the deployment warning for a variable whose reference names
+// a value (ns.KEY) that holds a reference itself.
+const NestedWarning = "Variable %s" + nestedMiddle + "%s holds another reference, which was used as written. References are resolved one level only."
+
+const nestedMiddle = ": the value of "
+
+// IsNestedWarning recognises a NestedWarning, also one that was cut: it names
+// another service, which not everyone who sees the deployment may know.
+func IsNestedWarning(w string) bool {
+	return strings.HasPrefix(w, "Variable ") && strings.Contains(w, nestedMiddle)
+}
+
 // ErrTooLarge is ReplaceLimit's error for a result longer than its limit.
 var ErrTooLarge = errors.New("resolved value too large")
 

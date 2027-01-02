@@ -88,14 +88,14 @@ func (s *Store) ProjectVarMapKeys(ctx context.Context, projectID string, keys []
 	return m, nil
 }
 
-// ListProjectVarsFor lists the shared variables of a project the user can see,
-// by key, every value MaskedValue. ErrNotFound: the project is missing or a
-// stranger's.
+// ListProjectVarsFor lists the shared variables of a project on which the
+// user is at least a viewer, by key, every value MaskedValue. ErrNotFound: the
+// project is missing, or they are not.
 func (s *Store) ListProjectVarsFor(ctx context.Context, projectID, userID string) ([]ProjectVariable, error) {
 	rows, err := s.db.Query(ctx,
 		`SELECT v."id", v."projectId", v."key", v."createdAt"
 		 FROM "Project" p LEFT JOIN "ProjectVariable" v ON v."projectId" = p."id"
-		 WHERE p."id" = $1 AND p."id" IN `+projectsOf("$2")+`
+		 WHERE p."id" = $1 AND p."id" IN `+projectsOf("$2", RoleViewer)+`
 		 ORDER BY v."key" ASC`, projectID, userID)
 	if err != nil {
 		return nil, err

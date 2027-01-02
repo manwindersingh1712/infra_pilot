@@ -94,10 +94,12 @@ type User struct {
 type Project struct {
 	ID          string    `json:"id"`
 	Name        string    `json:"name"`
-	OwnerUserID string    `json:"ownerUserId"` // who made it; access comes from the workspace
-	CreatedAt   Timestamp `json:"createdAt"`
+	OwnerUserID string    `json:"ownerUserId,omitempty"` // who made it, which gives no access; not read for a guest
+	CreatedAt   Timestamp `json:"createdAt,omitzero"`    // not read for a guest
 	WorkspaceID string    `json:"workspaceId"`
 	Role        Role      `json:"role"` // of the user it was read for
+	// WorkspaceRole is that user's role in the workspace, without grants.
+	WorkspaceRole Role `json:"-"`
 }
 
 type Service struct {
@@ -119,6 +121,10 @@ type Service struct {
 	// Plan 5 (migration 00008). GithubRepoID set with a nil
 	// GithubInstallationID: access to the repo was removed (CTO-8). The
 	// stored ids only, which the API answers as its github object (T1-3): to use the installation, read ServiceGithubAccess.
+	// Role is that of the user it was read for (the …For queries), ProjectRole
+	// theirs on the whole project. Empty when no user was named.
+	Role                 Role            `json:"role,omitempty"`
+	ProjectRole          Role            `json:"-"`
 	GithubRepoID         *int64          `json:"-"`
 	GithubInstallationID *int64          `json:"-"`
 	AutoDeploy           bool            `json:"autoDeploy"`
@@ -179,11 +185,16 @@ type EnvVar struct {
 }
 
 type Deployment struct {
-	ID            string     `json:"id"`
-	ServiceID     string     `json:"serviceId"`
-	CommitSha     string     `json:"commitSha"`
-	Image         *string    `json:"image"`
-	Status        string     `json:"status"`
+	ID        string  `json:"id"`
+	ServiceID string  `json:"serviceId"`
+	CommitSha string  `json:"commitSha"`
+	Image     *string `json:"image"`
+	Status    string  `json:"status"`
+	// Role is that of the user it was read for, ServiceRole and ProjectRole
+	// theirs on what it belongs to. Empty when no user was named.
+	Role          Role       `json:"role,omitempty"`
+	ServiceRole   Role       `json:"-"`
+	ProjectRole   Role       `json:"-"`
 	ContainerID   *string    `json:"containerId"`
 	HostPort      *int       `json:"hostPort"`
 	ContainerPort *int       `json:"containerPort"`

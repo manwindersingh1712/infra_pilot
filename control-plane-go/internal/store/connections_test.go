@@ -26,7 +26,7 @@ func TestConnections(t *testing.T) {
 		t.Fatalf("duplicate err = %v", err)
 	}
 
-	list, _ := st.ListProjectConnections(ctx, f.ProjectID)
+	list, _ := st.ListProjectConnections(ctx, f.ProjectID, f.UserID)
 	if len(list) != 1 || list[0].ID != c.ID || *list[0].Label != "uses" {
 		t.Fatalf("list = %+v", list)
 	}
@@ -44,7 +44,7 @@ func TestConnections(t *testing.T) {
 	if err := st.DeleteConnection(ctx, c.ID); err != nil {
 		t.Fatal(err)
 	}
-	list, _ = st.ListProjectConnections(ctx, f.ProjectID)
+	list, _ = st.ListProjectConnections(ctx, f.ProjectID, f.UserID)
 	if len(list) != 0 {
 		t.Fatalf("after delete: %+v", list)
 	}
@@ -94,7 +94,7 @@ func TestConnectionListsRespectProjectAndDirection(t *testing.T) {
 	inside := mustConn(c.f.ServiceID, c.db.ID)    // within P1
 	elsewhere := mustConn(c.other.ID, c.other.ID) // P2 only (self, raw store allows it)
 
-	p1, err := st.ListProjectConnections(ctx, c.f.ProjectID)
+	p1, err := st.ListProjectConnections(ctx, c.f.ProjectID, c.f.UserID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,19 +105,19 @@ func TestConnectionListsRespectProjectAndDirection(t *testing.T) {
 	if len(p1) != 1 || !got[inside.ID] { // both ends must be in the project (was: either end)
 		t.Fatalf("P1 list = %+v", p1)
 	}
-	p2, err := st.ListProjectConnections(ctx, c.p2.ID)
+	p2, err := st.ListProjectConnections(ctx, c.p2.ID, c.f.UserID)
 	if err != nil || len(p2) != 1 || p2[0].ID != elsewhere.ID { // only the P2 self edge has both ends in P2
 		t.Fatalf("P2 list = %+v err %v", p2, err)
 	}
 	// A project with no services lists nothing, and a connection between two
 	// OTHER projects' services is not in it.
 	empty, _ := st.CreateProject(ctx, "empty", c.f.UserID, store.PersonalWorkspaceID(c.f.UserID), store.RoleOwner)
-	if l, err := st.ListProjectConnections(ctx, empty.ID); err != nil || len(l) != 0 {
+	if l, err := st.ListProjectConnections(ctx, empty.ID, c.f.UserID); err != nil || len(l) != 0 {
 		t.Fatalf("empty = %+v %v", l, err)
 	}
 	foreignDB, _ := st.CreateService(ctx, store.NewService{ProjectID: c.foreign.ProjectID, Name: "d", ServiceType: "redis", Branch: "main"})
 	mustConn(c.foreign.ServiceID, foreignDB.ID)
-	if l, _ := st.ListProjectConnections(ctx, c.f.ProjectID); len(l) != 1 {
+	if l, _ := st.ListProjectConnections(ctx, c.f.ProjectID, c.f.UserID); len(l) != 1 {
 		t.Fatalf("another tenant's edge leaked: %+v", l)
 	}
 
@@ -134,7 +134,7 @@ func TestConnectionListsRespectProjectAndDirection(t *testing.T) {
 	if err := st.SoftDeleteService(ctx, c.db.ID); err != nil {
 		t.Fatal(err)
 	}
-	p1, _ = st.ListProjectConnections(ctx, c.f.ProjectID)
+	p1, _ = st.ListProjectConnections(ctx, c.f.ProjectID, c.f.UserID)
 	edges, _ = st.ListSourceEdges(ctx, c.f.ProjectID)
 	if len(p1) != 0 || len(edges) != 0 {
 		t.Fatalf("after soft delete: %+v %v", p1, edges)
@@ -226,7 +226,11 @@ func TestLegacyConnectionRowsNeverCrossProjectsOrTenants(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, project := range map[string]string{"A": c.f.ProjectID, "B": c.foreign.ProjectID, "A2": c.p2.ID} {
-		list, err := st.ListProjectConnections(ctx, project)
+		user := c.f.UserID
+		if name == "B" {
+			user = c.foreign.UserID
+		}
+		list, err := st.ListProjectConnections(ctx, project, user)
 		if err != nil {
 			t.Fatal(err)
 		}

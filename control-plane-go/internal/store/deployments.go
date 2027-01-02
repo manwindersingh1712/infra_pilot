@@ -632,21 +632,53 @@ func (s *Store) GetJob(ctx context.Context, id string) (Job, error) {
 	return j, noRows(err)
 }
 
-// GetDeploymentFor returns a deployment of a live service. ErrNotFound for a
-// stranger, ErrRoleForbidden for a role below minRole.
+// deploymentsFor reads deployments of live services with the roles of $1 on
+// them.
+var deploymentsFor = `SELECT ` + deploymentRole(`"Deployment"."id"`, `s."sid"`, `s."pid"`, "$1") + `, COALESCE(` +
+	serviceRole(`s."sid"`, `s."pid"`, "$1") + `, ''), COALESCE(` + projectRole(`s."pid"`, "$1") + `, ''), ` + deploymentCols + `
+	FROM "Deployment" CROSS JOIN LATERAL
+	  (SELECT v."id" AS "sid", v."projectId" AS "pid" FROM "Service" v WHERE v."id" = "Deployment"."serviceId" AND v."deletedAt" IS NULL) s `
+
+func scanDeploymentFor(row pgx.Row) (Deployment, error) {
+	var role *Role
+	var service, project Role
+	d, err := scanDeployment(&prefixed{row, []any{&role, &service, &project}})
+	if err != nil {
+		return Deployment{}, err
+	}
+	if role == nil {
+		return Deployment{}, ErrNotFound
+	}
+	d.Role, d.ServiceRole, d.ProjectRole = *role, service, project
+	return d, nil
+}
+
+// GetDeploymentFor returns a deployment of a live service. ErrNotFound for
+// who cannot see it, ErrRoleForbidden for a role below minRole.
 func (s *Store) GetDeploymentFor(ctx context.Context, id, userID string, minRole Role) (Deployment, error) {
-	return scanFor(s.db.QueryRow(ctx,
-		`SELECT (SELECT `+roleOn(`s."projectId"`, "$2")+` FROM "Service" s WHERE s."id" = "Deployment"."serviceId" AND s."deletedAt" IS NULL), `+
-			deploymentCols+` FROM "Deployment" WHERE "id" = $1`, id, userID), minRole, scanDeployment)
+	d, err := scanDeploymentFor(s.db.QueryRow(ctx, deploymentsFor+`WHERE "Deployment"."id" = $2`, userID, id))
+	if err != nil {
+		return Deployment{}, err
+	}
+	if err := allow(&d.Role, minRole); err != nil {
+		return Deployment{}, err
+	}
+	return d, nil
 }
 
 // ListDeploymentsFor returns the 50 newest deployments the user can see,
 // optionally for one service.
 func (s *Store) ListDeploymentsFor(ctx context.Context, userID, serviceID string) ([]Deployment, error) {
-	rows, err := s.db.Query(ctx,
-		`SELECT `+deploymentCols+` FROM "Deployment"
-		 WHERE ($1 = '' OR "serviceId" = $1) AND "serviceId" IN (
-		   SELECT s."id" FROM "Service" s WHERE s."projectId" IN `+projectsOf("$2")+` AND s."deletedAt" IS NULL)
-		 ORDER BY "createdAt" DESC, "id" DESC LIMIT 50`, serviceID, userID)
-	return collect(rows, err, scanDeployment)
+	// The ids first: the roles are then read for 50 rows, not for all.
+	rows, err := s.db.Query(ctx, deploymentsFor+`WHERE "Deployment"."id" IN (
+		   SELECT x."id" FROM (
+		     SELECT d."id", d."createdAt" FROM "Deployment" d JOIN "Service" s ON s."id" = d."serviceId" AND s."deletedAt" IS NULL
+		     WHERE ($2 = '' OR d."serviceId" = $2) AND d."serviceId" IN `+servicesOf("$1", RoleViewer)+`
+		    UNION
+		     SELECT d."id", d."createdAt" FROM `+access("$1")+` a JOIN "Deployment" d ON d."id" = a."deploymentId"
+		     JOIN "Service" s ON s."id" = d."serviceId" AND s."deletedAt" IS NULL
+		     WHERE ($2 = '' OR d."serviceId" = $2)
+		   ) x ORDER BY x."createdAt" DESC, x."id" DESC LIMIT 50)
+		 ORDER BY "createdAt" DESC, "id" DESC`, userID, serviceID)
+	return collect(rows, err, scanDeploymentFor)
 }

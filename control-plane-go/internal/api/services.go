@@ -42,19 +42,19 @@ func (s *Server) ownedService(w http.ResponseWriter, r *http.Request) (store.Ser
 		writeError(w, http.StatusNotFound, "service_not_found")
 		return store.Service{}, false
 	}
-	svc, err := s.Store.GetServiceFor(r.Context(), id, userID(r), requiredRole(r))
+	svc, err := s.Store.GetServiceAt(r.Context(), id, userID(r), routeRoles[r.Pattern].level, requiredRole(r))
 	return svc, !s.refused(w, r, err, "service_not_found")
 }
 
-// ownsProject reports whether the caller's role in the project allows the
+// ownedProject returns the project when the caller's role on it allows the
 // route, or answers 404 or 403. A malformed id answers like a missing one.
-func (s *Server) ownsProject(w http.ResponseWriter, r *http.Request, projectID string) bool {
+func (s *Server) ownedProject(w http.ResponseWriter, r *http.Request, projectID string) (store.Project, bool) {
 	if !idShape.MatchString(projectID) {
 		writeError(w, http.StatusNotFound, "Project not found")
-		return false
+		return store.Project{}, false
 	}
-	_, err := s.Store.GetProjectFor(r.Context(), projectID, userID(r), requiredRole(r))
-	return !s.refused(w, r, err, "Project not found")
+	p, err := s.Store.GetProjectFor(r.Context(), projectID, userID(r), requiredRole(r))
+	return p, !s.refused(w, r, err, "Project not found")
 }
 
 // createService creates a service from one of these bodies (Plan 4 Task 11):
@@ -157,13 +157,14 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !s.ownsProject(w, r, body.ProjectID) {
+	project, ok := s.ownedProject(w, r, body.ProjectID)
+	if !ok {
 		return
 	}
 	in := store.NewService{ProjectID: body.ProjectID, ServiceType: typ, RepoURL: body.RepoURL, Branch: branch,
 		Image: body.Image, AutoName: autoName}
 	if body.Github != nil {
-		repo, ok := s.readGithubSource(w, r, body.ProjectID, *body.Github, badGithubBranch)
+		repo, ok := s.readGithubSource(w, r, project.ID, *body.Github, badGithubBranch)
 		if !ok {
 			return
 		}
@@ -223,8 +224,14 @@ func (s *Server) renameService(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	updated, err := s.Store.RenameService(r.Context(), svc.ID, name)
+	updated, err := s.Store.RenameServiceIf(r.Context(), svc.ID, name, func(tx *store.Store) error {
+		return s.keepsReferences(r.Context(), tx, svc, userID(r))
+	})
+	var forbidden *referenceForbidden
 	switch {
+	case errors.As(err, &forbidden):
+		forbidden.write(w)
+		return
 	case errors.Is(err, store.ErrNameTaken):
 		writeError(w, http.StatusConflict, "name_taken")
 		return
@@ -249,8 +256,8 @@ func (s *Server) renameService(w http.ResponseWriter, r *http.Request) {
 }
 
 // renameAnswer is the renamed service plus referencedBy (GATE-STAFF-1): the
-// names of the project's other live services whose variables reference the
-// old slug, which must be updated by hand. Nil (omitted) when the scan did
+// names of the project's other live services, of those the caller can see,
+// whose variables reference the old slug, which must be updated by hand. Nil (omitted) when the scan did
 // not finish (RC-SEC-1 cap, or a read error): the UI then shows its generic
 // text.
 type renameAnswer struct {
@@ -267,7 +274,7 @@ var (
 )
 
 // referencingServices lists, sorted without regard to case, the names of
-// the other live services of old's project with a variable that holds
+// the other services of old's project that the caller can see with a variable that holds
 // ${{<old.Slug>.…}}. Only names leave this function. Rows are decrypted one
 // at a time, and a service's remaining rows are skipped once it matched.
 // It runs after the rename committed, so it never fails the request: a
@@ -310,7 +317,7 @@ func (s *Server) referencingServices(r *http.Request, old store.Service) *[]stri
 	}
 	out := []string{}
 	if len(matched) > 0 {
-		svcs, err := s.Store.ListServices(ctx, old.ProjectID)
+		svcs, err := s.Store.ListServicesFor(ctx, userID(r), old.ProjectID, store.RoleViewer)
 		if err != nil {
 			s.Log.Warn("rename: could not list referencing services", "requestId", requestID(r), "serviceId", old.ID, "error", err)
 			return nil
@@ -464,7 +471,7 @@ func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, []store.Service{})
 		return
 	}
-	svcs, err := s.Store.ListServicesFor(r.Context(), userID(r), projectID)
+	svcs, err := s.Store.ListServicesFor(r.Context(), userID(r), projectID, requiredRole(r))
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -593,6 +600,11 @@ func (s *Server) getServiceEnv(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
+	known, err := s.knownReferences(r.Context(), svc, userID(r))
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
 	for i := range vars {
 		masked := !reveal || (only != nil && !only[vars[i].Key])
 		plain, err := s.Secrets.Decrypt(vars[i].Value)
@@ -606,8 +618,13 @@ func (s *Server) getServiceEnv(w http.ResponseWriter, r *http.Request) {
 		}
 		// P2-6 PROD-2: a value made only of references is listed as written;
 		// PROD-1: every value lists the names it references (names only).
+		// A masked value never names what the caller cannot see.
 		vars[i].Reference = refs.IsPure(plain)
 		for _, rf := range refs.Find(plain) {
+			if masked && !known(rf) {
+				vars[i].Reference = false
+				continue
+			}
 			if !slices.Contains(vars[i].References, rf.String()) {
 				vars[i].References = append(vars[i].References, rf.String())
 			}
@@ -691,10 +708,17 @@ func (s *Server) setServiceEnv(w http.ResponseWriter, r *http.Request) {
 				return errInvalidPortVariable
 			}
 		}
+		if err := s.mayReference(ctx, tx, svc, userID(r), body.Key, *body.Value); err != nil {
+			return err
+		}
 		ev, err = tx.UpsertEnvVar(ctx, svc.ID, body.Key, enc)
 		return err
 	})
+	var forbidden *referenceForbidden
 	switch {
+	case errors.As(err, &forbidden):
+		forbidden.write(w)
+		return
 	case errors.Is(err, errInvalidPortVariable):
 		writeError(w, http.StatusBadRequest, "invalid_port_variable")
 		return

@@ -191,3 +191,15 @@ func TestServicesNotRunningIsExposed(t *testing.T) {
 	var nilWorker *Worker
 	nilWorker.SetServicesNotRunning(1)
 }
+
+func TestBuildersGauge(t *testing.T) {
+	m := NewWorker()
+	m.SetBuilders(3)
+	rec := httptest.NewRecorder()
+	m.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	if want := "cp_builders 3"; !strings.Contains(rec.Body.String(), want) {
+		t.Fatalf("missing %q", want)
+	}
+	var nilWorker *Worker
+	nilWorker.SetBuilders(1)
+}

@@ -130,7 +130,7 @@ func githubEnv(t *testing.T, gitOut string, gitErr error) (env, *fakeGitHub, *te
 		}
 		return "", nil
 	}}
-	b := build.Builder{R: r, Name: "test-builder", Memory: "1g", CPUs: 1, Log: e.acts.Log, Resolver: publicResolver{},
+	b := build.Builder{R: r, Pool: testBuilderPool(r), Name: "test-builder", Memory: "1g", CPUs: 1, Log: e.acts.Log, Resolver: publicResolver{},
 		CacheKeySecret: bytes.Repeat([]byte{2}, 32), SecretsHashKey: bytes.Repeat([]byte{3}, 32),
 		Tokens: build.AppTokens{App: &github.App{ID: 1001, Key: ghTestKey(), BaseURL: srv.URL, HTTP: srv.Client()}}}
 	e.acts.Builder, e.acts.Detector = b, b

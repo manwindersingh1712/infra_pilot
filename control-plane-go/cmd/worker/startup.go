@@ -242,6 +242,31 @@ func newImageBuilder(cfg config.Config, r runtime.Runner, logger *slog.Logger) (
 	return b, nil
 }
 
+// builderNameLabel is the DeriveKey label of the builder-name HMAC key.
+const builderNameLabel = "builder-name"
+
+// builderSweepInterval is how often idle builders are looked for.
+const builderSweepInterval = time.Minute
+
+// builderSweepTimeout bounds the startup removal of leftover builders.
+const builderSweepTimeout = 3 * time.Minute
+
+// newBuilderPool makes the pool that names, creates and removes the BuildKit
+// builders of this installation (stack: the cp.stack hash): one per project,
+// or per service shared on its own, at most BUILDER_MAX, each removed with
+// its cache after BUILDER_IDLE. gauge receives the number alive.
+func newBuilderPool(cfg config.Config, r runtime.Runner, stack string, logger *slog.Logger, gauge func(int)) (*build.Pool, error) {
+	if stack == "" {
+		return nil, errors.New("builder pool: no stack id")
+	}
+	key, err := secrets.DeriveKey(cfg.EnvEncryptionKey, builderNameLabel)
+	if err != nil {
+		return nil, fmt.Errorf("builder name key: %w", err)
+	}
+	return &build.Pool{R: r, Prefix: cfg.BuilderName, Stack: stack, Key: key, Memory: cfg.BuilderMemory, CPUs: cfg.BuilderCPUs,
+		Idle: cfg.BuilderIdle, Max: cfg.BuilderMax, Log: logger, Gauge: gauge}, nil
+}
+
 // activityDeps are the collaborators of workflows.Activities.
 type activityDeps struct {
 	Store   *store.Store

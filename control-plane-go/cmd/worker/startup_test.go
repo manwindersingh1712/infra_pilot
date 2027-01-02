@@ -1022,3 +1022,37 @@ func TestPurgeDeliveries(t *testing.T) {
 		})
 	}
 }
+
+// The pool gets every builder setting, the stack id and a name key of its
+// own (not the cache-key or secrets-hash key), and refuses to exist without
+// a stack id: its sweeps would then match other installations' builders.
+func TestNewBuilderPoolWiresTheConfig(t *testing.T) {
+	key := bytes.Repeat([]byte{5}, 32)
+	cfg := config.Config{BuilderName: "b1", BuilderMemory: "3g", BuilderCPUs: 3, BuilderIdle: 7 * time.Minute, BuilderMax: 6, EnvEncryptionKey: key}
+	logger := slog.New(slog.DiscardHandler)
+	n := -1
+	p, err := newBuilderPool(cfg, runtime.ExecRunner{}, "stabc", logger, func(v int) { n = v })
+	if err != nil {
+		t.Fatal(err)
+	}
+	nameKey, _ := secrets.DeriveKey(key, "builder-name")
+	cacheKey, _ := secrets.DeriveKey(key, cacheKeyLabel)
+	if p.R == nil || p.Prefix != "b1" || p.Stack != "stabc" || p.Memory != "3g" || p.CPUs != 3 || p.Idle != 7*time.Minute || p.Max != 6 ||
+		p.Log != logger || !bytes.Equal(p.Key, nameKey) || bytes.Equal(p.Key, cacheKey) || bytes.Equal(p.Key, key) {
+		t.Fatalf("pool %+v", p)
+	}
+	if p.Gauge(2); n != 2 {
+		t.Fatal("gauge not wired")
+	}
+	scope := build.BuilderScope("p1", "s1", nil)
+	if got := p.Name(scope); got != build.BuilderName("b1", "stabc", nameKey, scope) || !strings.HasPrefix(got, "b1-stabc-") {
+		t.Fatalf("name %q", got)
+	}
+	if _, err := newBuilderPool(cfg, runtime.ExecRunner{}, "", logger, nil); err == nil {
+		t.Fatal("a pool without a stack id")
+	}
+	cfg.EnvEncryptionKey = nil
+	if _, err := newBuilderPool(cfg, runtime.ExecRunner{}, "stabc", logger, nil); err == nil {
+		t.Fatal("a pool without a key")
+	}
+}

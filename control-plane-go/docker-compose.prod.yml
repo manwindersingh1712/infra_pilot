@@ -242,7 +242,8 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - nginx_routes:/routes
       # buildx keeps its builder list here; without it a recreated worker
-      # forgets cp-builder and tries to create it again.
+      # cannot remove the builders the old one left (one per project, or per
+      # service shared on its own; see BUILDER_IDLE and BUILDER_MAX).
       - worker_docker_config:/root/.docker
       # Clones live here. `docker buildx build` streams the context through
       # the CLI, so a container-local path is fine.

@@ -176,6 +176,7 @@ func TestRealGitPrivateClone(t *testing.T) {
 			sink, ts := &recordSink{}, newFakeTokens()
 			b := newRailpackBuilder(nil)
 			b.R, b.Tokens, b.Log = r, ts, slog.New(slog.NewTextHandler(&slogs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			b = inPool(b) // the pool on the runner set above
 			var tree, workDir string
 			ts.onRevoke = func() { tree = readTree(t, workDir) }
 

@@ -61,6 +61,10 @@ type Spec struct {
 	// (a referenced database's password, a shared variable), which no
 	// BuildEnv value holds on its own. Never passed to the build.
 	ScrubValues []string
+	// BuilderScope is what this build may share a BuildKit builder with
+	// (BuilderScope(): its project, or the service alone when it has
+	// service-level member grants). Required.
+	BuilderScope string
 
 	// GithubRepoID links the service to a GitHub repository (Plan 5, 0: not
 	// linked) and GithubInstallationID is the installation to read it
@@ -104,11 +108,21 @@ func RemovedBuildType(serviceType string) bool {
 // Builder builds images in an isolated buildx builder (BuildKit in its own
 // container with CPU/memory limits) instead of on the host daemon.
 type Builder struct {
-	R      runtime.Runner
-	Name   string // buildx builder name, e.g. "cp-builder"
-	Memory string // BuildKit container memory limit, e.g. "2g"
-	CPUs   int    // BuildKit container CPU limit
+	R runtime.Runner
+	// Name, Memory and CPUs are BUILDER_NAME, BUILDER_MEMORY and
+	// BUILDER_CPUS. No build runs on a builder called Name: Pool, made from
+	// the same values, names and creates the builder of each build's scope.
+	Name   string
+	Memory string
+	CPUs   int
 	Log    *slog.Logger
+	// Pool holds the builders (one per Spec.BuilderScope). Without it, or
+	// without a scope, a build fails closed (ErrWorkerMisconfigured) before
+	// buildx runs: nothing ever falls back to a shared builder.
+	Pool *Pool
+	// testScope stands in for a Spec without a BuilderScope; only this
+	// package's tests can set it.
+	testScope string
 
 	// BuildTimeout bounds the docker buildx build step (BUILD_TIMEOUT); zero
 	// means DefaultBuildTimeout. The activity heartbeat only proves the worker
@@ -392,20 +406,6 @@ func (b Builder) clone(ctx context.Context, repoURL, branch, dst string) ([]stri
 		return nil, err
 	}
 	return pin, nil
-}
-
-// EnsureBuilder creates the builder on first use.
-func (b Builder) EnsureBuilder(ctx context.Context) error {
-	if _, err := b.R.Run(ctx, "", "docker", "buildx", "inspect", b.Name); err == nil {
-		return nil
-	}
-	b.Log.Info("creating buildx builder", "name", b.Name)
-	_, err := b.R.Run(ctx, "", "docker", "buildx", "create", "--name", b.Name, "--driver", "docker-container",
-		"--driver-opt", "memory="+b.Memory,
-		"--driver-opt", "cpu-period=100000",
-		"--driver-opt", "cpu-quota="+strconv.Itoa(b.CPUs*100000),
-		"--bootstrap")
-	return err
 }
 
 // fail wraps err for the caller with credentials scrubbed. A cancelled or
@@ -759,6 +759,23 @@ func (b Builder) BuildAndPush(ctx context.Context, s Spec) (_ BuildResult, retEr
 	for _, h := range det.TaggedHints() { // scrubbed one-liners; raw ones only in full mode
 		sink.Notice(SourceBuild, "[hint] "+h.Text, h.Raw)
 	}
+	// The builder of this build's scope, held until the build ended so the
+	// pool never removes it meanwhile. b is a copy: Name is this build's.
+	if s.BuilderScope == "" {
+		s.BuilderScope = b.testScope
+	}
+	if b.Pool == nil || s.BuilderScope == "" {
+		b.Log.Error("build refused: no builder pool or no builder scope", "deploymentId", s.DeploymentID)
+		return BuildResult{}, fmt.Errorf("builder scope: %w", ErrWorkerMisconfigured)
+	}
+	name, release, err := b.Pool.Acquire(ctx, s.BuilderScope, func() {
+		sink.Notice(SourceBuild, "[info] Waiting for a free builder.", false)
+	})
+	if err != nil {
+		return BuildResult{}, b.fail(ctx, "docker buildx create", sc.err(err), s.RepoURL)
+	}
+	defer release()
+	b.Name = name
 	// buildEnv holds the secret values; nil runs buildx with Run.
 	args, buildEnv, err := b.buildArgs(s, det)
 	if err != nil {
@@ -773,9 +790,6 @@ func (b Builder) BuildAndPush(ctx context.Context, s Spec) (_ BuildResult, retEr
 	// output only, never the secrets-hash build arg.
 	sc = b.detectScrubber(b.detectInput(s, repo), repo, s.WorkDir, b.cacheKeyFor(s.ServiceID), argValue(args, "secrets-hash="))
 
-	if err := b.EnsureBuilder(ctx); err != nil {
-		return BuildResult{}, b.fail(ctx, "docker buildx create", sc.err(err), s.RepoURL)
-	}
 	b.Log.Info("building image", "image", s.ImageTag, "builder", res.Detect.Builder)
 	bctx, bcancel := context.WithTimeout(ctx, b.buildTimeout())
 	defer bcancel()

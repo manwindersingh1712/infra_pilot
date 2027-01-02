@@ -54,6 +54,8 @@ type Config struct {
 	BuilderName      string
 	BuilderMemory    string
 	BuilderCPUs      int
+	BuilderIdle      time.Duration // BUILDER_IDLE: an unused builder is removed, with its cache, after this
+	BuilderMax       int           // BUILDER_MAX: builders alive at once
 	BuildTimeout     time.Duration // BUILD_TIMEOUT: deadline of the docker buildx build step
 	MaxRepoBytes     int64         // MAX_REPO_BYTES: largest repository checkout a build accepts
 
@@ -286,6 +288,8 @@ func Load(getenv func(string) string) (Config, error) {
 		BuilderName:      str("BUILDER_NAME", "cp-builder"),
 		BuilderMemory:    size("BUILDER_MEMORY", "2g"),
 		BuilderCPUs:      num("BUILDER_CPUS", 2, 1, 1024),
+		BuilderIdle:      duration("BUILDER_IDLE", 30*time.Minute, time.Minute, 24*time.Hour),
+		BuilderMax:       num("BUILDER_MAX", 4, 1, 64),
 		BuildTimeout:     duration("BUILD_TIMEOUT", 20*time.Minute, minBuildTimeout, maxBuildTimeout),
 		MaxRepoBytes:     bytesIn("MAX_REPO_BYTES", defaultMaxRepoBytes, minMaxRepoBytes, maxMaxRepoBytes),
 

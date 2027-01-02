@@ -83,7 +83,49 @@ func withClone(r *testutil.FakeRunner) *testutil.FakeRunner {
 }
 
 func newBuilder(r *testutil.FakeRunner) Builder {
-	return Builder{R: r, Name: "cp-builder", Memory: "2g", CPUs: 2, Log: slog.New(slog.DiscardHandler), Resolver: publicResolver}
+	return inPool(Builder{R: r, Name: "cp-builder", Memory: "2g", CPUs: 2, Log: slog.New(slog.DiscardHandler), Resolver: publicResolver})
+}
+
+// No build falls back to a shared builder: without a pool or a scope it
+// stops before buildx runs.
+func TestBuildAndPushRefusesWithoutBuilderScope(t *testing.T) {
+	spec := func(t *testing.T) Spec {
+		return Spec{RepoURL: "https://example.com/r.git", Branch: "main", CommitSha: "abc1234",
+			ImageTag: "localhost:5001/svc:abc1234", WorkDir: filepath.Join(t.TempDir(), "dep1"), ServiceType: "app"}
+	}
+	for name, change := range map[string]func(*Builder){
+		"no pool":  func(b *Builder) { b.Pool = nil },
+		"no scope": func(b *Builder) { b.testScope = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var dockerfile string
+			r := fakeDocker(map[string]string{"Dockerfile": "FROM custom\n"}, false, &dockerfile)
+			b := newBuilder(r)
+			change(&b)
+			err := pushErr(b, context.Background(), spec(t))
+			if !errors.Is(err, ErrWorkerMisconfigured) {
+				t.Fatalf("err = %v", err)
+			}
+			for _, c := range r.Commands() {
+				if strings.Contains(c, "buildx") {
+					t.Fatalf("buildx ran: %s", c)
+				}
+			}
+		})
+	}
+	// A scope in the Spec decides the builder.
+	var dockerfile string
+	r := fakeDocker(map[string]string{"Dockerfile": "FROM custom\n"}, false, &dockerfile)
+	b := newBuilder(r)
+	s := spec(t)
+	s.BuilderScope = BuilderScope("p2", "s9", nil)
+	if err := pushErr(b, context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	want := "docker buildx build --builder " + b.Pool.Name(s.BuilderScope) + " "
+	if !slices.ContainsFunc(r.Commands(), func(c string) bool { return strings.HasPrefix(c, want) }) || want == "docker buildx build --builder "+testBuilder+" " {
+		t.Fatalf("commands %q", r.Commands())
+	}
 }
 
 func TestBuildAndPushCreatesBuilder(t *testing.T) {
@@ -107,9 +149,9 @@ func TestBuildAndPushCreatesBuilder(t *testing.T) {
 		"git " + safe + " " + pin + " fetch --depth 50 --no-tags --end-of-options origin abc1234",
 		"git " + safe + " switch --detach --end-of-options abc1234",
 		"git " + safe + " rev-parse HEAD",
-		"docker buildx inspect cp-builder",
-		"docker buildx create --name cp-builder --driver docker-container --driver-opt memory=2g --driver-opt cpu-period=100000 --driver-opt cpu-quota=200000 --bootstrap",
-		"docker buildx build --builder cp-builder --progress plain --provenance=false --sbom=false -f " + filepath.Join(repo, "Dockerfile") + " --load -t localhost:5001/svc:abc1234 " + repo,
+		"docker buildx inspect " + testBuilder,
+		"docker buildx create --name " + testBuilder + " --driver docker-container --driver-opt memory=2g --driver-opt cpu-period=100000 --driver-opt cpu-quota=200000 --bootstrap",
+		"docker buildx build --builder " + testBuilder + " --progress plain --provenance=false --sbom=false -f " + filepath.Join(repo, "Dockerfile") + " --load -t localhost:5001/svc:abc1234 " + repo,
 		"docker push localhost:5001/svc:abc1234",
 	}
 	if got := r.Commands(); strings.Join(got, "\n") != strings.Join(want, "\n") {
@@ -389,7 +431,7 @@ func (r *blockingRunner) Run(ctx context.Context, _ string, name string, args ..
 func TestBuildAndPushGitStepTimesOut(t *testing.T) {
 	for _, step := range []string{"clone", "switch"} {
 		r := &blockingRunner{gitStep: step}
-		b := Builder{R: r, Name: "cp-builder", Memory: "2g", CPUs: 2, Log: slog.New(slog.DiscardHandler), Resolver: publicResolver, gitStepTimeout: 50 * time.Millisecond}
+		b := inPool(Builder{R: r, Name: "cp-builder", Memory: "2g", CPUs: 2, Log: slog.New(slog.DiscardHandler), Resolver: publicResolver, gitStepTimeout: 50 * time.Millisecond})
 		s := gitSpec("abc1234")
 		s.WorkDir = t.TempDir() + "/w"
 		done := make(chan error, 1)

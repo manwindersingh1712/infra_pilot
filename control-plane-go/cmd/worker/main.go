@@ -196,6 +196,12 @@ func run(cfg config.Config, logger *slog.Logger) error {
 		return err
 	}
 	imageBuilder.PushEnv = clients.RegistryEnv()
+	builders, err := newBuilderPool(cfg, runner, docker.Stack, logger, m.SetBuilders)
+	if err != nil {
+		cancel()
+		return err
+	}
+	imageBuilder.Pool = builders
 	streamer := runtime.NewStreamer(ctx, rdb, logger)
 	acts, err := newActivities(activityDeps{
 		Store:   st,
@@ -229,6 +235,14 @@ func run(cfg config.Config, logger *slog.Logger) error {
 	sweepLeftovers(sweepCtx, logger, docker.SweepOneShots, os.TempDir(), runtime.SweepEnvFiles)
 	sweepCancel()
 	sweepDetectDirs(logger, cfg.BuildWorkdir)
+	// Builders a dead worker of this stack left: removed with their caches,
+	// so BUILDER_IDLE and BUILDER_MAX hold from the start. Never the old
+	// global BUILDER_NAME builder and never another stack's.
+	bsCtx, bsCancel := context.WithTimeout(ctx, builderSweepTimeout)
+	if err := builders.SweepUnknown(bsCtx); err != nil {
+		logger.Warn("listing buildx builders failed; leftover builders were not removed", "err", err)
+	}
+	bsCancel()
 
 	// Heartbeats reach the server at least every 5 s, whatever the
 	// activity's HeartbeatTimeout (default: 0.8 x the timeout), so a
@@ -266,6 +280,10 @@ func run(cfg config.Config, logger *slog.Logger) error {
 	}
 	sup.Start(ctx, "outbox starter", func() error { publisher.Run(ctx); return nil })
 	sup.Start(ctx, "log flush", func() error { every(ctx, flushInterval, func() { flush(ctx, agg, logger) }); return nil })
+	sup.Start(ctx, "builder sweep", func() error {
+		every(ctx, builderSweepInterval, func() { builders.SweepIdle(ctx) })
+		return nil
+	})
 	sup.Start(ctx, "container status", func() error {
 		o := &observe.Observer{Store: st, Docker: docker, Metrics: m, Log: logger}
 		o.Round(ctx)

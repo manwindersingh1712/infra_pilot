@@ -112,11 +112,11 @@ for c in docker curl jq openssl; do command -v "$c" >/dev/null || die "$c is req
 # A previous run that died hard can leave containers or volumes behind; a
 # reused Postgres volume keeps the OLD random password and migrate then fails
 # with an unhelpful auth error. Refuse, and say exactly how to clean up.
-leftover="$(docker ps -aq --filter "label=com.docker.compose.project=$P")$(docker volume ls -q --filter "label=com.docker.compose.project=$P")$(docker ps -aq --filter "name=^buildx_buildkit_${BUILDER}0\$")"
+leftover="$(docker ps -aq --filter "label=com.docker.compose.project=$P")$(docker volume ls -q --filter "label=com.docker.compose.project=$P")$(docker ps -aq --filter "name=^buildx_buildkit_${BUILDER}-")$(docker volume ls -q --filter "name=^buildx_buildkit_${BUILDER}-")"
 if [[ -n "$leftover" ]]; then
   echo "smoke: compose project '$P' (or its builder) has leftovers from an earlier run. Remove them with:" >&2
   echo "  docker ps -aq --filter label=com.docker.compose.project=$P | xargs docker rm -f" >&2
-  echo "  docker rm -f buildx_buildkit_${BUILDER}0; docker volume rm buildx_buildkit_${BUILDER}0_state" >&2
+  echo "  docker ps -aq --filter name=^buildx_buildkit_${BUILDER}- | xargs docker rm -f; docker volume ls -q --filter name=^buildx_buildkit_${BUILDER}- | xargs docker volume rm" >&2
   echo "  docker volume ls -q --filter label=com.docker.compose.project=$P | xargs docker volume rm" >&2
   echo "  docker network ls -q --filter label=com.docker.compose.project=$P | xargs docker network rm" >&2
   die "leftovers from an earlier run (or pick another SMOKE_PROJECT)"
@@ -169,9 +169,13 @@ cleanup() {
       docker volume inspect "cp-vol-$sid" >/dev/null 2>&1 && { echo "smoke: removing leftover volume cp-vol-$sid"; docker volume rm "cp-vol-$sid" >/dev/null; }
     done
     docker rm -f "$REDIR" >/dev/null 2>&1
-    "${DC[@]}" exec -T worker docker buildx rm -f "$BUILDER" >/dev/null 2>&1
-    docker rm -f "buildx_buildkit_${BUILDER}0" >/dev/null 2>&1
-    docker volume rm "buildx_buildkit_${BUILDER}0_state" >/dev/null 2>&1
+    # The worker names its builders <BUILDER_NAME>-<stack>-<scope>: one per
+    # project, or per service shared on its own.
+    local bc bv
+    bc="$(docker ps -aq --filter "name=^buildx_buildkit_${BUILDER}-")"
+    [[ -n "$bc" ]] && docker rm -f $bc >/dev/null 2>&1
+    bv="$(docker volume ls -q --filter "name=^buildx_buildkit_${BUILDER}-")"
+    [[ -n "$bv" ]] && docker volume rm $bv >/dev/null 2>&1
     # down -v only after proving every volume it would remove is the project's own.
     local bad=0 v
     while read -r v; do

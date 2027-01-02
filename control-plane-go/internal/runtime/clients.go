@@ -28,7 +28,7 @@ import (
 //     worker at startup. docker push and every pull or run of a
 //     REGISTRY_HOST/... reference use it.
 //   - operator: the worker's own environment (HOME, DOCKER_CONFIG,
-//     BUILDX_CONFIG passed through): docker buildx (cp-builder lives there),
+//     BUILDX_CONFIG passed through): docker buildx (the builders live there),
 //     managed-database and PROBE_IMAGE pulls, and everything that does not
 //     talk to a registry.
 type ClientContext string

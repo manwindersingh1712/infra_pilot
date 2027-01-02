@@ -517,6 +517,66 @@ func TestLoadJobOmitsRepoURL(t *testing.T) {
 	}
 }
 
+// testBuilderPool is the pool of a test's real build.Builder.
+func testBuilderPool(r runtime.Runner) *build.Pool {
+	return &build.Pool{R: r, Prefix: "cp-builder", Stack: "sttest", Key: bytes.Repeat([]byte{4}, 32), Memory: "1g", CPUs: 1, Log: slog.New(slog.DiscardHandler)}
+}
+
+// The builder scope is decided inside BuildImage from the store: the project,
+// or the service alone once it has a service-level member grant; a changed
+// set of grants is another scope.
+func TestBuildImageBuilderScope(t *testing.T) {
+	e := newEnv(t)
+	j := e.job(t, store.TypeApp)
+	repo := "https://example.com/x.git"
+	e.setRepoURL(t, j.ServiceID, &repo)
+	ctx := context.Background()
+	scope := func() string {
+		t.Helper()
+		e.builder.specs = nil
+		if _, err := e.run(t, e.acts.BuildImage, BuildInput{DeploymentID: j.DeploymentID}); err != nil {
+			t.Fatal(err)
+		}
+		return e.builder.specs[0].BuilderScope
+	}
+	if got := scope(); got == "" || got != build.BuilderScope(j.ProjectID, j.ServiceID, nil) {
+		t.Fatalf("project scope %q", got)
+	}
+	grant := func(id, role string) {
+		t.Helper()
+		u, err := e.acts.Store.CreateUser(ctx, id+"@test.local", "h", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `WITH m AS (INSERT INTO "WorkspaceMember" ("workspaceId","userId","role") SELECT p."workspaceId", $5, 'guest' FROM "Project" p WHERE p."id" = $2 RETURNING "workspaceId","userId")
+			INSERT INTO "AccessGrant" ("id","workspaceId","userId","serviceId","role") SELECT $1, m."workspaceId", m."userId", $3, $4 FROM m`,
+			id, j.ProjectID, j.ServiceID, role, u.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	grant("scope-viewer-"+j.ServiceID, "viewer")
+	if got := scope(); got != build.BuilderScope(j.ProjectID, j.ServiceID, nil) {
+		t.Fatalf("a viewer grant changes nothing: %q", got)
+	}
+	g1 := "scope-m1-" + j.ServiceID
+	grant(g1, "member")
+	own := scope()
+	if own != build.BuilderScope(j.ProjectID, j.ServiceID, []string{g1}) || own == build.BuilderScope(j.ProjectID, j.ServiceID, nil) {
+		t.Fatalf("service scope %q", own)
+	}
+	g2 := "scope-m2-" + j.ServiceID
+	grant(g2, "member")
+	if got := scope(); got == own || got != build.BuilderScope(j.ProjectID, j.ServiceID, []string{g1, g2}) {
+		t.Fatalf("changed grant set %q", got)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM "AccessGrant" WHERE "serviceId" = $1 AND "role" = 'member'`, j.ServiceID); err != nil {
+		t.Fatal(err)
+	}
+	if got := scope(); got != build.BuilderScope(j.ProjectID, j.ServiceID, nil) {
+		t.Fatalf("back to the project: %q", got)
+	}
+}
+
 func TestBuildImage(t *testing.T) {
 	e := newEnv(t)
 	j := e.job(t, store.TypeNodejs)
@@ -821,7 +881,7 @@ func TestBuildImageWithRealBuilderCarriesRepoFileSettings(t *testing.T) {
 	work := t.TempDir()
 	e.acts.Cfg.BuildWorkdir = work
 	r := realBuildRunner(t, map[string]string{"railway.json": `{"deploy":{"healthcheckPath":"/health"}}`})
-	e.acts.Builder = build.Builder{R: r, Name: "cp-builder", Log: slog.New(slog.DiscardHandler), RailpackBin: "railpack",
+	e.acts.Builder = build.Builder{R: r, Pool: testBuilderPool(r), Name: "cp-builder", Log: slog.New(slog.DiscardHandler), RailpackBin: "railpack",
 		RailpackFrontend: "ghcr.io/railwayapp/railpack-frontend:v0.46.2", WorkRoot: work, CacheKeySecret: bytes.Repeat([]byte{3}, 32),
 		SecretsHashKey: bytes.Repeat([]byte{4}, 32), Resolver: publicResolver{}}
 	val, err := e.run(t, e.acts.BuildImage, BuildInput{DeploymentID: j.DeploymentID})
@@ -844,7 +904,7 @@ func TestBuildImageWithRealBuilderCarriesRepoFileSettings(t *testing.T) {
 		t.Fatalf("info %s (%v)", out.Info, err)
 	}
 	if !slices.ContainsFunc(r.Commands(), func(c string) bool {
-		return strings.HasPrefix(c, "docker buildx build --builder cp-builder --progress plain --provenance=false --sbom=false --build-arg BUILDKIT_SYNTAX=ghcr.io/railwayapp/railpack-frontend:v0.46.2 ") &&
+		return strings.HasPrefix(c, "docker buildx build --builder "+testBuilderPool(nil).Name(build.BuilderScope(j.ProjectID, j.ServiceID, nil))+" --progress plain --provenance=false --sbom=false --build-arg BUILDKIT_SYNTAX=ghcr.io/railwayapp/railpack-frontend:v0.46.2 ") &&
 			strings.Contains(c, " --build-arg cache-key="+build.CacheKey(bytes.Repeat([]byte{3}, 32), j.ServiceID)+" ")
 	}) {
 		t.Fatalf("commands:\n%s", strings.Join(r.Commands(), "\n"))

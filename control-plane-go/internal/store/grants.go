@@ -310,3 +310,15 @@ func (s *Store) checkInviteGrants(ctx context.Context, workspaceID string, grant
 	}
 	return json.Marshal(append([]NewGrant{}, grants...))
 }
+
+// ServiceMemberGrantIDs returns the ids, sorted, of the service-level member
+// grants of a service: the people who may change this service's build
+// without being members of its project. The worker gives such a service a
+// BuildKit builder of its own (build.BuilderScope).
+func (s *Store) ServiceMemberGrantIDs(ctx context.Context, serviceID string) ([]string, error) {
+	rows, err := s.db.Query(ctx, `SELECT "id" FROM "AccessGrant" WHERE "serviceId" = $1 AND "role" = 'member' ORDER BY "id"`, serviceID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}

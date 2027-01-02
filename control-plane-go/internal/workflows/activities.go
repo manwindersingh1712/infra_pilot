@@ -364,6 +364,14 @@ func (a *Activities) BuildImage(ctx context.Context, in BuildInput) (BuildOutput
 			return BuildOutput{}, err
 		}
 	}
+	// The builder this build runs on: its project's, or its own when someone
+	// has a member grant on this service alone. Read in this attempt, never
+	// an activity input: a grant changed since the deploy was queued counts.
+	grants, err := a.Store.ServiceMemberGrantIDs(ctx, job.ServiceID)
+	if err != nil {
+		return BuildOutput{}, err
+	}
+	scope := build.BuilderScope(job.ProjectID, job.ServiceID, grants)
 	stop := keepAlive(ctx, 20*time.Second, "building")
 	defer stop()
 
@@ -410,7 +418,7 @@ func (a *Activities) BuildImage(ctx context.Context, in BuildInput) (BuildOutput
 		// scrubbed, not in the secrets-hash); the builder adds the commit it
 		// checked out under VarGitCommitSha.
 		SystemEnv: a.systemVars(ctx, job), CommitShaEnv: VarGitCommitSha, ScrubValues: refScrub,
-		Log: sink,
+		Log: sink, BuilderScope: scope,
 		// Plan 5: from this attempt's GetJob, checked for a live installation
 		// of the project's owner; never from the workflow's job.
 		GithubInstallationID: job.GithubInstallationID, GithubRepoID: job.GithubRepoID,

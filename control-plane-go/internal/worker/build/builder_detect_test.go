@@ -109,7 +109,7 @@ func TestBuildAndPushRailpackArgv(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctxDir := filepath.Join(s.WorkDir, "repo", "apps", "api")
-	want := []string{"buildx", "build", "--builder", "cp-builder", "--progress", "plain", "--provenance=false", "--sbom=false",
+	want := []string{"buildx", "build", "--builder", testBuilder, "--progress", "plain", "--provenance=false", "--sbom=false",
 		"--build-arg", "BUILDKIT_SYNTAX=" + testFrontend,
 		"-f", filepath.Join(s.WorkDir, "detect", "railpack-plan.json"), "--build-arg", "cache-key=" + CacheKey(testCacheSecret, "svc1"),
 		"--load", "-t", "img:abc1234", ctxDir}
@@ -162,7 +162,7 @@ func TestBuildAndPushDockerfileArgv(t *testing.T) {
 				t.Fatal(err)
 			}
 			ctxDir := filepath.Join(s.WorkDir, "repo", filepath.FromSlash(tc.ctx))
-			want := []string{"buildx", "build", "--builder", "cp-builder", "--progress", "plain", "--provenance=false", "--sbom=false",
+			want := []string{"buildx", "build", "--builder", testBuilder, "--progress", "plain", "--provenance=false", "--sbom=false",
 				"-f", filepath.Join(ctxDir, filepath.FromSlash(tc.file)), "--load", "-t", "img:abc1234", ctxDir}
 			if !slices.Equal(r.buildArgs, want) {
 				t.Fatalf("build argv:\n got %q\nwant %q", r.buildArgs, want)

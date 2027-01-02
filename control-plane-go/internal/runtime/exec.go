@@ -43,7 +43,7 @@ type ExecRunner struct{}
 // basePassEnv are the parent variables every non-git command may see: what
 // it needs to find programs, temp space, locale, a proxy, CA certificates and
 // HOME, plus the operator's Docker client settings (buildx keeps the
-// cp-builder instance under the docker config dir, $HOME/.docker by default).
+// builder instances under the docker config dir, $HOME/.docker by default).
 var basePassEnv = []string{
 	"PATH", "TMPDIR", "LANG", "LC_ALL", "HOME",
 	"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy",

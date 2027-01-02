@@ -252,7 +252,7 @@ func TestRealGitClonePublicFixtureThroughPin(t *testing.T) {
 	u, _ := url.Parse(fixtureRepo)
 	needNet(t, u.Hostname())
 	rec := &recordingRunner{}
-	b := Builder{R: rec.runner(), Log: slog.New(slog.DiscardHandler)} // nil Resolver: net.DefaultResolver
+	b := inPool(Builder{R: rec.runner(), Log: slog.New(slog.DiscardHandler)}) // nil Resolver: net.DefaultResolver
 	dst := filepath.Join(t.TempDir(), "repo")
 	pin, err := b.clone(context.Background(), fixtureRepo, "main", dst)
 	if err != nil {
@@ -282,7 +282,7 @@ func TestRealResolverRefusesHostResolvingToLoopback(t *testing.T) {
 	}
 	needNet(t, "localtest.me")
 	rec := &recordingRunner{}
-	b := Builder{R: rec.runner(), Log: slog.New(slog.DiscardHandler)}
+	b := inPool(Builder{R: rec.runner(), Log: slog.New(slog.DiscardHandler)})
 	_, err := b.clone(context.Background(), "https://localtest.me/x.git", "main", filepath.Join(t.TempDir(), "repo"))
 	if !errors.Is(err, gitsrc.ErrHostForbidden) {
 		t.Fatalf("err = %v, want ErrHostForbidden", err)

@@ -257,7 +257,7 @@ var roleCases = []roleCase{
 		return obj{"projectId": w.project, "github": obj{"installationId": w.n, "repoId": w.n, "branch": "main"}}
 	}, level: store.LevelWorkspace, min: store.RoleMember, ok: 200},
 	{pattern: "GET /services/{id}", level: store.LevelService, min: store.RoleViewer, ok: 200},
-	{pattern: "PATCH /services/{id}", body: body(obj{"name": "other"}), level: store.LevelService, min: store.RoleMember, ok: 200},
+	{pattern: "PATCH /services/{id}", body: body(obj{"name": "APP"}), level: store.LevelService, min: store.RoleMember, ok: 200},
 	{pattern: "DELETE /services/{id}", level: store.LevelProject, min: store.RoleMember, ok: 202},
 	{pattern: "POST /services/{id}/deploy", level: store.LevelService, min: store.RoleMember, ok: 200},
 	{pattern: "GET /services/{id}/env", level: store.LevelService, min: store.RoleViewer, ok: 200},

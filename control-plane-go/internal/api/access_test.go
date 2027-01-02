@@ -111,18 +111,20 @@ func TestHiddenSiblingsDoNotLeak(t *testing.T) {
 		}
 	}
 	noneOf(t, "another key", revealed, []string{"shared.SHARED"})
-	// A rename that breaks a hidden service's reference does not say so.
-	rec := h.send("PATCH", "/services/"+w.app, tok, obj{"name": "renamed"})
+	// Only the project changes the address, so neither answer tells of a
+	// hidden service. Another spelling of the name is the member's.
+	for _, name := range []string{"renamed", "hiddenapp"} {
+		if rec := h.send("PATCH", "/services/"+w.app, tok, obj{"name": name}); rec.Code != 403 || rec.Body.String() != `{"error":"role_forbidden","field":"name"}`+"\n" {
+			t.Errorf("rename to %s: %d %s", name, rec.Code, rec.Body)
+		}
+	}
+	rec := h.send("PATCH", "/services/"+w.app, tok, obj{"name": "App"})
 	if rec.Code != 200 {
 		t.Fatalf("rename: %d %s", rec.Code, rec.Body)
 	}
 	noneOf(t, "the rename", rec.Body.String(), hidden)
 	if got := decode[map[string]any](t, rec); fmt.Sprint(got["referencedBy"]) != "[]" || got["role"] != "member" {
 		t.Errorf("rename answer %v", got)
-	}
-	// A taken name is refused without more.
-	if rec := h.send("PATCH", "/services/"+w.app, tok, obj{"name": "hiddenapp"}); rec.Code != 409 || rec.Body.String() != `{"error":"name_taken"}`+"\n" {
-		t.Errorf("taken: %d %s", rec.Code, rec.Body)
 	}
 }
 
@@ -217,13 +219,9 @@ func TestReferenceRule(t *testing.T) {
 	}
 	set(tok, "DB", "${{topsecretdb.REDIS_URL}}", "topsecretdb.REDIS_URL")
 
-	// A reference to the service's own name would read whatever takes the name.
 	set(tok, "ME", "${{app.TOKEN}}", "")
-	if rec := h.send("PATCH", "/services/"+w.app, tok, obj{"name": "moved"}); rec.Code != 403 || rec.Body.String() != `{"error":"reference_forbidden","reference":"app.TOKEN"}`+"\n" {
+	if rec := h.send("PATCH", "/services/"+w.app, tok, obj{"name": "moved"}); rec.Code != 403 {
 		t.Errorf("rename: %d %s", rec.Code, rec.Body)
-	}
-	if rec := h.send("PATCH", "/services/"+w.app, tok, obj{"name": "App"}); rec.Code != 200 {
-		t.Errorf("a rename that keeps the slug: %d %s", rec.Code, rec.Body)
 	}
 	if rec := h.send("PATCH", "/services/"+w.app, ofProject, obj{"name": "moved"}); rec.Code != 200 {
 		t.Errorf("rename by the project: %d %s", rec.Code, rec.Body)

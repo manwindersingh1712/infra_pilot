@@ -224,13 +224,17 @@ func (s *Server) renameService(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	updated, err := s.Store.RenameServiceIf(r.Context(), svc.ID, name, func(tx *store.Store) error {
-		return s.keepsReferences(r.Context(), tx, svc, userID(r))
+	updated, err := s.Store.RenameServiceIf(r.Context(), svc.ID, name, func(*store.Store) error {
+		// The slug is an address that other services of the project use, and a
+		// freed one can be taken: it is the project's to change.
+		if !svc.ProjectRole.AtLeast(store.RoleMember) {
+			return store.ErrRoleForbidden
+		}
+		return nil
 	})
-	var forbidden *referenceForbidden
 	switch {
-	case errors.As(err, &forbidden):
-		forbidden.write(w)
+	case errors.Is(err, store.ErrRoleForbidden):
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "role_forbidden", "field": "name"})
 		return
 	case errors.Is(err, store.ErrNameTaken):
 		writeError(w, http.StatusConflict, "name_taken")

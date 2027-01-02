@@ -66,37 +66,6 @@ func (s *Server) mayReference(ctx context.Context, tx *store.Store, svc store.Se
 	return nil
 }
 
-// keepsReferences refuses a new slug for the service while a variable the
-// caller can write names the old one: once it is free, another service may take
-// it, and the reference would read that one's secrets.
-func (s *Server) keepsReferences(ctx context.Context, tx *store.Store, svc store.Service, uid string) error {
-	if svc.ProjectRole.AtLeast(store.RoleMember) {
-		return nil
-	}
-	slugs, err := writableSlugs(ctx, tx, svc.ProjectID, uid)
-	if err != nil {
-		return err
-	}
-	for _, other := range slugs {
-		vars, err := tx.ListEnvVars(ctx, other.ID)
-		if err != nil {
-			return err
-		}
-		for _, v := range vars {
-			plain, err := s.Secrets.Decrypt(v.Value)
-			if err != nil {
-				continue
-			}
-			for _, rf := range refs.Find(plain) {
-				if rf.Namespace == svc.Slug {
-					return &referenceForbidden{rf.String()}
-				}
-			}
-		}
-	}
-	return nil
-}
-
 // knownReferences reports which references the user may be told of without
 // revealing the value that holds them: those to services they can see, and
 // shared variables for who can list them.

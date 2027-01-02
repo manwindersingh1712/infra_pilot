@@ -1,7 +1,7 @@
 // What the GitHub redirect brought, taken from the address bar before the app
 // renders (main.tsx). The OAuth code and state live in this module only: they
 // are never in the router, the history, storage or the console.
-import { connectGitHub, finishGitHubSignIn, getToken, getUserEmail, linkGitHubSignIn, onSessionEnd, startGitHubSignIn, type AuthResult } from "./api";
+import { connectGitHub, createGitHubAccount, finishGitHubSignIn, getToken, getUserEmail, linkGitHubSignIn, onSessionEnd, startGitHubSignIn, type AuthResult, type NewGitHubAccount } from "./api";
 import { ApiError } from "./errors";
 import { CALLBACK_PATH, callbackView, githubLinkUrl, readCallbackParams, readPending, readReconnect, reconnectValue, safeReturnPath, type CallbackParams, type GitHubConnectResult, type PendingSignIn } from "./github";
 
@@ -19,7 +19,9 @@ onSessionEnd(() => {
 let params: CallbackParams = readCallbackParams("");
 let posted: Promise<GitHubConnectResult> | null = null;
 let pending: PendingSignIn | null = null;
-let signedIn: Promise<AuthResult> | null = null;
+let signedIn: Promise<AuthResult | NewGitHubAccount> | null = null;
+// Held only while the page asks whether to make a new account.
+let newAccountVerifier = "";
 let turnedOn: Promise<{ signInLogin: string }> | null = null;
 
 export function captureGitHubCallback(): void {
@@ -72,9 +74,20 @@ function takeFinish() {
 }
 
 // Both post the code once, like connectOnce.
-export function signInOnce(): Promise<AuthResult> {
-  signedIn ??= finishGitHubSignIn(takeFinish());
+export function signInOnce(): Promise<AuthResult | NewGitHubAccount> {
+  if (!signedIn) {
+    const body = takeFinish();
+    newAccountVerifier = body.verifier;
+    signedIn = finishGitHubSignIn(body);
+  }
   return signedIn;
+}
+
+// createAccountOnce uses up the ticket of a finish that found no account.
+export function createAccountOnce(ticket: string): Promise<AuthResult> {
+  const verifier = newAccountVerifier;
+  newAccountVerifier = "";
+  return createGitHubAccount({ ticket, verifier });
 }
 
 export function turnOnOnce(): Promise<{ signInLogin: string }> {

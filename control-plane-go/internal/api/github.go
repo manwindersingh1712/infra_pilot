@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
@@ -119,7 +120,7 @@ func (s *Server) newGitHubStatus(ctx context.Context, uid string) (githubStatusB
 		Configured: true,
 		InstallURL: "https://github.com/apps/" + s.GitHub.Slug + "/installations/new?" + url.Values{"state": {state}}.Encode(),
 		// No redirect_uri: GitHub then uses the App's registered callback.
-		AuthorizeURL:  s.GitHub.authorizeURL(state),
+		AuthorizeURL:  s.GitHub.authorizeURL(state, nil),
 		SignInLogin:   signIn,
 		Installations: make([]githubInstallation, 0, len(rows)),
 	}
@@ -132,8 +133,10 @@ func (s *Server) newGitHubStatus(ctx context.Context, uid string) (githubStatusB
 	return out, nil
 }
 
-func (g *GitHub) authorizeURL(state string) string {
-	return "https://github.com/login/oauth/authorize?" + url.Values{"client_id": {g.ClientID}, "state": {state}}.Encode()
+func (g *GitHub) authorizeURL(state string, more url.Values) string {
+	q := url.Values{"client_id": {g.ClientID}, "state": {state}}
+	maps.Copy(q, more)
+	return "https://github.com/login/oauth/authorize?" + q.Encode()
 }
 
 // redeemGitHubState reports whether state was issued to the caller and is
@@ -295,7 +298,7 @@ type foundInstallations struct {
 // installations of this App that user can access.
 func (s *Server) visibleInstallations(ctx context.Context, code string) (f foundInstallations, err error) {
 	gh := s.GitHub
-	tok, err := gh.App.ExchangeCode(ctx, gh.ClientID, gh.ClientSecret, code)
+	tok, err := gh.App.ExchangeCode(ctx, gh.ClientID, gh.ClientSecret, code, "")
 	if err != nil {
 		return f, err
 	}

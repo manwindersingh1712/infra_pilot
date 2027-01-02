@@ -95,7 +95,7 @@ func preDeployOptions() workflow.ActivityOptions {
 // healthStartToClose is fixed. The probe deadline (HEALTH_TIMEOUT_SECONDS) is
 // capped at 600 s in internal/config, so this always exceeds it, with room for
 // a first image pull. A constant keeps workflow code free of mutable state.
-const healthStartToClose = 11 * time.Minute
+const healthStartToClose = 12 * time.Minute
 
 // healthOptions allows one attempt: an unhealthy container fails the deploy
 // and the previous deployment keeps serving.

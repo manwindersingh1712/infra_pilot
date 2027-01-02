@@ -142,7 +142,7 @@ function AppRoutes() {
         <Route
           path="/github/callback"
           element={pendingSignIn() ? <GitHubSignInCallback /> :
-            <ProtectedRoute notice="Sign in first. Then open the account menu and finish connecting GitHub.">
+            <ProtectedRoute notice="This GitHub request expired or began in another tab. Sign in here to try again. To connect repositories, sign in first, then use the account menu.">
               <GitHubCallback />
             </ProtectedRoute>
           }

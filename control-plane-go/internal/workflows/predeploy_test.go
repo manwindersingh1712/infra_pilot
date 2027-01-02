@@ -499,7 +499,7 @@ func TestWaitHealthyFailureShowsTheContainersOutput(t *testing.T) {
 		{"crash loop", runtime.ContainerState{Exists: true, Running: true, Restarting: true, ExitCode: 137}, false, nil,
 			[]string{"[info] The container exited with code 137.", hintAppExit137}},
 		{"running, silent", runtime.ContainerState{Exists: true, Running: true}, true, nil, []string{msgNoOutput}},
-		{"docker logs failed", runtime.ContainerState{}, false, errors.New("boom"), nil},
+		{"docker logs failed", runtime.ContainerState{Exists: true, Running: true}, false, errors.New("boom"), nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newEnv(t)
@@ -517,6 +517,13 @@ func TestWaitHealthyFailureShowsTheContainersOutput(t *testing.T) {
 				t.Fatalf("tailed %v log %q", e.logs.tailed, got)
 			}
 		})
+	}
+
+	gone := newEnv(t) // docker's own "No such container" is not the app's output
+	gone.docker.open = map[int]bool{}
+	gone.docker.states = []runtime.ContainerState{{}}
+	if _, err := gone.run(t, gone.acts.WaitHealthy, WaitInput{Network: "n", Host: "cp-d1", Port: 8080, DeploymentID: "d1"}); err == nil || len(gone.logs.tailed) != 0 {
+		t.Fatalf("err %v tailed %v", err, gone.logs.tailed)
 	}
 
 	e := newEnv(t) // a healthy app is left to the log stream

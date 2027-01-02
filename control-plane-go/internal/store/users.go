@@ -71,33 +71,51 @@ func (s *Store) GithubSignIn(ctx context.Context, userID string) (*string, error
 	return login, noRows(err)
 }
 
-// SetGithubSignIn lets GitHub user githubID sign in as userID, replacing the
-// user's earlier one. ErrConflict: that GitHub user signs in to another
-// account.
-func (s *Store) SetGithubSignIn(ctx context.Context, userID string, githubID int64, login string) error {
-	tag, err := s.db.Exec(ctx,
-		`UPDATE "User" SET "githubUserId" = $2, "githubLogin" = $3, "updatedAt" = now() WHERE "id" = $1`, userID, githubID, login)
-	switch {
-	case isUniqueViolation(err):
+// SetGithubSignIn lets GitHub user githubID sign in as userID. When it replaces
+// another GitHub user, the account's sessions end, except the one that
+// keepHash (a refresh token's hash) belongs to. ErrConflict: that GitHub user
+// signs in to another account.
+func (s *Store) SetGithubSignIn(ctx context.Context, userID string, githubID int64, login, keepHash string) error {
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var before *int64
+		if err := tx.QueryRow(ctx, `SELECT "githubUserId" FROM "User" WHERE "id" = $1 FOR UPDATE`, userID).Scan(&before); err != nil {
+			return noRows(err)
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE "User" SET "githubUserId" = $2, "githubLogin" = $3, "updatedAt" = now() WHERE "id" = $1`, userID, githubID, login); err != nil {
+			return err
+		}
+		if before == nil || *before == githubID {
+			return nil
+		}
+		return revokeOtherFamilies(ctx, tx, userID, keepHash)
+	})
+	if isUniqueViolation(err) {
 		return ErrConflict
-	case err != nil:
-		return err
-	case tag.RowsAffected() == 0:
-		return ErrNotFound
 	}
-	return nil
+	return err
 }
 
-// ClearGithubSignIn turns GitHub sign-in off. ErrConflict: the account has no
-// password, so nobody could sign in to it any more.
-func (s *Store) ClearGithubSignIn(ctx context.Context, userID string) error {
-	tag, err := s.db.Exec(ctx,
-		`UPDATE "User" SET "githubUserId" = NULL, "githubLogin" = NULL, "updatedAt" = now() WHERE "id" = $1 AND "hasPassword"`, userID)
-	if err != nil || tag.RowsAffected() > 0 {
-		return err
-	}
-	if _, err := s.GithubSignIn(ctx, userID); err != nil {
-		return err
-	}
-	return ErrConflict
+// ClearGithubSignIn turns GitHub sign-in off and ends the account's sessions,
+// except keepHash's: one may be the GitHub user's. ErrConflict: the account
+// has no password, so nobody could sign in to it any more.
+func (s *Store) ClearGithubSignIn(ctx context.Context, userID, keepHash string) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var before *int64
+		var hasPassword bool
+		if err := tx.QueryRow(ctx, `SELECT "githubUserId", "hasPassword" FROM "User" WHERE "id" = $1 FOR UPDATE`, userID).Scan(&before, &hasPassword); err != nil {
+			return noRows(err)
+		}
+		if !hasPassword {
+			return ErrConflict
+		}
+		if before == nil {
+			return nil
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE "User" SET "githubUserId" = NULL, "githubLogin" = NULL, "updatedAt" = now() WHERE "id" = $1`, userID); err != nil {
+			return err
+		}
+		return revokeOtherFamilies(ctx, tx, userID, keepHash)
+	})
 }

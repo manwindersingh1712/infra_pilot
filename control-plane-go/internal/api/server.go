@@ -174,6 +174,7 @@ func (s *Server) routes(mux router) {
 	mux.HandleFunc("GET /auth/methods", s.authMethods)
 	mux.Handle("POST /auth/github/start", s.githubSignInLimit.wrap(s.needsGitHub(s.startGitHubSignIn)))
 	mux.Handle("POST /auth/github/finish", s.githubSignInLimit.wrap(s.needsGitHub(s.finishGitHubSignIn)))
+	mux.Handle("POST /auth/github/create", s.githubSignInLimit.wrap(s.needsGitHub(s.createGitHubAccount)))
 	if s.DevLogin {
 		mux.HandleFunc("POST /dev/login", devHostOnly(s.devLogin))
 	}

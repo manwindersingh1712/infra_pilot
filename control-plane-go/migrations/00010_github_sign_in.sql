@@ -10,5 +10,7 @@ ALTER TABLE "User"
   ADD COLUMN "hasPassword" BOOLEAN NOT NULL DEFAULT true;
 
 -- +goose Down
--- Accounts made by a GitHub sign-in stay, and nobody can sign in to them.
+-- Accounts made by a GitHub sign-in stay, and nobody can sign in to them, also
+-- after another Up. To keep them, save "id", "githubUserId", "githubLogin" and
+-- "hasPassword" of the rows with a "githubUserId" first, and restore them.
 ALTER TABLE "User" DROP COLUMN "hasPassword", DROP COLUMN "githubLogin", DROP COLUMN "githubUserId";

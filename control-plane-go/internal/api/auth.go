@@ -108,6 +108,14 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "email_already_exists")
 		return
 	}
+	// "A@x.co" and "a@x.co" are one address (also for a GitHub sign-in).
+	if used, err := s.Store.EmailInUse(r.Context(), body.Email); err != nil {
+		s.internalError(w, r, err)
+		return
+	} else if used {
+		writeError(w, http.StatusConflict, "email_already_exists")
+		return
+	}
 	hash, err := auth.HashPassword(body.Password)
 	if err != nil {
 		s.internalError(w, r, err)

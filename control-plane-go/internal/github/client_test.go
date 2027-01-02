@@ -29,7 +29,7 @@ func calls(a *App) map[string]func(context.Context) error {
 		"get user":                  func(ctx context.Context) error { _, _, err := a.User(ctx, user); return err },
 		"list user installations":   func(ctx context.Context) error { _, err := a.UserInstallations(ctx, user); return err },
 		"exchange code": func(ctx context.Context) error {
-			_, err := a.ExchangeCode(ctx, "Iv1.fake", fakeSecret, fakeCode)
+			_, err := a.ExchangeCode(ctx, "Iv1.fake", fakeSecret, fakeCode, "")
 			return err
 		},
 	}

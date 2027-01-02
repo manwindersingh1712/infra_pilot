@@ -30,7 +30,8 @@ var ErrUserTokenNoExpiry = errors.New(`exchange code: GitHub sent a user token t
 
 // ExchangeCode trades the one-time code of the OAuth callback for a user
 // token. The refresh token in the answer is never read (CTO-2).
-func (a *App) ExchangeCode(ctx context.Context, clientID, clientSecret, code string) (Token, error) {
+// verifier is the PKCE code verifier, "" when the flow began without one.
+func (a *App) ExchangeCode(ctx context.Context, clientID, clientSecret, code, verifier string) (Token, error) {
 	const op = "exchange code"
 	if code == "" {
 		return Token{}, errors.New(op + ": no code")
@@ -41,8 +42,11 @@ func (a *App) ExchangeCode(ctx context.Context, clientID, clientSecret, code str
 		ExpiresIn   int64  `json:"expires_in"`
 		Error       string `json:"error"`
 	}
-	_, err := a.do(ctx, call{op: op, method: http.MethodPost, want: http.StatusOK, out: &out,
-		form: url.Values{"client_id": {clientID}, "client_secret": {clientSecret}, "code": {code}}})
+	form := url.Values{"client_id": {clientID}, "client_secret": {clientSecret}, "code": {code}}
+	if verifier != "" {
+		form.Set("code_verifier", verifier)
+	}
+	_, err := a.do(ctx, call{op: op, method: http.MethodPost, want: http.StatusOK, out: &out, form: form})
 	if ae := (*AccessError)(nil); errors.As(err, &ae) {
 		// Nothing was revoked: the client id, the secret or the code is wrong.
 		return Token{}, &OAuthError{Code: "http_" + strconv.Itoa(ae.Status)}

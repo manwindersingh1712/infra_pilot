@@ -1287,6 +1287,11 @@ func (a *Activities) failedOutput(ctx context.Context, in WaitInput) {
 		return
 	}
 	activity.RecordHeartbeat(ctx, in.Host)
+	// Of a container that is gone, docker would print its own error instead.
+	if st, err := a.Docker.State(ctx, in.Host); err == nil && !st.Exists {
+		return
+	}
+	activity.RecordHeartbeat(ctx, in.Host)
 	n, err := a.Logs.Tail(ctx, in.DeploymentID, in.Host)
 	if err != nil {
 		a.Log.Warn("reading the failed container's output failed", "deploymentId", in.DeploymentID, "serviceId", in.ServiceID, "error", err)
@@ -1315,7 +1320,7 @@ func capitalize(s string) string {
 }
 
 // maxHealthTimeout caps a health wait (HEALTH_TIMEOUT_SECONDS and
-// healthcheckTimeout are both at most 600 s); healthStartToClose (11 min)
+// healthcheckTimeout are both at most 600 s); healthStartToClose (12 min)
 // exceeds it.
 const maxHealthTimeout = 600 * time.Second
 

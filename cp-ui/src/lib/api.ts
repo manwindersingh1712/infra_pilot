@@ -274,16 +274,32 @@ export function startGitHubSignIn(kind: "signin" | "link"): Promise<GitHubSignIn
   return apiFetch(kind === "signin" ? `/auth/github/start` : `/github/signin/start`, { method: "POST", body: "{}" });
 }
 
-export function finishGitHubSignIn(body: GitHubSignInFinish): Promise<AuthResult> {
+// A GitHub user without an account here. None is made until they ask for it.
+export interface NewGitHubAccount {
+  newAccount: { login: string; email: string; ticket: string };
+}
+
+export function finishGitHubSignIn(body: GitHubSignInFinish): Promise<AuthResult | NewGitHubAccount> {
   return apiFetch(`/auth/github/finish`, { method: "POST", body: JSON.stringify(body) });
 }
 
+export function createGitHubAccount(body: { ticket: string; verifier: string }): Promise<AuthResult> {
+  return apiFetch(`/auth/github/create`, { method: "POST", body: JSON.stringify(body) });
+}
+
+// The server ends the account's other sessions when its GitHub user changes or
+// goes; this one is named so that it stays.
+function ownSession(): { refreshToken?: string } {
+  const refreshToken = localStorage.getItem(REFRESH_KEY);
+  return refreshToken ? { refreshToken } : {};
+}
+
 export function linkGitHubSignIn(body: GitHubSignInFinish): Promise<{ signInLogin: string }> {
-  return apiFetch(`/github/signin`, { method: "POST", body: JSON.stringify(body) });
+  return apiFetch(`/github/signin`, { method: "POST", body: JSON.stringify({ ...body, ...ownSession() }) });
 }
 
 export function turnOffGitHubSignIn(): Promise<void> {
-  return apiFetch(`/github/signin`, { method: "DELETE" });
+  return apiFetch(`/github/signin`, { method: "DELETE", body: JSON.stringify(ownSession()) });
 }
 
 export function disconnectGitHub(installationId: number): Promise<void> {

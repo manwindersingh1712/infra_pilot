@@ -3,6 +3,8 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -41,6 +43,21 @@ func (g *ghHarness) signIn() *httptest.ResponseRecorder {
 	return g.post("/auth/github/finish", "", finishBody(g.start("/auth/github/start", "")))
 }
 
+// signUp signs in as a GitHub user without an account and asks for one.
+func (g *ghHarness) signUp() *httptest.ResponseRecorder {
+	g.t.Helper()
+	s := g.start("/auth/github/start", "")
+	rec := g.post("/auth/github/finish", "", finishBody(s))
+	if rec.Code != 200 {
+		return rec
+	}
+	ticket := decode[newAccountBody](g.t, rec).NewAccount.Ticket
+	if ticket == "" {
+		g.t.Fatalf("no account was offered: %s", rec.Body)
+	}
+	return g.post("/auth/github/create", "", map[string]string{"ticket": ticket, "verifier": s.Verifier})
+}
+
 func (g *ghHarness) turnOn(tok string) *httptest.ResponseRecorder {
 	g.t.Helper()
 	return g.post("/github/signin", tok, finishBody(g.start("/github/signin/start", tok)))
@@ -65,7 +82,28 @@ func TestGithubSignInCreatesThenFinds(t *testing.T) {
 	if err != nil || u.Host != "github.com" || u.Query().Get("state") != s.State || u.Query().Get("client_id") != "Iv1.fake" || strings.Contains(s.AuthorizeURL, s.Verifier) {
 		t.Fatalf("start %+v %v", s, err)
 	}
+	q := u.Query()
+	if sum := sha256.Sum256([]byte(s.Verifier)); len(s.Verifier) != 43 || q.Get("code_challenge_method") != "S256" || q.Get("code_challenge") != base64.RawURLEncoding.EncodeToString(sum[:]) {
+		t.Fatalf("no PKCE: %s", s.AuthorizeURL)
+	}
 	rec := g.post("/auth/github/finish", "", finishBody(s))
+	expectStatus(t, rec, 200)
+	if g.gh.pkce != s.Verifier {
+		t.Fatalf("GitHub was not sent the verifier: %q", g.gh.pkce)
+	}
+	offer := decode[newAccountBody](t, rec).NewAccount
+	if offer.Login != "octo-dev" || offer.Email != "octo@octo.dev" || strings.Contains(rec.Body.String(), "token") {
+		t.Fatalf("offer %s", rec.Body)
+	}
+	if _, err := g.st.GetUserByGithubID(context.Background(), ghUserID); err == nil {
+		t.Fatal("an account was made before anyone asked for it")
+	}
+	// The offer is for this browser, once; a state's nonce is no ticket.
+	expectError(t, g.post("/auth/github/create", "", map[string]string{"ticket": offer.Ticket, "verifier": "other"}), 400, "github_state_invalid")
+	expectError(t, g.post("/auth/github/create", "", map[string]string{"ticket": offer.Ticket, "verifier": s.Verifier}), 400, "github_state_invalid")
+	other := g.start("/auth/github/start", "")
+	expectError(t, g.post("/auth/github/create", "", map[string]string{"ticket": strings.Split(other.State, ".")[2], "verifier": other.Verifier}), 400, "github_state_invalid")
+	rec = g.signUp()
 	expectStatus(t, rec, 200)
 	first := decode[authResponse](t, rec)
 	if first.User.Email != "octo@octo.dev" || first.RefreshToken == "" {
@@ -102,7 +140,7 @@ func TestGithubSignInWithoutEmail(t *testing.T) {
 	g.gh.set("/user/emails", 403, nil, `{"message":"Resource not accessible by integration"}`)
 	expectError(t, g.signIn(), 409, "github_email_missing")
 	g.gh.set("/user", 200, nil, `{"id":2001,"login":"octo-dev","email":"public@octo.dev"}`)
-	expectStatus(t, g.signIn(), 200)
+	expectStatus(t, g.signUp(), 200)
 }
 
 // A state works once, in the browser that began, for what it was made for.
@@ -160,7 +198,7 @@ func TestGithubSignInTurnOnAndOff(t *testing.T) {
 
 	expectStatus(t, g.do("DELETE", "/github/signin", tok, nil), http.StatusNoContent)
 	expectStatus(t, g.do("DELETE", "/github/signin", tok, nil), http.StatusNoContent)
-	rec = g.signIn() // now an unknown GitHub user: a new account
+	rec = g.signUp() // now an unknown GitHub user: a new account
 	expectStatus(t, rec, 200)
 	if got := decode[authResponse](t, rec).User.ID; got == uid {
 		t.Fatal("still signs in after it was turned off")
@@ -180,7 +218,7 @@ func TestGithubSignInErrors(t *testing.T) {
 	g.gh.set("/user/emails", 500, nil, `{}`)
 	expectError(t, g.signIn(), 503, "github_unavailable")
 	g.gh.set("/user/emails", 200, nil, `[{"email":"octo@octo.dev","primary":true,"verified":true}]`)
-	expectStatus(t, g.signIn(), 200)
+	expectStatus(t, g.signUp(), 200)
 	u, err := g.st.GetUserByEmail(context.Background(), "octo@octo.dev")
 	if err != nil || !strings.HasPrefix(u.Password, "$2") || auth.CheckPassword(u.Password, "") {
 		t.Fatalf("hash %q %v", u.Password, err)
@@ -189,6 +227,72 @@ func TestGithubSignInErrors(t *testing.T) {
 	if !slices.Contains(g.gh.called(), "GET /user/emails") {
 		t.Fatal("emails not read")
 	}
+}
+
+// Turning it off, or giving it to another GitHub user, ends every session but
+// the caller's own.
+func TestGithubSignInOffEndsOtherSessions(t *testing.T) {
+	g := newGithubHarness(t)
+	rec := g.post("/auth/register", "", map[string]string{"email": "a@x.co", "password": "password1"})
+	expectStatus(t, rec, 200)
+	own := decode[authResponse](t, rec)
+	refresh := func(tok string, want int) string {
+		t.Helper()
+		rec := g.post("/auth/refresh", "", map[string]string{"refreshToken": tok})
+		expectStatus(t, rec, want)
+		if want != 200 {
+			return ""
+		}
+		return decode[authResponse](t, rec).RefreshToken
+	}
+	turnOn := func() {
+		t.Helper()
+		b := finishBody(g.start("/github/signin/start", own.Token))
+		b["refreshToken"] = own.RefreshToken
+		expectStatus(t, g.post("/github/signin", own.Token, b), 200)
+	}
+	github := func() string {
+		t.Helper()
+		rec := g.signIn()
+		expectStatus(t, rec, 200)
+		return decode[authResponse](t, rec).RefreshToken
+	}
+	turnOn()
+	theirs := refresh(github(), 200)
+	turnOn() // the same GitHub user again ends nothing
+	theirs = refresh(theirs, 200)
+
+	g.gh.set("/user", 200, nil, `{"id":3001,"login":"second"}`)
+	turnOn()
+	refresh(theirs, 401)
+	own.RefreshToken = refresh(own.RefreshToken, 200)
+
+	theirs = github()
+	rec = g.do("DELETE", "/github/signin", own.Token, map[string]string{"refreshToken": own.RefreshToken})
+	expectStatus(t, rec, http.StatusNoContent)
+	refresh(theirs, 401)
+	refresh(own.RefreshToken, 200)
+}
+
+// Two tabs make the same account, and an address is used once in any case.
+func TestGithubSignUpTwiceAndRegister(t *testing.T) {
+	g := newGithubHarness(t)
+	a, b := g.start("/auth/github/start", ""), g.start("/auth/github/start", "")
+	create := func(s githubSignInStart, ticket string) string {
+		t.Helper()
+		rec := g.post("/auth/github/create", "", map[string]string{"ticket": ticket, "verifier": s.Verifier})
+		expectStatus(t, rec, 200)
+		return decode[authResponse](t, rec).User.ID
+	}
+	ticket := func(s githubSignInStart) string {
+		t.Helper()
+		return decode[newAccountBody](t, g.post("/auth/github/finish", "", finishBody(s))).NewAccount.Ticket
+	}
+	ta, tb := ticket(a), ticket(b)
+	if one, two := create(a, ta), create(b, tb); one != two {
+		t.Fatalf("two accounts: %s %s", one, two)
+	}
+	expectError(t, g.post("/auth/register", "", map[string]string{"email": "OCTO@octo.dev", "password": "password1"}), 409, "email_already_exists")
 }
 
 func TestGithubSignInRateLimited(t *testing.T) {

@@ -6,9 +6,12 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"time"
 
 	"infrapilot/internal/auth"
@@ -17,7 +20,7 @@ import (
 	"infrapilot/internal/tickets"
 )
 
-// A sign-in takes two requests, start and finish.
+// A sign-in takes two requests, start and finish; a new account one more.
 const githubSignInBurst = 10
 
 // Who a state is for. A connect's state holds the bare user id, so none of
@@ -33,7 +36,8 @@ func (s *Server) authMethods(w http.ResponseWriter, _ *http.Request) {
 
 // githubSignInStart is the answer of both starts. Verifier stays in the
 // browser that began: the finish needs it, so a callback address made by
-// someone else signs nobody in (login CSRF).
+// someone else signs nobody in (login CSRF). It is the PKCE verifier too, so
+// GitHub exchanges the code only for the browser that asked for it.
 type githubSignInStart struct {
 	AuthorizeURL string `json:"authorizeUrl"`
 	State        string `json:"state"`
@@ -46,14 +50,22 @@ func verifierHash(v string) string {
 }
 
 func (s *Server) beginGitHubSignIn(w http.ResponseWriter, r *http.Request, purpose string) {
-	verifier := rand.Text()
+	raw := make([]byte, 32)
+	_, _ = rand.Read(raw) // never fails (crypto/rand)
+	verifier := base64.RawURLEncoding.EncodeToString(raw)
 	nonce, err := s.GitHub.States.Issue(r.Context(), purpose+" "+verifierHash(verifier))
 	if err != nil {
 		s.internalError(w, r, err)
 		return
 	}
 	state := github.NewState(s.GitHub.StateKey, purpose, nonce, time.Now())
-	writeJSON(w, http.StatusOK, githubSignInStart{AuthorizeURL: s.GitHub.authorizeURL(state), State: state, Verifier: verifier})
+	challenge := sha256.Sum256([]byte(verifier))
+	more := url.Values{"code_challenge": {base64.RawURLEncoding.EncodeToString(challenge[:])}, "code_challenge_method": {"S256"}}
+	if purpose != stateSignIn {
+		// Turning it on gives a GitHub user this account: let them choose which.
+		more.Set("prompt", "select_account")
+	}
+	writeJSON(w, http.StatusOK, githubSignInStart{AuthorizeURL: s.GitHub.authorizeURL(state, more), State: state, Verifier: verifier})
 }
 
 func (s *Server) startGitHubSignIn(w http.ResponseWriter, r *http.Request) {
@@ -64,53 +76,77 @@ func (s *Server) startGitHubSignInLink(w http.ResponseWriter, r *http.Request) {
 	s.beginGitHubSignIn(w, r, stateSignInLink(userID(r)))
 }
 
+type githubSignInFinish struct {
+	Code     string `json:"code"`
+	State    string `json:"state"`
+	Verifier string `json:"verifier"`
+	// The caller's own session, kept when a change ends the others.
+	RefreshToken string `json:"refreshToken"`
+}
+
 // endGitHubSignIn reads {code, state, verifier}, uses the state up and
 // exchanges the code. The caller owns the token and must not keep it
 // (CTO-2). ok is false when the answer was already written; cancel is always
 // set.
-func (s *Server) endGitHubSignIn(w http.ResponseWriter, r *http.Request, purpose string) (ctx context.Context, cancel context.CancelFunc, tok github.Token, ok bool) {
+func (s *Server) endGitHubSignIn(w http.ResponseWriter, r *http.Request, purpose string) (ctx context.Context, cancel context.CancelFunc, tok github.Token, in githubSignInFinish, ok bool) {
 	ctx, cancel = context.WithTimeout(r.Context(), cmp.Or(s.GitHub.connectTimeout, githubConnectTimeout))
-	var body struct {
-		Code     string `json:"code"`
-		State    string `json:"state"`
-		Verifier string `json:"verifier"`
-	}
+	var body githubSignInFinish
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeDecodeError(w, err, "invalid_request")
-		return ctx, cancel, tok, false
+		return ctx, cancel, tok, body, false
 	}
 	if body.Code == "" || len(body.Code) > maxOAuthCodeLen {
 		writeError(w, http.StatusBadRequest, "invalid_request")
-		return ctx, cancel, tok, false
+		return ctx, cancel, tok, body, false
 	}
 	owner, nonce, err := github.ParseState(s.GitHub.StateKey, body.State, time.Now())
 	if err != nil || owner != purpose {
 		writeError(w, http.StatusBadRequest, "github_state_invalid")
-		return ctx, cancel, tok, false
+		return ctx, cancel, tok, body, false
 	}
 	bound, err := s.GitHub.States.Redeem(ctx, nonce)
 	if err != nil && !errors.Is(err, tickets.ErrInvalid) {
 		s.internalError(w, r, err)
-		return ctx, cancel, tok, false
+		return ctx, cancel, tok, body, false
 	}
 	if err != nil || subtle.ConstantTimeCompare([]byte(bound), []byte(purpose+" "+verifierHash(body.Verifier))) != 1 {
 		writeError(w, http.StatusBadRequest, "github_state_invalid")
-		return ctx, cancel, tok, false
+		return ctx, cancel, tok, body, false
 	}
-	tok, err = s.GitHub.App.ExchangeCode(ctx, s.GitHub.ClientID, s.GitHub.ClientSecret, body.Code)
+	tok, err = s.GitHub.App.ExchangeCode(ctx, s.GitHub.ClientID, s.GitHub.ClientSecret, body.Code, body.Verifier)
 	if err != nil {
 		s.githubError(w, r, err)
-		return ctx, cancel, tok, false
+		return ctx, cancel, tok, body, false
 	}
-	return ctx, cancel, tok, true
+	return ctx, cancel, tok, body, true
+}
+
+// newGitHubAccount is a GitHub user without an account here, kept under a
+// one-time ticket until they ask for one. Verifier is the hash, as in a state.
+type newGitHubAccount struct {
+	Verifier string `json:"newAccountVerifier"`
+	ID       int64  `json:"id"`
+	Login    string `json:"login"`
+	Email    string `json:"email"`
+}
+
+// newAccountBody is the finish's answer for a GitHub user without an account.
+type newAccountBody struct {
+	NewAccount struct {
+		Login  string `json:"login"`
+		Email  string `json:"email"`
+		Ticket string `json:"ticket"`
+	} `json:"newAccount"`
 }
 
 // finishGitHubSignIn is POST /auth/github/finish: it signs in the user this
-// GitHub user belongs to, or makes a new account. An existing account with
+// GitHub user belongs to, or else offers a new account and makes none: someone
+// who has a password account would otherwise end up with a second one that
+// holds their GitHub user. An existing account with
 // the same email is never used: Infra Pilot does not verify emails, so it may
 // be someone else's.
 func (s *Server) finishGitHubSignIn(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel, tok, ok := s.endGitHubSignIn(w, r, stateSignIn)
+	ctx, cancel, tok, in, ok := s.endGitHubSignIn(w, r, stateSignIn)
 	defer cancel()
 	if !ok {
 		return
@@ -122,11 +158,10 @@ func (s *Server) finishGitHubSignIn(w http.ResponseWriter, r *http.Request) {
 	}
 	u, err := s.Store.GetUserByGithubID(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
-		var made bool
-		if u, made = s.createGitHubUser(ctx, w, r, tok, id, login); !made {
-			return
-		}
-	} else if err != nil {
+		s.offerGitHubAccount(ctx, w, r, tok, newGitHubAccount{Verifier: verifierHash(in.Verifier), ID: id, Login: login})
+		return
+	}
+	if err != nil {
 		s.internalError(w, r, err)
 		return
 	}
@@ -134,53 +169,119 @@ func (s *Server) finishGitHubSignIn(w http.ResponseWriter, r *http.Request) {
 	s.writeAuth(w, r, u)
 }
 
-// createGitHubUser answers the request itself when it returns false.
-func (s *Server) createGitHubUser(ctx context.Context, w http.ResponseWriter, r *http.Request, tok github.Token, id int64, login string) (store.User, bool) {
+func (s *Server) offerGitHubAccount(ctx context.Context, w http.ResponseWriter, r *http.Request, tok github.Token, acct newGitHubAccount) {
 	email, err := s.GitHub.App.UserEmail(ctx, tok)
 	if err != nil {
 		s.githubError(w, r, err)
-		return store.User{}, false
+		return
 	}
 	if !validEmail(email) || email == devEmail {
 		writeError(w, http.StatusConflict, "github_email_missing")
-		return store.User{}, false
+		return
 	}
-	used, err := s.Store.EmailInUse(ctx, email)
+	acct.Email = email
+	u, err := s.githubUserOrFreeEmail(ctx, acct)
+	switch {
+	case err == nil:
+		s.writeAuth(w, r, u)
+		return
+	case errors.Is(err, store.ErrConflict):
+		writeError(w, http.StatusConflict, "github_email_in_use")
+		return
+	case !errors.Is(err, store.ErrNotFound):
+		s.internalError(w, r, err)
+		return
+	}
+	value, err := json.Marshal(acct)
 	if err != nil {
 		s.internalError(w, r, err)
-		return store.User{}, false
+		return
 	}
-	if used {
+	var out newAccountBody
+	out.NewAccount.Login, out.NewAccount.Email = acct.Login, acct.Email
+	if out.NewAccount.Ticket, err = s.GitHub.States.Issue(ctx, string(value)); err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// githubUserOrFreeEmail is the account of this GitHub user, which another tab
+// may have just made. ErrNotFound: there is none and the email is free.
+// ErrConflict: there is none and the email belongs to another account.
+func (s *Server) githubUserOrFreeEmail(ctx context.Context, acct newGitHubAccount) (store.User, error) {
+	used, err := s.Store.EmailInUse(ctx, acct.Email)
+	if err != nil {
+		return store.User{}, err
+	}
+	// Read after the email: an account made in between is found.
+	u, err := s.Store.GetUserByGithubID(ctx, acct.ID)
+	if used && errors.Is(err, store.ErrNotFound) {
+		return store.User{}, store.ErrConflict
+	}
+	return u, err
+}
+
+// createGitHubAccount is POST /auth/github/create: {ticket, verifier} of a
+// finish that offered a new account, in the browser that began the sign-in.
+func (s *Server) createGitHubAccount(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	var body struct {
+		Ticket   string `json:"ticket"`
+		Verifier string `json:"verifier"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeDecodeError(w, err, "invalid_request")
+		return
+	}
+	value, err := s.GitHub.States.Redeem(ctx, body.Ticket)
+	if err != nil && !errors.Is(err, tickets.ErrInvalid) {
+		s.internalError(w, r, err)
+		return
+	}
+	// A state's nonce is no ticket: its value is not JSON.
+	var acct newGitHubAccount
+	if err != nil || json.Unmarshal([]byte(value), &acct) != nil || acct.ID == 0 ||
+		subtle.ConstantTimeCompare([]byte(acct.Verifier), []byte(verifierHash(body.Verifier))) != 1 {
+		writeError(w, http.StatusBadRequest, "github_state_invalid")
+		return
+	}
+	u, err := s.githubUserOrFreeEmail(ctx, acct)
+	if errors.Is(err, store.ErrNotFound) {
+		u, err = s.insertGitHubUser(ctx, acct)
+	}
+	if errors.Is(err, store.ErrConflict) {
 		writeError(w, http.StatusConflict, "github_email_in_use")
-		return store.User{}, false
+		return
 	}
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	s.Log.Info("account made with github", "userId", u.ID, "requestId", requestID(r))
+	s.writeAuth(w, r, u)
+}
+
+func (s *Server) insertGitHubUser(ctx context.Context, acct newGitHubAccount) (store.User, error) {
 	// A real hash of a password nobody knows, so a login with this email
 	// costs and answers the same as any wrong password.
 	hash, err := auth.HashPassword(rand.Text())
 	if err != nil {
-		s.internalError(w, r, err)
-		return store.User{}, false
+		return store.User{}, err
 	}
-	u, err := s.Store.CreateGithubUser(ctx, email, hash, id, login)
+	u, err := s.Store.CreateGithubUser(ctx, acct.Email, hash, acct.ID, acct.Login)
 	if errors.Is(err, store.ErrConflict) {
 		// The same GitHub user in two tabs, or the email was just taken.
-		if u, err = s.Store.GetUserByGithubID(ctx, id); errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusConflict, "github_email_in_use")
-			return store.User{}, false
-		}
+		return s.githubUserOrFreeEmail(ctx, acct)
 	}
-	if err != nil {
-		s.internalError(w, r, err)
-		return store.User{}, false
-	}
-	return u, true
+	return u, err
 }
 
 // linkGitHubSignIn is POST /github/signin: the signed-in user lets their
 // GitHub user sign in to this account.
 func (s *Server) linkGitHubSignIn(w http.ResponseWriter, r *http.Request) {
 	uid := userID(r)
-	ctx, cancel, tok, ok := s.endGitHubSignIn(w, r, stateSignInLink(uid))
+	ctx, cancel, tok, in, ok := s.endGitHubSignIn(w, r, stateSignInLink(uid))
 	defer cancel()
 	if !ok {
 		return
@@ -190,7 +291,7 @@ func (s *Server) linkGitHubSignIn(w http.ResponseWriter, r *http.Request) {
 		s.githubError(w, r, err)
 		return
 	}
-	switch err := s.Store.SetGithubSignIn(ctx, uid, id, login); {
+	switch err := s.Store.SetGithubSignIn(ctx, uid, id, login, auth.HashRefreshToken(in.RefreshToken)); {
 	case errors.Is(err, store.ErrConflict):
 		writeError(w, http.StatusConflict, "github_signin_taken")
 		return
@@ -205,9 +306,18 @@ func (s *Server) linkGitHubSignIn(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"signInLogin": login})
 }
 
-// unlinkGitHubSignIn is DELETE /github/signin.
+// unlinkGitHubSignIn is DELETE /github/signin. It ends the account's other
+// sessions, which the GitHub user may have; the optional {refreshToken} names
+// the caller's own, which stays.
 func (s *Server) unlinkGitHubSignIn(w http.ResponseWriter, r *http.Request) {
-	switch err := s.Store.ClearGithubSignIn(r.Context(), userID(r)); {
+	var body struct {
+		RefreshToken string `json:"refreshToken"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeDecodeError(w, err, "invalid_request")
+		return
+	}
+	switch err := s.Store.ClearGithubSignIn(r.Context(), userID(r), auth.HashRefreshToken(body.RefreshToken)); {
 	case errors.Is(err, store.ErrConflict):
 		writeError(w, http.StatusConflict, "github_signin_only")
 		return

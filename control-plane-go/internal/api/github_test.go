@@ -61,6 +61,7 @@ type fakeGitHub struct {
 	fail    map[string]func(http.ResponseWriter)
 	hang    string
 	calls   []string
+	pkce    string // the last exchange's code_verifier
 }
 
 func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -86,6 +87,7 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch p := r.URL.Path; p {
 	case "/login/oauth/access_token":
 		_ = r.ParseForm()
+		f.pkce = r.PostForm.Get("code_verifier")
 		if r.PostForm.Get("client_id") != "Iv1.fake" || r.PostForm.Get("client_secret") != ghSecret || r.PostForm.Get("code") != ghCode {
 			_, _ = io.WriteString(w, `{"error":"bad_verification_code"}`)
 			return

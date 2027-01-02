@@ -971,11 +971,11 @@ func TestActivityOptions(t *testing.T) {
 	if b := buildOptions(); b.ScheduleToCloseTimeout != 45*time.Minute {
 		t.Fatalf("build ScheduleToClose = %s", b.ScheduleToCloseTimeout)
 	}
-	if healthStartToClose != 11*time.Minute {
+	if healthStartToClose != 12*time.Minute {
 		t.Fatalf("healthStartToClose = %s", healthStartToClose)
 	}
 	h := healthOptions()
-	if h.RetryPolicy.MaximumAttempts != 1 || h.StartToCloseTimeout != 11*time.Minute || h.HeartbeatTimeout != 30*time.Second {
+	if h.RetryPolicy.MaximumAttempts != 1 || h.StartToCloseTimeout != healthStartToClose || h.HeartbeatTimeout != 30*time.Second {
 		t.Fatalf("health = %+v", h)
 	}
 	// CTO-6: one attempt (a migration is not re-run blindly), 15 min.

@@ -45,6 +45,32 @@ func revokeFamily(ctx context.Context, tx pgx.Tx, familyID string) error {
 	return err
 }
 
+// revokeOtherFamilies ends every session of the user but the one keepHash
+// belongs to. Families are locked in one order, so two calls cannot deadlock.
+func revokeOtherFamilies(ctx context.Context, tx pgx.Tx, userID, keepHash string) error {
+	rows, err := tx.Query(ctx,
+		`SELECT DISTINCT "familyId" FROM "RefreshToken"
+		  WHERE "userId" = $1 AND "revokedAt" IS NULL
+		    AND "familyId" NOT IN (SELECT "familyId" FROM "RefreshToken" WHERE "tokenHash" = $2 AND "userId" = $1)
+		  ORDER BY 1`, userID, keepHash)
+	if err != nil {
+		return err
+	}
+	families, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for _, f := range families {
+		if err := lockFamily(ctx, tx, f); err != nil {
+			return err
+		}
+		if err := revokeFamily(ctx, tx, f); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // RotateRefreshToken consumes oldHash and stores newHash as its child (same
 // family), all in one transaction, and returns the token's user.
 //

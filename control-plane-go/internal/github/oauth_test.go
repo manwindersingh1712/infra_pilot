@@ -28,7 +28,7 @@ func TestExchangeCode(t *testing.T) {
 		}
 		writeJSON(w, 200, `{"access_token":"`+fakeUser+`","expires_in":28800,"refresh_token":"ghr_fakeRefresh","refresh_token_expires_in":15897600,"scope":"","token_type":"bearer"}`) // gitleaks:allow
 	})
-	tok, err := a.ExchangeCode(context.Background(), "Iv1.fake", fakeSecret, fakeCode)
+	tok, err := a.ExchangeCode(context.Background(), "Iv1.fake", fakeSecret, fakeCode, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestExchangeCodeRefused(t *testing.T) {
 		`{"error":"` + fakeSecret + `"}`: "unknown",
 	} {
 		a := fakeApp(t, func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, body) })
-		_, err := a.ExchangeCode(context.Background(), "Iv1.fake", fakeSecret, fakeCode)
+		_, err := a.ExchangeCode(context.Background(), "Iv1.fake", fakeSecret, fakeCode, "")
 		var oe *OAuthError
 		if !errors.As(err, &oe) || oe.Code != want {
 			t.Errorf("want code %s", want)
@@ -56,7 +56,7 @@ func TestExchangeCodeRefused(t *testing.T) {
 	}
 	for _, body := range []string{`{}`, `{"access_token":""}`, `{"access_token":"` + fakeUser + `","token_type":"mac"}`, `access_token=` + fakeUser} {
 		a := fakeApp(t, func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, body) })
-		_, err := a.ExchangeCode(context.Background(), "Iv1.fake", fakeSecret, fakeCode)
+		_, err := a.ExchangeCode(context.Background(), "Iv1.fake", fakeSecret, fakeCode, "")
 		if err == nil {
 			t.Error("bad answer accepted")
 			continue
@@ -64,7 +64,7 @@ func TestExchangeCodeRefused(t *testing.T) {
 		assertNone(t, err.Error(), fakeUser, fakeSecret, fakeCode)
 	}
 	a := fakeApp(t, func(http.ResponseWriter, *http.Request) { t.Error("GitHub was called") })
-	if _, err := a.ExchangeCode(context.Background(), "Iv1.fake", fakeSecret, ""); err == nil {
+	if _, err := a.ExchangeCode(context.Background(), "Iv1.fake", fakeSecret, "", ""); err == nil {
 		t.Error("empty code accepted")
 	}
 }
@@ -76,7 +76,7 @@ func TestExchangeCodeRefusesTokenWithoutExpiry(t *testing.T) {
 		a := fakeApp(t, func(w http.ResponseWriter, _ *http.Request) {
 			writeJSON(w, 200, `{"access_token":"`+fakeUser+`","token_type":"bearer"`+extra+`}`)
 		})
-		tok, err := a.ExchangeCode(context.Background(), "Iv1.fake", fakeSecret, fakeCode)
+		tok, err := a.ExchangeCode(context.Background(), "Iv1.fake", fakeSecret, fakeCode, "")
 		if !errors.Is(err, ErrUserTokenNoExpiry) || tok.Value() != "" {
 			t.Errorf("%q: %v", extra, err)
 			continue

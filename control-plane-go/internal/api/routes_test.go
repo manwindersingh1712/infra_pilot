@@ -36,6 +36,7 @@ var publicRoutes = []string{
 	"GET /auth/methods",
 	"POST /auth/github/start",           // a one-time state bound to the browser
 	"POST /auth/github/finish",          // that state, its verifier and GitHub's code
+	"POST /auth/github/create",          // the one-time ticket of a finish and its verifier
 	"POST /dev/login",                   // only registered with DevLogin
 	"GET /logs/deployments/{id}/stream", // single-use ticket instead of a Bearer token
 	"POST /webhooks/github",             // signed by GitHub (Plan 5 Task 6)

@@ -153,16 +153,20 @@ function refExpr(slug: string): string {
   return `\${{${slug}.…}}`;
 }
 
-// renamedMessage is the success line after a rename (PROD-4). referencedBy
-// is the rename answer's list of the other services whose variables
-// reference the old slug (GATE-STAFF-1); undefined when the server did not
-// send it.
+// renamedMessage is the success line after a rename (PROD-4). References
+// follow their service: the server rewrites them to the new name. referencedBy
+// is the rename answer's list of the other services that still need a hand:
+// a variable of theirs names the old slug and was saved before references
+// were tied to a service, or when no service had that name (GATE-STAFF-1);
+// undefined when the server did not send it. A host written out as
+// `<old>.internal` is never changed.
 export function renamedMessage(oldSlug: string | undefined, newSlug: string, referencedBy?: readonly string[]): string {
   // PROD-R1-4: the slug had not loaded yet, so whether it changed is unknown.
   if (!oldSlug) return `Renamed. The private domain is \`${privateDomain(newSlug)}\` from the next deploy.`;
   if (oldSlug === newSlug) return `Renamed. The private domain stays \`${privateDomain(newSlug)}\`.`;
   const base = `Renamed. The private domain becomes \`${privateDomain(newSlug)}\` on the next deploy; until then the running service keeps \`${privateDomain(oldSlug)}\`.`;
-  if (referencedBy === undefined) return `${base} Update other services' references to \`${refExpr(oldSlug)}\` and \`${privateDomain(oldSlug)}\`.`;
-  if (referencedBy.length === 0) return `${base} No other service's variables reference \`${refExpr(oldSlug)}\`.`;
-  return `${base} Update the references to \`${refExpr(oldSlug)}\` in ${referencedBy.join(", ")} to \`${refExpr(newSlug)}\`; they reach \`${privateDomain(newSlug)}\` only after this service is redeployed.`;
+  const hosts = `A host written out as \`${privateDomain(oldSlug)}\` is not changed.`;
+  if (referencedBy === undefined) return `${base} References to this service follow the rename; check other services for any that still say \`${refExpr(oldSlug)}\`. ${hosts}`;
+  if (referencedBy.length === 0) return `${base} References to this service in other services' variables follow the rename and now say \`${refExpr(newSlug)}\`. ${hosts}`;
+  return `${base} Most references follow the rename, but ${referencedBy.join(", ")} still ${referencedBy.length === 1 ? "has" : "have"} an older one: change \`${refExpr(oldSlug)}\` to \`${refExpr(newSlug)}\` there. ${hosts}`;
 }

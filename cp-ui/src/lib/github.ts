@@ -26,6 +26,9 @@ export interface GitHubStatus {
   installations: GitHubInstallation[];
   // The GitHub account the user signs in to Infra Pilot with, null when off.
   signInLogin: string | null;
+  // The account has a password, which turning GitHub sign-in on or off asks
+  // for. False for an account made with GitHub; absent from an older server.
+  hasPassword?: boolean;
 }
 
 // POST /github/installations.
@@ -381,3 +384,29 @@ export function unlinkedNotice(
 export function githubCreateError(err: unknown): string | null {
   return err instanceof ApiError && err.status === 400 && err.field === "branch" ? "This branch no longer exists in the repository. Choose another one." : null;
 }
+
+// signInSwitch says what the GitHub sign-in switch does when it is clicked.
+// "ask": the account has a password, so it is asked for first, once, before
+// any request (the server checks it when turning on starts and when it is
+// turned off). "only": the account was made with GitHub and has no password;
+// GitHub is its only way in, so it can neither be turned off nor moved to
+// another GitHub account.
+export function signInSwitch(hasPassword: boolean): "ask" | "only" {
+  return hasPassword ? "ask" : "only";
+}
+
+// passwordAsk reads the answer to turning GitHub sign-in on or off: "ask"
+// when the account has a password and none was sent, "wrong" when the one
+// sent is not it, null for anything else.
+export function passwordAsk(err: unknown): "ask" | "wrong" | null {
+  if (!(err instanceof ApiError) || err.status !== 403) return null;
+  return err.code === "password_required" ? "ask" : err.code === "password_wrong" ? "wrong" : null;
+}
+
+export const PASSWORD_ASK_TEXT = {
+  ask: "Enter your Infra Pilot password. Turning this on adds a second way to sign in to your account.",
+  off: "Enter your Infra Pilot password. After this, only your password signs in to your account.",
+  wrong: "That password is not right. Try again.",
+} as const;
+
+export const SIGNIN_ONLY_TEXT = "GitHub is the only way to sign in to this account, so it stays on and stays with this GitHub account.";

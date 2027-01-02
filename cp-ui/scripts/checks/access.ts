@@ -2,7 +2,7 @@
 // guest role in the rules of a workspace.
 import assert from "node:assert/strict";
 import {
-  KEPT_VALUES_TEXT, accessError, candidates, canvasNote, coveredBy, grantHere, grantRoles, grantRoleText, grantsSummary, inviteGrantsProblem, limitedChecks,
+  DEPLOYMENT_LOGS_TEXT, KEPT_VALUES_TEXT, accessError, candidates, canvasNote, coveredBy, grantHere, grantRoles, grantRoleText, grantsSummary, inviteGrantsProblem, limitedChecks,
   newGrants, removeGrantQuestion, removeQuestion, roleOnService, sharedAlone, targetText, viaText, withGrant, without, writableRefs,
   type GrantTarget, type InviteGrant, type TargetAccess,
 } from "../../src/lib/access.ts";
@@ -135,4 +135,9 @@ await check("guests", () => {
   // A guest's projects have no creation date.
   const rows = [{ id: "a", name: "a", role: "guest" }, { id: "b", name: "b", role: "guest" }].map((p) => ({ ...p, workspaceId: "w" }));
   assert.equal(visibleProjects(rows as never, "", "newest" as never).length, 2);
+});
+
+await check("sharing a deployment says that its logs are shared and may print secrets", () => {
+  assert.match(DEPLOYMENT_LOGS_TEXT, /shares its logs/);
+  assert.match(DEPLOYMENT_LOGS_TEXT, /secret values/);
 });

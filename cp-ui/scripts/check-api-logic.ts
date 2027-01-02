@@ -1555,10 +1555,12 @@ await check("service rename: name rule, 409 text and the private-domain note", (
   assert.equal(svcFallbackNote("web"), null);
   assert.equal(renamedMessage(undefined, "api"), "Renamed. The private domain is `api.internal` from the next deploy.");
   assert.equal(renamedMessage("web", "web"), "Renamed. The private domain stays `web.internal`.");
-  assert.equal(renamedMessage("web", "api"), "Renamed. The private domain becomes `api.internal` on the next deploy; until then the running service keeps `web.internal`. Update other services' references to `${{web.…}}` and `web.internal`.");
-  // GATE-STAFF-1: the rename answer's referencedBy names the services to update.
-  assert.equal(renamedMessage("web", "api", ["api-gw", "Worker"]), "Renamed. The private domain becomes `api.internal` on the next deploy; until then the running service keeps `web.internal`. Update the references to `${{web.…}}` in api-gw, Worker to `${{api.…}}`; they reach `api.internal` only after this service is redeployed.");
-  assert.equal(renamedMessage("web", "api", []), "Renamed. The private domain becomes `api.internal` on the next deploy; until then the running service keeps `web.internal`. No other service's variables reference `${{web.…}}`.");
+  assert.equal(renamedMessage("web", "api"), "Renamed. The private domain becomes `api.internal` on the next deploy; until then the running service keeps `web.internal`. References to this service follow the rename; check other services for any that still say `${{web.…}}`. A host written out as `web.internal` is not changed.");
+  // GATE-STAFF-1: the rename answer's referencedBy names the services that
+  // still need a hand (a reference that is not tied to the renamed service).
+  assert.equal(renamedMessage("web", "api", ["api-gw", "Worker"]), "Renamed. The private domain becomes `api.internal` on the next deploy; until then the running service keeps `web.internal`. Most references follow the rename, but api-gw, Worker still have an older one: change `${{web.…}}` to `${{api.…}}` there. A host written out as `web.internal` is not changed.");
+  assert.match(renamedMessage("web", "api", ["Worker"]), /but Worker still has an older one/);
+  assert.equal(renamedMessage("web", "api", []), "Renamed. The private domain becomes `api.internal` on the next deploy; until then the running service keeps `web.internal`. References to this service in other services' variables follow the rename and now say `${{api.…}}`. A host written out as `web.internal` is not changed.");
   assert.equal(renamedMessage("web", "web", ["x"]), "Renamed. The private domain stays `web.internal`.");
 });
 

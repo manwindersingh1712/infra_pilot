@@ -15,6 +15,8 @@ interface GitHubState {
   failed: boolean;
   installations: GitHubInstallation[];
   signInLogin: string | null;
+  // The account has a password (true until the server says otherwise).
+  hasPassword: boolean;
   // The user may connect and disconnect accounts.
   canManage: boolean;
   // The user is a guest of the workspace: its repositories are not theirs to
@@ -22,7 +24,7 @@ interface GitHubState {
   guest: boolean;
 }
 
-const NONE: GitHubState = { configured: false, failed: false, installations: [], signInLogin: null, canManage: false, guest: false };
+const NONE: GitHubState = { configured: false, failed: false, installations: [], signInLogin: null, hasPassword: true, canManage: false, guest: false };
 let workspace: string | null = null;
 let guest = false;
 let state = NONE;
@@ -75,11 +77,11 @@ export function noteGitHubStatus(s: GitHubStatus): void {
   answered = true;
   if (guest) {
     // The answer is about the user's own workspace.
-    set({ ...NONE, configured: true, signInLogin: s.signInLogin, guest });
+    set({ ...NONE, configured: true, signInLogin: s.signInLogin, hasPassword: s.hasPassword !== false, guest });
     return;
   }
   workspace = s.workspaceId;
-  set({ guest, configured: true, failed: false, installations: s.installations, signInLogin: s.signInLogin, canManage: s.canManage });
+  set({ guest, configured: true, failed: false, installations: s.installations, signInLogin: s.signInLogin, hasPassword: s.hasPassword !== false, canManage: s.canManage });
 }
 
 // loadGitHub reads the status, for a page without the top bar (the callback)

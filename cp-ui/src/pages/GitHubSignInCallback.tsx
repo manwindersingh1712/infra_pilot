@@ -32,11 +32,7 @@ export function GitHubSignInCallback() {
     let live = true;
     const done = linking
       ? turnOnOnce().then((r) => {
-          if (!live) return;
-          refreshGitHub();
-          clearReturnPath();
-          toast({ tone: "success", title: `GitHub sign-in is on for @${r.signInLogin}` });
-          navigate(returnTo, { replace: true });
+          if (live) turnedOn(r.signInLogin);
         })
       : signInOnce().then((r) => {
           if (!live) return;
@@ -47,11 +43,22 @@ export function GitHubSignInCallback() {
           enter(r);
           navigate(afterSignIn(), { replace: true });
         });
-    done.catch((err: unknown) => live && setError(err));
+    done.catch((err: unknown) => {
+      if (live) setError(err);
+    });
     return () => {
       live = false;
     };
+    // turnedOn reads only what is listed here
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, linking, returnTo, navigate, toast]);
+
+  function turnedOn(login: string) {
+    refreshGitHub();
+    clearReturnPath();
+    toast({ tone: "success", title: `GitHub sign-in is on for @${login}` });
+    navigate(returnTo, { replace: true });
+  }
 
   async function create(ticket: string) {
     setCreating(true);

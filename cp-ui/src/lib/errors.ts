@@ -170,7 +170,9 @@ const CODE_MESSAGES: Record<string, string> = {
   github_email_missing: "GitHub did not share an email address, which a new account needs. Create an account with your email and password, then turn on GitHub sign-in in the account menu.",
   github_email_in_use: "An account with your GitHub email already exists. Sign in with your password, then turn on GitHub sign-in in the account menu under GitHub accounts.",
   github_signin_taken: "This GitHub account already signs in to another Infra Pilot account.",
-  github_signin_only: "GitHub is the only way to sign in to this account, so it cannot be turned off.",
+  github_signin_only: "GitHub is the only way to sign in to this account, so it cannot be turned off or moved to another GitHub account.",
+  password_required: "Enter your password to change GitHub sign-in.",
+  password_wrong: "That password is not right. Try again.",
   github_unavailable: "GitHub is not answering right now. Try again in a minute.",
   // Detect and build failure codes (also the [code] tags of [error] log lines).
   detect_failed: "Infra Pilot could not work out how to build this app.",

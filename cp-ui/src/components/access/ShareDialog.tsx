@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import {
-  ADDS_ONLY_TEXT, SERVICE_LIMITS, accessError, candidates, grantHere, grantRoleText, grantRoles, removeQuestion, viaText,
+  ADDS_ONLY_TEXT, DEPLOYMENT_LOGS_TEXT, SERVICE_LIMITS, accessError, candidates, grantHere, grantRoleText, grantRoles, removeQuestion, viaText,
   type NewGrant, type TargetAccess, type TargetType,
 } from "../../lib/access";
 import { createInvite, humanizeApiError, listMembers, listTargetAccess, removeGrant, setGrant } from "../../lib/api";
@@ -129,6 +129,7 @@ export function ShareDialog({ workspaceId, target, onClose }: { workspaceId: str
         <p style={{ margin: "0 0 16px", color: color.textMuted, overflowWrap: "anywhere" }}>
           {type === "project" ? "The whole project, with every service in it." : type === "service" ? `One service${target.place ? ` of ${target.place}` : ""}, with its deployments and logs.` : `${target.name}${target.place ? `, ${target.place}` : ""}. Only its status, details and logs.`}
         </p>
+        {type === "deployment" && <p role="note" data-testid="share-deployment-logs-note" style={{ ...noticeStyle("warning"), margin: "0 0 16px" }}>{DEPLOYMENT_LOGS_TEXT}</p>}
         {!access ? (
           loadError ? <ErrorState headingLevel="h3" title="Could not load who has access" message={loadError} onRetry={reload} /> : <SkeletonGroup label="Loading who has access…"><div style={{ display: "grid", gap: 8 }}><Skeleton height={64} /><Skeleton height={120} /></div></SkeletonGroup>
         ) : (

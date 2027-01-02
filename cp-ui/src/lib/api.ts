@@ -227,7 +227,8 @@ export function createService(body: CreateServiceBody): Promise<ServiceJSON> {
 // renameService is PATCH /services/:id with {name} (Plan 4 P2-1): 409
 // name_taken when another service of the project has the same slug. The
 // answer adds referencedBy (GATE-STAFF-1): the names of the other services
-// whose variables reference the old slug ([] when the slug did not change).
+// that still need a hand: a variable of theirs names the old slug and is not
+// tied to the renamed service ([] when none does or the slug did not change).
 export type RenameJSON = ServiceJSON & { referencedBy?: string[] };
 
 export function renameService(serviceId: string, name: string): Promise<RenameJSON> {
@@ -328,9 +329,12 @@ export function getAuthMethods(): Promise<{ password: boolean; github: boolean }
 }
 
 // startGitHubSignIn: "signin" on the sign-in page, "link" lets a GitHub
-// account sign in to the account that is signed in now.
-export function startGitHubSignIn(kind: "signin" | "link"): Promise<GitHubSignInStart> {
-  return apiFetch(kind === "signin" ? `/auth/github/start` : `/github/signin/start`, { method: "POST", body: "{}" });
+// account sign in to the account that is signed in now. An account with a
+// password must give it to turn this on (403 password_required or
+// password_wrong); it is sent with this one request and never kept. The
+// state this answers is the proof, so linkGitHubSignIn sends no password.
+export function startGitHubSignIn(kind: "signin" | "link", password?: string): Promise<GitHubSignInStart> {
+  return apiFetch(kind === "signin" ? `/auth/github/start` : `/github/signin/start`, { method: "POST", body: JSON.stringify(kind === "link" && password ? { password } : {}) });
 }
 
 // A GitHub user without an account here. None is made until they ask for it.
@@ -357,8 +361,10 @@ export function linkGitHubSignIn(body: GitHubSignInFinish): Promise<{ signInLogi
   return apiFetch(`/github/signin`, { method: "POST", body: JSON.stringify({ ...body, ...ownSession() }) });
 }
 
-export function turnOffGitHubSignIn(): Promise<void> {
-  return apiFetch(`/github/signin`, { method: "DELETE", body: JSON.stringify(ownSession()) });
+// Turning it off asks for the account's password too (403 password_required
+// or password_wrong); it is sent with this one request and never kept.
+export function turnOffGitHubSignIn(password: string): Promise<void> {
+  return apiFetch(`/github/signin`, { method: "DELETE", body: JSON.stringify({ ...ownSession(), password }) });
 }
 
 export function disconnectGitHub(installationId: number): Promise<void> {

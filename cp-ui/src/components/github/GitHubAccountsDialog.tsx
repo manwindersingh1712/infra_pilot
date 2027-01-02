@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { disconnectGitHub, humanizeApiError, turnOffGitHubSignIn } from "../../lib/api";
 import { ApiError } from "../../lib/errors";
-import { accountTypeLabel, type GitHubInstallation } from "../../lib/github";
+import { accountTypeLabel, passwordAsk, PASSWORD_ASK_TEXT, SIGNIN_ONLY_TEXT, signInSwitch, type GitHubInstallation } from "../../lib/github";
 import { beginGitHubSignIn, saveReturnPath } from "../../lib/githubCallback";
 import { color, fontSize, helpStyle, radius, weight } from "../../lib/theme";
 import { ASK_ADMIN_GITHUB } from "../../lib/workspaces";
@@ -14,6 +14,7 @@ import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { useToast } from "../ui/toast";
 import { ConnectGitHubButton, FinishConnecting, ManageOnGitHub, type LeaveGuard } from "./ConnectGitHub";
+import { SignInPassword } from "./SignInPassword";
 
 // GitHubAccountsDialog lists the connected GitHub accounts; it opens from the
 // account menu.
@@ -86,37 +87,61 @@ export function GitHubAccountsDialog({ open, workspaceId, onClose, leave }: { op
 // It is apart from the accounts above: those give repositories, this one gives
 // access to everything here.
 function SignInRow({ leave = (go) => go() }: { leave?: LeaveGuard }) {
-  const { signInLogin } = useGitHub();
+  const { signInLogin, hasPassword } = useGitHub();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
+  // The password is asked for once, before the first request: null while the
+  // form is closed.
+  const [ask, setAsk] = useState<"ask" | "wrong" | null>(null);
+  const on = signInLogin !== null;
+  // An account made with GitHub has no password: GitHub is its only way in.
+  const only = signInSwitch(hasPassword) === "only";
   async function run(what: () => Promise<void>, failed: string) {
     setBusy(true);
     try {
       await what();
     } catch (err) {
-      toast({ tone: "danger", title: failed, detail: humanizeApiError(err) });
+      const asked = passwordAsk(err);
+      if (asked) setAsk(asked);
+      else toast({ tone: "danger", title: failed, detail: humanizeApiError(err) });
     } finally {
       setBusy(false);
     }
   }
-  const turnOn = () => run(() => beginGitHubSignIn("link", (go) => leave(() => {
+  const turnOn = (password: string) => run(() => beginGitHubSignIn("link", (go) => leave(() => {
     saveReturnPath(window.location.pathname);
     go();
-  }, true)), "Could not open GitHub");
-  const turnOff = () => run(async () => {
-    await turnOffGitHubSignIn();
+  }, true), password), "Could not open GitHub");
+  const turnOff = (password: string) => run(async () => {
+    await turnOffGitHubSignIn(password);
+    setAsk(null);
     await loadGitHub().catch(() => undefined);
     toast({ tone: "success", title: "GitHub sign-in turned off" });
   }, "Could not turn off GitHub sign-in");
   return (
-    <div data-testid="github-signin-row" style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 16, padding: "12px 14px", border: `1px solid ${color.border}`, borderRadius: radius.card }}>
+    <div data-testid="github-signin-row" style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10, marginTop: 16, padding: "12px 14px", border: `1px solid ${color.border}`, borderRadius: radius.card }}>
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={{ fontWeight: weight.medium }}>Sign in with GitHub</div>
         <div style={{ fontSize: fontSize.sm, color: color.textSubtle, overflowWrap: "anywhere" }}>
-          {signInLogin ? `On: @${signInLogin} can sign in to this Infra Pilot account.` : "Off. Turn it on to sign in to this account without your password."}
+          {on ? `On: @${signInLogin} can sign in to this Infra Pilot account.` : "Off. Turn it on to sign in to this account without your password."}
+          {on && only && ` ${SIGNIN_ONLY_TEXT}`}
         </div>
       </div>
-      <Button size="sm" loading={busy} data-testid="github-signin-toggle" aria-label={signInLogin ? "Turn off GitHub sign-in" : "Turn on GitHub sign-in"} onClick={() => void (signInLogin ? turnOff() : turnOn())}>{signInLogin ? "Turn off" : "Turn on"}</Button>
+      {!(on && only) && (
+        <Button size="sm" data-testid="github-signin-toggle" aria-label={on ? "Turn off GitHub sign-in" : "Turn on GitHub sign-in"} disabled={ask !== null} onClick={() => setAsk("ask")}>{on ? "Turn off" : "Turn on"}</Button>
+      )}
+      {ask !== null && !(on && only) && (
+        <div style={{ flexBasis: "100%" }}>
+          <SignInPassword
+            help={on ? PASSWORD_ASK_TEXT.off : PASSWORD_ASK_TEXT.ask}
+            wrong={ask === "wrong"}
+            busy={busy}
+            submitLabel={on ? "Turn off GitHub sign-in" : "Continue to GitHub"}
+            onSubmit={(p) => void (on ? turnOff(p) : turnOn(p))}
+            onCancel={() => setAsk(null)}
+          />
+        </div>
+      )}
     </div>
   );
 }

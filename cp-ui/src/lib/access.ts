@@ -59,6 +59,10 @@ export interface TargetAccess {
 // An invite takes at most this many.
 export const MAX_INVITE_GRANTS = 20;
 
+// What sharing one deployment gives away besides its status: its logs, and
+// with them whatever the app or its build printed.
+export const DEPLOYMENT_LOGS_TEXT = "Sharing a deployment shares its logs, and logs can print secret values such as tokens or passwords. Share it only with people who may see them.";
+
 export const ADDS_ONLY_TEXT = "Sharing only adds access. To limit someone to one project, service or deployment, make them a guest of the workspace and share just that.";
 
 // ---- roles on a target

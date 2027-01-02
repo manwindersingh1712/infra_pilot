@@ -7,7 +7,7 @@ import { failedOutcome } from "../../src/lib/detect.ts";
 import { ApiError, codeMessage, humanizeApiError } from "../../src/lib/errors.ts";
 import {
   accountTypeLabel, branchChoices, callbackView, commitByline, connectLines, findRepo, findRepoById, githubCreateError, githubLinkUrl, githubRepoName, lastPushText,
-  matchingInstallation, readCallbackParams, readPending, readReconnect, reconnectValue, relativePushed, safeReturnPath, shortSha, sourceCardState, unlinkedNotice,
+  matchingInstallation, passwordAsk, PASSWORD_ASK_TEXT, SIGNIN_ONLY_TEXT, signInSwitch, readCallbackParams, readPending, readReconnect, reconnectValue, relativePushed, safeReturnPath, shortSha, sourceCardState, unlinkedNotice,
   type GitHubInstallation, type ServiceGithub,
 } from "../../src/lib/github.ts";
 import { formFromService, rebaseForm, settingsDiff, type ServiceJSON } from "../../src/lib/settings.ts";
@@ -278,5 +278,19 @@ await check("readPending: a sign-in is finished only by the tab that began it, w
 });
 
 await check("every sign-in error code has its own sentence", () => {
-  for (const c of ["github_email_missing", "github_email_in_use", "github_signin_taken", "github_signin_only"]) assert.ok(codeMessage(c), c);
+  for (const c of ["github_email_missing", "github_email_in_use", "github_signin_taken", "github_signin_only", "password_required", "password_wrong"]) assert.ok(codeMessage(c), c);
+});
+
+await check("the GitHub sign-in switch asks for the password once, before any request, and an account made with GitHub keeps it on", () => {
+  assert.equal(signInSwitch(true), "ask");
+  assert.equal(signInSwitch(false), "only");
+  assert.ok(/only way/.test(SIGNIN_ONLY_TEXT) && /only way/.test(codeMessage("github_signin_only") ?? ""));
+  assert.notEqual(PASSWORD_ASK_TEXT.ask, PASSWORD_ASK_TEXT.off);
+});
+
+await check("a password the server still asks for, or refuses, shows the password form", () => {
+  assert.equal(passwordAsk(new ApiError(403, "password_required")), "ask");
+  assert.equal(passwordAsk(new ApiError(403, "password_wrong")), "wrong");
+  for (const e of [new ApiError(403, "role_forbidden"), new ApiError(400, "password_required"), new ApiError(429, "too_many_requests"), new Error("x"), null]) assert.equal(passwordAsk(e), null);
+  for (const t of Object.values(PASSWORD_ASK_TEXT)) assert.ok(/password/i.test(t));
 });

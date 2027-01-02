@@ -90,15 +90,17 @@ export function createAccountOnce(ticket: string): Promise<AuthResult> {
   return createGitHubAccount({ ticket, verifier });
 }
 
+// turnOnOnce sends GitHub's answer once. The password was asked for before
+// the trip to GitHub; the state in the answer is the proof of it.
 export function turnOnOnce(): Promise<{ signInLogin: string }> {
-  turnedOn ??= linkGitHubSignIn(takeFinish());
+  if (!turnedOn) turnedOn = linkGitHubSignIn(takeFinish());
   return turnedOn;
 }
 
 // beginGitHubSignIn leaves for GitHub in this tab. go runs the navigation,
 // through the page's unsaved-changes guard when it has one.
-export async function beginGitHubSignIn(kind: PendingSignIn["kind"], go: (leave: () => void) => void = (leave) => leave()): Promise<void> {
-  const s = await startGitHubSignIn(kind);
+export async function beginGitHubSignIn(kind: PendingSignIn["kind"], go: (leave: () => void) => void = (leave) => leave(), password?: string): Promise<void> {
+  const s = await startGitHubSignIn(kind, password);
   const url = githubLinkUrl(s.authorizeUrl);
   if (url === null) throw new ApiError(503, "unavailable");
   go(() => {

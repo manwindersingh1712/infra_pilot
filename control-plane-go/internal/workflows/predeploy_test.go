@@ -483,3 +483,44 @@ func TestWaitHealthyDiscoveryUsesTheHTTPProbe(t *testing.T) {
 		t.Fatalf("the candidate was not probed over HTTP: %v", e.docker.calls)
 	}
 }
+
+// A failed health check puts the container's own output and its exit code in
+// the deployment's log, before the [error] line.
+func TestWaitHealthyFailureShowsTheContainersOutput(t *testing.T) {
+	const name = "d1/cp-d1"
+	for _, c := range []struct {
+		name   string
+		state  runtime.ContainerState
+		silent bool
+		tail   error
+		want   []string
+	}{
+		{"crashed", runtime.ContainerState{Exists: true, ExitCode: 2}, false, nil, []string{"[info] The container exited with code 2."}},
+		{"crash loop", runtime.ContainerState{Exists: true, Running: true, Restarting: true, ExitCode: 137}, false, nil,
+			[]string{"[info] The container exited with code 137.", hintAppExit137}},
+		{"running, silent", runtime.ContainerState{Exists: true, Running: true}, true, nil, []string{msgNoOutput}},
+		{"docker logs failed", runtime.ContainerState{}, false, errors.New("boom"), nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			w := &buildLogWriter{}
+			e.acts.BuildLogs = w
+			e.docker.open = map[int]bool{}
+			e.docker.states = []runtime.ContainerState{c.state}
+			e.logs.silent, e.logs.tailErr = c.silent, c.tail
+			if _, err := e.run(t, e.acts.WaitHealthy, WaitInput{Network: "n", Host: "cp-d1", Port: 8080, DeploymentID: "d1"}); err == nil {
+				t.Fatal("want a failure")
+			}
+			got := entriesOf(w, "system")
+			if !slices.Equal(e.logs.tailed, []string{name}) || len(got) != len(c.want)+1 || !slices.Equal(got[:len(c.want)], c.want) ||
+				!strings.HasSuffix(got[len(got)-1], tagHealthFailed) {
+				t.Fatalf("tailed %v log %q", e.logs.tailed, got)
+			}
+		})
+	}
+
+	e := newEnv(t) // a healthy app is left to the log stream
+	if _, err := e.run(t, e.acts.WaitHealthy, WaitInput{Network: "n", Host: "cp-d1", Port: 8080, DeploymentID: "d1"}); err != nil || len(e.logs.tailed) != 0 {
+		t.Fatalf("err %v tailed %v", err, e.logs.tailed)
+	}
+}

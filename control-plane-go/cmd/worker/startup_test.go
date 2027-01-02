@@ -257,7 +257,8 @@ type nopDetector struct{ workflows.RepoDetector }
 type nopLogs struct{}
 type nopTemporal struct{ workflows.WorkflowController }
 
-func (nopLogs) Start(string, string) {}
+func (nopLogs) Start(string, string)                              {}
+func (nopLogs) Tail(context.Context, string, string) (int, error) { return 0, nil }
 
 func TestResumeLoopDoesNotBlockOthersOrCancel(t *testing.T) {
 	var buf bytes.Buffer

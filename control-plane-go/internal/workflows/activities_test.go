@@ -375,7 +375,20 @@ func (f *fakeBuilder) BuildAndPush(ctx context.Context, s build.Spec) (build.Bui
 	return f.res, f.err
 }
 
-type fakeLogs struct{ started []string }
+type fakeLogs struct {
+	started []string
+	tailed  []string
+	silent  bool // Tail finds no output
+	tailErr error
+}
+
+func (f *fakeLogs) Tail(_ context.Context, deploymentID, containerID string) (int, error) {
+	f.tailed = append(f.tailed, deploymentID+"/"+containerID)
+	if f.silent || f.tailErr != nil {
+		return 0, f.tailErr
+	}
+	return 1, nil
+}
 
 func (f *fakeLogs) Start(deploymentID, containerID string) {
 	f.started = append(f.started, deploymentID+"/"+containerID)

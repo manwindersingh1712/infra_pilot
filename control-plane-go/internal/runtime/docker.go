@@ -771,6 +771,7 @@ type ContainerState struct {
 	Running      bool
 	Restarting   bool // in the restart policy's back-off (Running may still read true)
 	RestartCount int
+	ExitCode     int // of the last exit; 0 while the container runs
 }
 
 // stateTimeout bounds one State call (a docker inspect).
@@ -786,7 +787,7 @@ func (d Docker) State(ctx context.Context, name string) (ContainerState, error) 
 	}
 	ctx, cancel := context.WithTimeout(ctx, stateTimeout)
 	defer cancel()
-	out, err := d.R.Run(ctx, "", "docker", "inspect", "-f", "{{.State.Running}} {{.State.Restarting}} {{.RestartCount}}", name)
+	out, err := d.R.Run(ctx, "", "docker", "inspect", "-f", "{{.State.Running}} {{.State.Restarting}} {{.RestartCount}} {{.State.ExitCode}}", name)
 	if err != nil {
 		if errContains(err, "no such object") {
 			return ContainerState{}, nil
@@ -794,14 +795,18 @@ func (d Docker) State(ctx context.Context, name string) (ContainerState, error) 
 		return ContainerState{}, err
 	}
 	f := strings.Fields(out)
-	if len(f) != 3 {
+	if len(f) != 4 {
 		return ContainerState{}, fmt.Errorf("docker inspect: unexpected state %.80q", strings.TrimSpace(out))
 	}
 	n, err := strconv.Atoi(f[2])
 	if err != nil || n < 0 {
 		return ContainerState{}, fmt.Errorf("docker inspect: unexpected restart count %.20q", f[2])
 	}
-	return ContainerState{Exists: true, Running: f[0] == "true", Restarting: f[1] == "true", RestartCount: n}, nil
+	code, err := strconv.Atoi(f[3])
+	if err != nil {
+		return ContainerState{}, fmt.Errorf("docker inspect: unexpected exit code %.20q", f[3])
+	}
+	return ContainerState{Exists: true, Running: f[0] == "true", Restarting: f[1] == "true", RestartCount: n, ExitCode: code}, nil
 }
 
 // errContains reports whether err's message contains substr, ignoring case.

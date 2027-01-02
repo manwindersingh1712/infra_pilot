@@ -41,6 +41,8 @@ type Streamer struct {
 	log    *slog.Logger
 	now    func() time.Time
 	newCmd func(ctx context.Context, containerID string) *exec.Cmd
+	// newTail is Tail's command: like newCmd, without following.
+	newTail func(ctx context.Context, containerID string) *exec.Cmd
 
 	mu     sync.Mutex
 	active map[string]*stream
@@ -63,6 +65,11 @@ func NewStreamer(ctx context.Context, sink LogSink, log *slog.Logger) *Streamer 
 			// every other non-git command (ExecRunner); never the worker's
 			// secrets.
 			c := exec.CommandContext(ctx, "docker", "logs", "-f", "--tail=100", containerID)
+			c.Env = baseEnv(os.Environ())
+			return c
+		},
+		newTail: func(ctx context.Context, containerID string) *exec.Cmd {
+			c := exec.CommandContext(ctx, "docker", "logs", "--tail="+tailLines, containerID)
 			c.Env = baseEnv(os.Environ())
 			return c
 		},
@@ -126,6 +133,47 @@ func (s *Streamer) IsStreaming(deploymentID string) bool {
 	defer s.mu.Unlock()
 	_, ok := s.active[deploymentID]
 	return ok
+}
+
+// tailLines and tailTimeout bound Tail: the same number of lines a new stream
+// starts with, and less than an activity's 30 s heartbeat timeout.
+const (
+	tailLines   = "100"
+	tailTimeout = 10 * time.Second
+)
+
+// Tail writes the last output of a container (at most 100 lines) to the
+// deployment's log as stdout and stderr, like a stream does, and returns how
+// many lines there were. It does not follow the container and writes no
+// "Log stream ended" entry: it is for a container that is about to be removed.
+func (s *Streamer) Tail(ctx context.Context, deploymentID, containerID string) (int, error) {
+	if err := checkName("container", containerID); err != nil {
+		return 0, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, tailTimeout)
+	defer cancel()
+	cmd := s.newTail(ctx, containerID)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return 0, err
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return 0, err
+	}
+	if err := cmd.Start(); err != nil {
+		return 0, err
+	}
+	w := &lineWriter{s: s, deploymentID: deploymentID}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); s.pump(ctx, w, "stdout", stdout) }()
+	go func() { defer wg.Done(); s.pump(ctx, w, "stderr", stderr) }()
+	wg.Wait()
+	err = cmd.Wait()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.lines, err
 }
 
 func (s *Streamer) run(ctx context.Context, deploymentID string, st *stream, cmd *exec.Cmd) {
@@ -258,6 +306,7 @@ type lineWriter struct {
 	mu     sync.Mutex
 	failed bool
 	warned bool
+	lines  int // lines received, written or not
 }
 
 // resetFailed lets the final system entry be tried after earlier failures.
@@ -272,6 +321,7 @@ func (w *lineWriter) resetFailed() {
 func (w *lineWriter) write(ctx context.Context, source, msg string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.lines++
 	if w.failed || ctx.Err() != nil {
 		return
 	}

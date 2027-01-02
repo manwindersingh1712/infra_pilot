@@ -697,19 +697,19 @@ func TestDottedEnvKeyIsWrittenToEnvFile(t *testing.T) {
 // restart count; a missing container is not an error.
 func TestContainerState(t *testing.T) {
 	ctx := context.Background()
-	r := &testutil.FakeRunner{Handle: func(testutil.Call) (string, error) { return "true true 7\n", nil }}
+	r := &testutil.FakeRunner{Handle: func(testutil.Call) (string, error) { return "true true 7 2\n", nil }}
 	st, err := newDocker(r).State(ctx, "cp-d1")
-	if err != nil || st != (ContainerState{Exists: true, Running: true, Restarting: true, RestartCount: 7}) {
+	if err != nil || st != (ContainerState{Exists: true, Running: true, Restarting: true, RestartCount: 7, ExitCode: 2}) {
 		t.Fatalf("state %+v err %v", st, err)
 	}
-	if got := r.Commands(); len(got) != 1 || got[0] != "docker inspect -f {{.State.Running}} {{.State.Restarting}} {{.RestartCount}} cp-d1" {
+	if got := r.Commands(); len(got) != 1 || got[0] != "docker inspect -f {{.State.Running}} {{.State.Restarting}} {{.RestartCount}} {{.State.ExitCode}} cp-d1" {
 		t.Fatalf("argv %v", got)
 	}
 	missing := &testutil.FakeRunner{Handle: func(testutil.Call) (string, error) { return "", errors.New("Error: No such object: cp-d1") }}
 	if st, err := newDocker(missing).State(ctx, "cp-d1"); err != nil || st.Exists {
 		t.Fatalf("missing: %+v %v", st, err)
 	}
-	for _, out := range []string{"", "true", "true false x", "true false -1"} {
+	for _, out := range []string{"", "true", "true false 1", "true false x 0", "true false -1 0", "true false 1 x"} {
 		bad := &testutil.FakeRunner{Handle: func(testutil.Call) (string, error) { return out, nil }}
 		if _, err := newDocker(bad).State(ctx, "cp-d1"); err == nil {
 			t.Errorf("%q: want an error", out)

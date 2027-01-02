@@ -109,6 +109,9 @@ type RepoDetector interface {
 // LogStarter is implemented by *runtime.Streamer.
 type LogStarter interface {
 	Start(deploymentID, containerID string)
+	// Tail copies the container's last output into the deployment's log and
+	// returns how many lines it had.
+	Tail(ctx context.Context, deploymentID, containerID string) (int, error)
 }
 
 // WorkflowController is the part of the Temporal client TeardownWorkflow uses
@@ -1267,9 +1270,38 @@ const defaultDiscoverAfter = 10 * time.Second
 func (a *Activities) WaitHealthy(ctx context.Context, in WaitInput) (WaitResult, error) {
 	res, line, err := a.waitForHealth(ctx, in)
 	if err != nil && line != "" && in.DeploymentID != "" {
+		a.failedOutput(ctx, in)
 		a.deployNotice(ctx, in.DeploymentID, in.ServiceID, sourceSystem, "[error] "+capitalize(line)+tagHealthFailed)
 	}
 	return res, err
+}
+
+// failedOutput puts what the app itself printed into the deployment's log
+// before the failure cleanup removes its container: the log stream starts only
+// after MarkDeployed, so without it "check the deploy logs" leads nowhere. The
+// output is the container's own, unscrubbed like its stream. Then come the
+// exit code, when it is not running, or a line saying it printed nothing. Best
+// effort: a failure here is logged and changes nothing else.
+func (a *Activities) failedOutput(ctx context.Context, in WaitInput) {
+	if a.Logs == nil || ctx.Err() != nil {
+		return
+	}
+	activity.RecordHeartbeat(ctx, in.Host)
+	n, err := a.Logs.Tail(ctx, in.DeploymentID, in.Host)
+	if err != nil {
+		a.Log.Warn("reading the failed container's output failed", "deploymentId", in.DeploymentID, "serviceId", in.ServiceID, "error", err)
+	} else if n == 0 {
+		a.deployNotice(ctx, in.DeploymentID, in.ServiceID, sourceSystem, msgNoOutput)
+	}
+	activity.RecordHeartbeat(ctx, in.Host)
+	st, err := a.Docker.State(ctx, in.Host)
+	if err != nil || !st.Exists || (st.Running && !st.Restarting) {
+		return
+	}
+	a.deployNotice(ctx, in.DeploymentID, in.ServiceID, sourceSystem, fmt.Sprintf("[info] The container exited with code %d.", st.ExitCode))
+	if st.ExitCode == 137 {
+		a.deployNotice(ctx, in.DeploymentID, in.ServiceID, sourceSystem, hintAppExit137)
+	}
 }
 
 // capitalize upper-cases an ASCII first letter: the tenant line of a health

@@ -388,3 +388,42 @@ func TestStreamerPumpExactLineWithLoneCRAtEOF(t *testing.T) {
 		t.Fatalf("entries = %d, len=%d marker=%v", len(got), len(got[0].Message), strings.HasSuffix(got[0].Message, truncMarker))
 	}
 }
+
+// Tail copies the last output once: no follow, no "Log stream ended" entry,
+// only the allow-listed env, and the number of lines.
+func TestStreamerTail(t *testing.T) {
+	setWorkerEnv(t)
+	sink := &memorySink{}
+	s := NewStreamer(context.Background(), sink, slog.New(slog.DiscardHandler))
+	cmd := s.newTail(context.Background(), "cp-x")
+	if want := []string{"docker", "logs", "--tail=100", "cp-x"}; !slices.Equal(cmd.Args, want) || cmd.Env == nil {
+		t.Fatalf("args %v env set %v", cmd.Args, cmd.Env != nil)
+	}
+	checkChildEnv(t, strings.Join(cmd.Env, "\n"))
+
+	s.newTail = func(ctx context.Context, _ string) *exec.Cmd {
+		return exec.CommandContext(ctx, "sh", "-c", "echo usage; echo; echo boom 1>&2")
+	}
+	n, err := s.Tail(context.Background(), "dep1", "cp-x")
+	if err != nil || n != 2 || s.IsStreaming("dep1") {
+		t.Fatalf("n=%d err=%v", n, err)
+	}
+	var got []string
+	for _, e := range sink.all() {
+		got = append(got, e.DeploymentID+"/"+e.Source+":"+e.Message)
+	}
+	slices.Sort(got)
+	if want := []string{"dep1/stderr:boom", "dep1/stdout:usage"}; !slices.Equal(got, want) {
+		t.Fatalf("got %q", got)
+	}
+
+	s.newTail = func(ctx context.Context, _ string) *exec.Cmd {
+		return exec.CommandContext(ctx, "sh", "-c", "exit 1")
+	}
+	if n, err := s.Tail(context.Background(), "dep1", "cp-x"); err == nil || n != 0 {
+		t.Fatalf("n=%d err=%v", n, err)
+	}
+	if _, err := s.Tail(context.Background(), "dep1", "-f"); err == nil {
+		t.Fatal("a flag-like container name must be refused")
+	}
+}

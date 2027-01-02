@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os/exec"
 	"strings"
 	"testing"
@@ -79,7 +80,7 @@ func TestDockerIntegrationListeningPorts(t *testing.T) {
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", "-v", crash).Run() })
 	if _, err := d.Run(ctx, RunSpec{
 		Image: "busybox:1.36", Name: crash, Network: network, Labels: map[string]string{"cp.test": "integration"},
-		Cmd: []string{"sh", "-c", "sleep 1; exit 1"},
+		Cmd: []string{"sh", "-c", "echo crash-marker >&2; sleep 1; exit 3"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -92,6 +93,24 @@ func TestDockerIntegrationListeningPorts(t *testing.T) {
 	}
 	if err != nil || !st.Exists || (st.RestartCount < 2 && !st.Restarting) {
 		t.Fatalf("crash loop state %+v err %v", st, err)
+	}
+	// Tail reads what a container printed even while it is down.
+	if out, err := exec.Command("docker", "update", "--restart=no", crash).CombinedOutput(); err != nil { // #nosec G204 -- test-owned container
+		t.Fatalf("docker update: %v\n%s", err, out)
+	}
+	for range 30 {
+		if st, err = d.State(ctx, crash); err == nil && !st.Running && !st.Restarting {
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if err != nil || st.Running || st.ExitCode != 3 {
+		t.Fatalf("stopped state %+v err %v", st, err)
+	}
+	sink := &memorySink{}
+	n, err := NewStreamer(ctx, sink, slog.New(slog.DiscardHandler)).Tail(ctx, "d1", crash)
+	if got := sink.all(); err != nil || n < 1 || len(got) != n || got[0].Source != "stderr" || got[0].Message != "crash-marker" {
+		t.Fatalf("tail n=%d err=%v %+v", n, err, got)
 	}
 	if st, err := d.State(ctx, "cp-it-missing-"+suffix); err != nil || st.Exists {
 		t.Fatalf("missing: %+v %v", st, err)

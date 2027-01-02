@@ -45,6 +45,8 @@ const (
 	msgInvalidTargetPort = "Target port must be a whole number from 1 to 65535. Fix it in Settings. [invalid_target_port]"
 	msgInvalidSpec       = "A variable has a name or value the container cannot take (names: letters, digits, _ . -; values: one line of valid text). Fix it in Variables. [invalid_spec]"
 	msgHealthProbeBroken = "Health check failed: the health probe could not run; this is not a problem with your app. Try deploying again."
+	msgNoOutput          = "[info] The container printed nothing."
+	hintAppExit137       = "[hint] Exit code 137 usually means the app ran out of memory (the container memory limit applies)."
 	tagHealthFailed      = " [health_check_failed]"
 	msgPreDeployStart    = "[info] Running the pre-deploy command."
 	msgPreDeployDone     = "[info] The pre-deploy command finished."

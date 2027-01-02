@@ -35,10 +35,10 @@ func TestConnections(t *testing.T) {
 		t.Fatalf("edges = %v", edges)
 	}
 
-	if _, err := st.GetConnectionForOwner(ctx, c.ID, "intruder"); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.GetConnectionFor(ctx, c.ID, "intruder", store.RoleViewer); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("err = %v", err)
 	}
-	if _, err := st.GetConnectionForOwner(ctx, c.ID, f.UserID); err != nil {
+	if _, err := st.GetConnectionFor(ctx, c.ID, f.UserID, store.RoleViewer); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.DeleteConnection(ctx, c.ID); err != nil {
@@ -70,7 +70,7 @@ func newConnFixture(t *testing.T, st *store.Store) connFixture {
 		}
 		return s
 	}
-	p2, err := st.CreateProject(ctx, "p2", f.UserID)
+	p2, err := st.CreateProject(ctx, "p2", f.UserID, store.PersonalWorkspaceID(f.UserID), store.RoleOwner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestConnectionListsRespectProjectAndDirection(t *testing.T) {
 	}
 	// A project with no services lists nothing, and a connection between two
 	// OTHER projects' services is not in it.
-	empty, _ := st.CreateProject(ctx, "empty", c.f.UserID)
+	empty, _ := st.CreateProject(ctx, "empty", c.f.UserID, store.PersonalWorkspaceID(c.f.UserID), store.RoleOwner)
 	if l, err := st.ListProjectConnections(ctx, empty.ID); err != nil || len(l) != 0 {
 		t.Fatalf("empty = %+v %v", l, err)
 	}
@@ -145,14 +145,14 @@ func TestCreateConnectionForOwner(t *testing.T) {
 	st, ctx := newStore(t), context.Background()
 	c := newConnFixture(t, st)
 	label := "x"
-	conn, err := st.CreateConnectionForOwner(ctx, c.f.ServiceID, c.db.ID, c.f.UserID, &label)
+	conn, err := st.CreateConnectionFor(ctx, c.f.ServiceID, c.db.ID, c.f.UserID, store.RoleMember, &label)
 	if err != nil || conn.SourceID != c.f.ServiceID || conn.TargetID != c.db.ID || *conn.Label != "x" {
 		t.Fatalf("%+v %v", conn, err)
 	}
-	if _, err := st.CreateConnectionForOwner(ctx, c.f.ServiceID, c.db.ID, c.f.UserID, nil); !errors.Is(err, store.ErrConflict) {
+	if _, err := st.CreateConnectionFor(ctx, c.f.ServiceID, c.db.ID, c.f.UserID, store.RoleMember, nil); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("duplicate = %v", err)
 	}
-	if _, err := st.CreateConnectionForOwner(ctx, c.db.ID, c.f.ServiceID, c.f.UserID, nil); err != nil {
+	if _, err := st.CreateConnectionFor(ctx, c.db.ID, c.f.ServiceID, c.f.UserID, store.RoleMember, nil); err != nil {
 		t.Fatalf("reverse direction is a different pair: %v", err)
 	}
 	if err := st.SoftDeleteService(ctx, c.other.ID); err != nil {
@@ -168,13 +168,13 @@ func TestCreateConnectionForOwner(t *testing.T) {
 		"unknown user":   {c.f.ServiceID, c.db.ID, "nope"},
 	}
 	for name, a := range notFound {
-		if _, err := st.CreateConnectionForOwner(ctx, a[0], a[1], a[2], nil); !errors.Is(err, store.ErrNotFound) {
+		if _, err := st.CreateConnectionFor(ctx, a[0], a[1], a[2], store.RoleMember, nil); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("%s: err = %v", name, err)
 		}
 	}
 	// Same owner, different projects: refused.
 	p3, _ := st.CreateService(ctx, store.NewService{ProjectID: c.p2.ID, Name: "p3", ServiceType: "redis", Branch: "main"})
-	if _, err := st.CreateConnectionForOwner(ctx, c.f.ServiceID, p3.ID, c.f.UserID, nil); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.CreateConnectionFor(ctx, c.f.ServiceID, p3.ID, c.f.UserID, store.RoleMember, nil); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("cross-project err = %v", err)
 	}
 }
@@ -184,20 +184,20 @@ func TestGetConnectionForOwnerChecksBothEnds(t *testing.T) {
 	c := newConnFixture(t, st)
 	// Raw rows the API would never create: owner's source -> foreign target.
 	mixed, _ := st.CreateConnection(ctx, c.f.ServiceID, c.foreign.ServiceID, nil)
-	if _, err := st.GetConnectionForOwner(ctx, mixed.ID, c.f.UserID); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.GetConnectionFor(ctx, mixed.ID, c.f.UserID, store.RoleViewer); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("source-only owner err = %v", err)
 	}
-	if _, err := st.GetConnectionForOwner(ctx, mixed.ID, c.foreign.UserID); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.GetConnectionFor(ctx, mixed.ID, c.foreign.UserID, store.RoleViewer); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("target-only owner err = %v", err)
 	}
 	own, _ := st.CreateConnection(ctx, c.f.ServiceID, c.db.ID, nil)
-	if _, err := st.GetConnectionForOwner(ctx, own.ID, c.f.UserID); err != nil {
+	if _, err := st.GetConnectionFor(ctx, own.ID, c.f.UserID, store.RoleViewer); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.SoftDeleteService(ctx, c.db.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.GetConnectionForOwner(ctx, own.ID, c.f.UserID); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.GetConnectionFor(ctx, own.ID, c.f.UserID, store.RoleViewer); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("deleted end err = %v", err)
 	}
 }

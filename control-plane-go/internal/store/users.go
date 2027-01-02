@@ -19,10 +19,22 @@ func (s *Store) GetUserByEmail(ctx context.Context, email string) (User, error) 
 	return scanUser(s.db.QueryRow(ctx, `SELECT `+userCols+` FROM "User" WHERE "email" = $1`, email))
 }
 
-// CreateUser returns ErrConflict when the email is already registered.
+// withPersonalWorkspace makes one statement, so it is atomic with and without
+// InTx, of insertUser (an INSERT INTO "User" without RETURNING): the user,
+// their personal workspace and their membership as its owner. ON CONFLICT DO
+// NOTHING is for UpsertDevUser, whose user may exist.
+func withPersonalWorkspace(insertUser string) string {
+	return `WITH u AS (` + insertUser + ` RETURNING ` + userCols + `),
+		 w AS (INSERT INTO "Workspace" ("id", "name", "personal") SELECT 'ws_' || "id", 'Personal', true FROM u ON CONFLICT DO NOTHING),
+		 m AS (INSERT INTO "WorkspaceMember" ("workspaceId", "userId", "role") SELECT 'ws_' || "id", "id", 'owner' FROM u ON CONFLICT DO NOTHING)
+		 SELECT ` + userCols + ` FROM u`
+}
+
+// CreateUser makes a user and their personal workspace. It returns ErrConflict
+// when the email is already registered.
 func (s *Store) CreateUser(ctx context.Context, email, passwordHash string, name *string) (User, error) {
 	u, err := scanUser(s.db.QueryRow(ctx,
-		`INSERT INTO "User" ("id", "email", "password", "name") VALUES ($1, $2, $3, $4) RETURNING `+userCols,
+		withPersonalWorkspace(`INSERT INTO "User" ("id", "email", "password", "name") VALUES ($1, $2, $3, $4)`),
 		cuid.New(), email, passwordHash, name))
 	if isUniqueViolation(err) {
 		return User{}, ErrConflict
@@ -30,12 +42,12 @@ func (s *Store) CreateUser(ctx context.Context, email, passwordHash string, name
 	return u, err
 }
 
-// UpsertDevUser finds or creates dev@local for POST /dev/login.
+// UpsertDevUser finds or creates dev@local, with a personal workspace, for
+// POST /dev/login.
 func (s *Store) UpsertDevUser(ctx context.Context) (User, error) {
 	return scanUser(s.db.QueryRow(ctx,
-		`INSERT INTO "User" ("id", "email", "password") VALUES ($1, 'dev@local', 'dev-password-not-used')
-		 ON CONFLICT ("email") DO UPDATE SET "email" = EXCLUDED."email"
-		 RETURNING `+userCols, cuid.New()))
+		withPersonalWorkspace(`INSERT INTO "User" ("id", "email", "password") VALUES ($1, 'dev@local', 'dev-password-not-used')
+		 ON CONFLICT ("email") DO UPDATE SET "email" = EXCLUDED."email"`), cuid.New()))
 }
 
 // GetUserByGithubID finds the user who signs in as GitHub user githubID.
@@ -51,12 +63,12 @@ func (s *Store) EmailInUse(ctx context.Context, email string) (bool, error) {
 	return used, err
 }
 
-// CreateGithubUser makes an account that signs in with GitHub only.
-// ErrConflict: the email or the GitHub user already has one.
+// CreateGithubUser makes an account that signs in with GitHub only, with a
+// personal workspace. ErrConflict: the email or the GitHub user already has one.
 func (s *Store) CreateGithubUser(ctx context.Context, email, passwordHash string, githubID int64, login string) (User, error) {
 	u, err := scanUser(s.db.QueryRow(ctx,
-		`INSERT INTO "User" ("id", "email", "password", "githubUserId", "githubLogin", "hasPassword")
-		 VALUES ($1, $2, $3, $4, $5, false) RETURNING `+userCols,
+		withPersonalWorkspace(`INSERT INTO "User" ("id", "email", "password", "githubUserId", "githubLogin", "hasPassword")
+		 VALUES ($1, $2, $3, $4, $5, false)`),
 		cuid.New(), email, passwordHash, githubID, login))
 	if isUniqueViolation(err) {
 		return User{}, ErrConflict

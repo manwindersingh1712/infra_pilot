@@ -45,7 +45,7 @@ func (d DetectResult) WithoutRawHints() DetectResult {
 
 // BuildInfo is the JSON a deployment stores as buildInfo: the DetectResult
 // (scrubbed in Detect: no env values, no worker paths, except `effective`,
-// which holds the owner's own commands raw; buildInfo is owner-only, SEC-3), at most
+// which holds the service's own commands raw; only workspace members see it, SEC-3), at most
 // MaxBuildInfoBytes. Over that it drops the hints, then the versions, saying
 // so in one hint; if even that is too large (only possible with very long
 // commands) it keeps the builder and the providers alone. A zero

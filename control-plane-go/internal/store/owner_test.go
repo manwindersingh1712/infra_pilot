@@ -26,7 +26,7 @@ func TestSoftDeletedServicesDisappear(t *testing.T) {
 	if _, err := st.GetService(ctx, other.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("GetService err = %v", err)
 	}
-	if _, err := st.GetServiceForOwner(ctx, other.ID, f.UserID); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.GetServiceFor(ctx, other.ID, f.UserID, store.RoleViewer); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("GetServiceForOwner err = %v", err)
 	}
 	if err := st.UpdateServicePosition(ctx, other.ID, 1, 1); !errors.Is(err, store.ErrNotFound) {
@@ -35,7 +35,7 @@ func TestSoftDeletedServicesDisappear(t *testing.T) {
 	cs, _ := st.ListCanvasServices(ctx, f.ProjectID)
 	conns, _ := st.ListProjectConnections(ctx, f.ProjectID)
 	edges, _ := st.ListSourceEdges(ctx, f.ProjectID)
-	mine, _ := st.ListServicesForOwner(ctx, f.UserID, "")
+	mine, _ := st.ListServicesFor(ctx, f.UserID, "")
 	if len(cs) != 1 || len(conns) != 0 || len(edges) != 0 || len(mine) != 1 {
 		t.Fatalf("canvas=%d conns=%d edges=%d mine=%d", len(cs), len(conns), len(edges), len(mine))
 	}
@@ -48,22 +48,22 @@ func TestOwnerScopedServicesAndDeployments(t *testing.T) {
 	da, _ := st.CreateDeployment(ctx, a.ServiceID, "main")
 	db, _ := st.CreateDeployment(ctx, b.ServiceID, "main")
 
-	if s, _ := st.ListServicesForOwner(ctx, a.UserID, ""); len(s) != 1 || s[0].ID != a.ServiceID {
+	if s, _ := st.ListServicesFor(ctx, a.UserID, ""); len(s) != 1 || s[0].ID != a.ServiceID {
 		t.Fatalf("services %+v", s)
 	}
-	if s, _ := st.ListServicesForOwner(ctx, a.UserID, b.ProjectID); len(s) != 0 {
+	if s, _ := st.ListServicesFor(ctx, a.UserID, b.ProjectID); len(s) != 0 {
 		t.Fatalf("foreign project leaked: %+v", s)
 	}
-	if _, err := st.GetDeploymentForOwner(ctx, db.ID, a.UserID); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.GetDeploymentFor(ctx, db.ID, a.UserID, store.RoleViewer); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("foreign deployment err = %v", err)
 	}
-	if d, err := st.GetDeploymentForOwner(ctx, da.ID, a.UserID); err != nil || d.ID != da.ID {
+	if d, err := st.GetDeploymentFor(ctx, da.ID, a.UserID, store.RoleViewer); err != nil || d.ID != da.ID {
 		t.Fatalf("own deployment %+v %v", d, err)
 	}
-	if l, _ := st.ListDeploymentsForOwner(ctx, a.UserID, ""); len(l) != 1 || l[0].ID != da.ID {
+	if l, _ := st.ListDeploymentsFor(ctx, a.UserID, ""); len(l) != 1 || l[0].ID != da.ID {
 		t.Fatalf("list %+v", l)
 	}
-	if l, _ := st.ListDeploymentsForOwner(ctx, a.UserID, b.ServiceID); len(l) != 0 {
+	if l, _ := st.ListDeploymentsFor(ctx, a.UserID, b.ServiceID); len(l) != 0 {
 		t.Fatalf("foreign service leaked %+v", l)
 	}
 }

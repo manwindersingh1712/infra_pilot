@@ -14,7 +14,7 @@ import (
 
 func TestListProjectsEmptyIsJSONArray(t *testing.T) {
 	st := newStore(t)
-	ps, err := st.ListProjects(context.Background(), "nobody")
+	ps, err := st.ListProjects(context.Background(), "nobody", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,13 +29,13 @@ func TestProjectsAreScopedToOwner(t *testing.T) {
 	f := testutil.Seed(t, st, store.TypeNodejs)
 	other, _ := st.CreateUser(ctx, "other@x.y", "h", nil)
 
-	if _, err := st.GetProjectForOwner(ctx, f.ProjectID, f.UserID); err != nil {
+	if _, err := st.GetProjectFor(ctx, f.ProjectID, f.UserID, store.RoleViewer); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.GetProjectForOwner(ctx, f.ProjectID, other.ID); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.GetProjectFor(ctx, f.ProjectID, other.ID, store.RoleViewer); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
 	}
-	ps, _ := st.ListProjects(ctx, f.UserID)
+	ps, _ := st.ListProjects(ctx, f.UserID, "")
 	if len(ps) != 1 || ps[0].Name != "proj" {
 		t.Fatalf("got %+v", ps)
 	}
@@ -47,7 +47,7 @@ func TestScannedTimestampsAreUTCAndUserJSONHasNoPassword(t *testing.T) {
 	st, ctx := newStore(t), context.Background()
 	f := testutil.Seed(t, st, store.TypeNodejs)
 
-	p, err := st.GetProjectForOwner(ctx, f.ProjectID, f.UserID)
+	p, err := st.GetProjectFor(ctx, f.ProjectID, f.UserID, store.RoleViewer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,11 +97,11 @@ func TestServicesCRUD(t *testing.T) {
 	if err := st.UpdateServicePosition(ctx, f.ServiceID, 10.5, 20); err != nil {
 		t.Fatal(err)
 	}
-	svc, _ = st.GetServiceForOwner(ctx, f.ServiceID, f.UserID)
+	svc, _ = st.GetServiceFor(ctx, f.ServiceID, f.UserID, store.RoleViewer)
 	if svc.PositionX != 10.5 || svc.PositionY != 20 {
 		t.Fatalf("position not saved: %+v", svc)
 	}
-	if _, err := st.GetServiceForOwner(ctx, f.ServiceID, "someone-else"); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.GetServiceFor(ctx, f.ServiceID, "someone-else", store.RoleViewer); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("err = %v", err)
 	}
 	if err := st.UpdateServicePosition(ctx, "missing", 1, 1); !errors.Is(err, store.ErrNotFound) {

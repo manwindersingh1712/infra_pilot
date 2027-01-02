@@ -1194,7 +1194,7 @@ func TestCreateServiceWithGithub(t *testing.T) {
 	f := testutil.Seed(t, st, store.TypeApp)
 	other := testutil.Seed(t, st, store.TypeApp)
 	for uid, id := range map[string]int64{f.UserID: 100, other.UserID: 200} {
-		if err := st.LinkInstallation(ctx, uid, store.GithubInstallation{InstallationID: id, AccountLogin: "a", AccountType: "User", LinkedByLogin: "a"}); err != nil {
+		if err := st.LinkInstallation(ctx, uid, store.PersonalWorkspaceID(uid), store.GithubInstallation{InstallationID: id, AccountLogin: "a", AccountType: "User", LinkedByLogin: "a"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1216,7 +1216,7 @@ func TestCreateServiceWithGithub(t *testing.T) {
 	if svc := create("two", 200); svc.GithubInstallationID != nil {
 		t.Errorf("another user's installation %d was stored", *svc.GithubInstallationID)
 	}
-	if err := st.UnlinkInstallation(ctx, f.UserID, 100); err != nil {
+	if err := st.UnlinkInstallation(ctx, store.PersonalWorkspaceID(f.UserID), 100); err != nil {
 		t.Fatal(err)
 	}
 	if svc := create("three", 100); svc.GithubInstallationID != nil {

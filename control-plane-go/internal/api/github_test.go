@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -15,6 +16,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -60,6 +62,9 @@ type fakeGitHub struct {
 	suspend map[int64]bool
 	fail    map[string]func(http.ResponseWriter)
 	hang    string
+	// orgRole is the GitHub user's role in an organisation (account login);
+	// admin by default, "-" is no affiliation.
+	orgRole map[string]string
 	calls   []string
 	pkce    string // the last exchange's code_verifier
 }
@@ -114,7 +119,18 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = fmt.Fprintf(w, `{"installations":[%s]}`, strings.Join(list, ","))
 	default:
-		w.WriteHeader(404)
+		org, ok := strings.CutPrefix(p, "/user/memberships/orgs/")
+		role := cmp.Or(f.orgRole[org], "admin")
+		id, err := strconv.ParseInt(strings.TrimPrefix(org, "acct-"), 10, 64)
+		if !ok || err != nil || role == "-" {
+			w.WriteHeader(404)
+			return
+		}
+		state := "active"
+		if role == "pending" {
+			state, role = role, "admin"
+		}
+		_, _ = fmt.Fprintf(w, `{"state":%q,"role":%q,"organization":{"id":%d,"login":%q}}`, state, role, 5000+id, org)
 	}
 }
 
@@ -146,7 +162,7 @@ type ghHarness struct {
 
 func newGithubHarness(t *testing.T, opts ...func(*Deps)) *ghHarness {
 	t.Helper()
-	g := &ghHarness{gh: &fakeGitHub{suspend: map[int64]bool{}, account: map[int64]string{}, fail: map[string]func(http.ResponseWriter){}},
+	g := &ghHarness{gh: &fakeGitHub{orgRole: map[string]string{}, suspend: map[int64]bool{}, account: map[int64]string{}, fail: map[string]func(http.ResponseWriter){}},
 		states: &fakeTickets{m: map[string]string{}}, logs: &bytes.Buffer{}}
 	srv := httptest.NewServer(g.gh)
 	t.Cleanup(srv.Close)
@@ -263,11 +279,13 @@ func TestGithubStatusURLs(t *testing.T) {
 	}
 	st := decode[ghStatus](t, rec)
 	state := strings.TrimPrefix(st.InstallURL, "https://github.com/apps/infra-pilot-test/installations/new?state=")
-	if !st.Configured || st.AuthorizeURL != "https://github.com/login/oauth/authorize?client_id=Iv1.fake&state="+state {
+	escaped := state
+	state, _ = url.QueryUnescape(state)
+	if !st.Configured || st.AuthorizeURL != "https://github.com/login/oauth/authorize?client_id=Iv1.fake&state="+escaped {
 		t.Fatalf("status %+v", st)
 	}
 	u, nonce, err := github.ParseState(ghStateKey, state, time.Now())
-	if err != nil || u != uid || g.states.m[nonce] != uid {
+	if err != nil || u != connectSubject(uid, store.PersonalWorkspaceID(uid)) || g.states.m[nonce] != u {
 		t.Fatalf("state of %q, nonce bound to %q, %v", u, g.states.m[nonce], err)
 	}
 	if again := g.state(tok); again == state {
@@ -296,7 +314,7 @@ func TestConnectHappyPath(t *testing.T) {
 		i.ManageURL != "https://github.com/settings/installations/77" {
 		t.Errorf("installation %+v", i)
 	}
-	row, err := g.st.InstallationForUser(context.Background(), uid, 77)
+	row, err := g.st.InstallationFor(context.Background(), uid, 77, store.RoleViewer)
 	if err != nil || row.LinkedByGithubUserID != 2001 {
 		t.Errorf("row %+v %v", row, err)
 	}
@@ -325,7 +343,7 @@ func TestConnectNonceOfOtherUser(t *testing.T) {
 	g := newGithubHarness(t)
 	aID, a := g.user("a@x.co")
 	nonce, _ := g.states.Issue(context.Background(), "someone-else")
-	expectError(t, g.connect(a, github.NewState(ghStateKey, aID, nonce, time.Now()), nil), 400, "github_state_invalid")
+	expectError(t, g.connect(a, github.NewState(ghStateKey, connectSubject(aID, store.PersonalWorkspaceID(aID)), nonce, time.Now()), nil), 400, "github_state_invalid")
 	g.noGitHubCall()
 }
 
@@ -355,15 +373,16 @@ func TestConnectStateIsSpentByFailure(t *testing.T) {
 func TestConnectMissingState(t *testing.T) {
 	g := newGithubHarness(t)
 	uid, tok := g.user("a@x.co")
-	nonce, _ := g.states.Issue(context.Background(), uid)
+	subject := connectSubject(uid, store.PersonalWorkspaceID(uid))
+	nonce, _ := g.states.Issue(context.Background(), subject)
 	for name, body := range map[string]any{
 		"no state":      map[string]any{"code": ghCode, "installationId": 77},
 		"empty state":   map[string]any{"code": ghCode, "state": ""},
 		"garbage":       map[string]any{"code": ghCode, "state": "v1.a.b.c.d"},
 		"bare nonce":    map[string]any{"code": ghCode, "state": nonce},
-		"expired":       map[string]any{"code": ghCode, "state": github.NewState(ghStateKey, uid, nonce, time.Now().Add(-11*time.Minute))},
-		"other key":     map[string]any{"code": ghCode, "state": github.NewState(bytes.Repeat([]byte{1}, 32), uid, nonce, time.Now())},
-		"unknown nonce": map[string]any{"code": ghCode, "state": github.NewState(ghStateKey, uid, "never-issued", time.Now())},
+		"expired":       map[string]any{"code": ghCode, "state": github.NewState(ghStateKey, subject, nonce, time.Now().Add(-11*time.Minute))},
+		"other key":     map[string]any{"code": ghCode, "state": github.NewState(bytes.Repeat([]byte{1}, 32), subject, nonce, time.Now())},
+		"unknown nonce": map[string]any{"code": ghCode, "state": github.NewState(ghStateKey, subject, "never-issued", time.Now())},
 	} {
 		rec := g.postConnect(tok, body)
 		if rec.Code != 400 || rec.Body.String() != `{"error":"github_state_invalid"}`+"\n" {
@@ -371,7 +390,7 @@ func TestConnectMissingState(t *testing.T) {
 		}
 	}
 	g.noGitHubCall()
-	if g.states.m[nonce] != uid {
+	if g.states.m[nonce] != subject {
 		t.Error("a refused state consumed the nonce")
 	}
 }
@@ -418,7 +437,7 @@ func TestConnectViaAuthorizeLinksAll(t *testing.T) {
 	if ids := g.status(a).ids(); !slices.Equal(ids, []int64{77, 78}) {
 		t.Errorf("A has %v", ids)
 	}
-	if _, err := g.st.InstallationForUser(context.Background(), otherID, 9999); !errors.Is(err, store.ErrNotFound) {
+	if _, err := g.st.InstallationFor(context.Background(), otherID, 9999, store.RoleViewer); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("another App's installation: %v", err)
 	}
 }
@@ -442,13 +461,13 @@ func TestConnectReadsBeforeLinking(t *testing.T) {
 	}
 }
 
-// T3-4: the links come from GET /user/installations alone.
-func TestConnectMakesThreeGitHubCalls(t *testing.T) {
+// T3-4: one list, and one question per organisation that is not linked yet.
+func TestConnectCallsToGitHub(t *testing.T) {
 	g := newGithubHarness(t)
 	_, tok := g.user("a@x.co")
 	g.gh.visible = []int64{77, 78, 79}
 	g.linkAll(tok)
-	want := []string{"POST /login/oauth/access_token", "GET /user", "GET /user/installations"}
+	want := []string{"POST /login/oauth/access_token", "GET /user", "GET /user/installations", "GET /user/memberships/orgs/acct-78"}
 	if c := g.gh.called(); !slices.Equal(c, want) {
 		t.Errorf("calls %v, want %v", c, want)
 	}
@@ -471,7 +490,8 @@ func TestConnectUserAccountOwnerOnly(t *testing.T) {
 	}
 }
 
-// T3-1 (b): an organisation links for any GitHub user who sees it (CTO-2).
+// T3-1 (b): an organisation links for its administrator; what the workspace
+// holds is linked again.
 func TestConnectOrgLinked(t *testing.T) {
 	g := newGithubHarness(t)
 	_, tok := g.user("a@x.co")
@@ -630,7 +650,7 @@ func TestRelinkByOtherUserAfterRemoval(t *testing.T) {
 		t.Errorf("A still has %v", ids)
 	}
 	expectStatus(t, g.connect(b, g.state(b), 77), 200)
-	if _, err := g.st.InstallationForUser(ctx, bID, 77); err != nil {
+	if _, err := g.st.InstallationFor(ctx, bID, 77, store.RoleViewer); err != nil {
 		t.Fatal(err)
 	}
 	svc, err := g.st.GetService(ctx, a.ServiceID)
@@ -641,7 +661,7 @@ func TestRelinkByOtherUserAfterRemoval(t *testing.T) {
 		t.Errorf("A's service can use installation %d, %v", i, err)
 	}
 	targets, err := g.st.PushTargets(ctx, 42, "main")
-	if err != nil || len(targets) != 1 || targets[0].InstallationID != nil || targets[0].InstallationOwner != nil {
+	if err != nil || len(targets) != 1 || targets[0].InstallationID != nil || targets[0].SameWorkspace {
 		t.Errorf("push targets %+v %v", targets, err)
 	}
 	expectError(t, g.connect(tokA, g.state(tokA), 77), 409, "github_installation_linked")
@@ -874,7 +894,7 @@ func TestStateAndStreamTicketsDisjoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expectError(t, g.connect(tok, github.NewState(ghStateKey, f.UserID, ticket, time.Now()), nil), 400, "github_state_invalid")
+	expectError(t, g.connect(tok, github.NewState(ghStateKey, connectSubject(f.UserID, store.PersonalWorkspaceID(f.UserID)), ticket, time.Now()), nil), 400, "github_state_invalid")
 	if v, err := stream.Redeem(ctx, ticket); err != nil || v != f.UserID {
 		t.Errorf("the connect attempt spent the stream ticket: %q %v", v, err)
 	}

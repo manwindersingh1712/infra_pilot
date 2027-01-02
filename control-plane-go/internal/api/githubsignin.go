@@ -23,8 +23,8 @@ import (
 // A sign-in takes two requests, start and finish; a new account one more.
 const githubSignInBurst = 10
 
-// Who a state is for. A connect's state holds the bare user id, so none of
-// the three is accepted in place of another. Neither may hold a dot.
+// Who a state is for. A connect's state is connectSubject, so none of the
+// three is accepted in place of another. Neither may hold a dot.
 const stateSignIn = "signin"
 
 func stateSignInLink(uid string) string { return "signin-link:" + uid }

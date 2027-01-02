@@ -94,8 +94,10 @@ type User struct {
 type Project struct {
 	ID          string    `json:"id"`
 	Name        string    `json:"name"`
-	OwnerUserID string    `json:"ownerUserId"`
+	OwnerUserID string    `json:"ownerUserId"` // who made it; access comes from the workspace
 	CreatedAt   Timestamp `json:"createdAt"`
+	WorkspaceID string    `json:"workspaceId"`
+	Role        Role      `json:"role"` // of the user it was read for
 }
 
 type Service struct {

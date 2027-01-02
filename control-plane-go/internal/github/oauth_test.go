@@ -160,6 +160,51 @@ func TestUserInstallations(t *testing.T) {
 	}
 }
 
+// Only an active administrator of this very organisation counts.
+func TestOrgAdmin(t *testing.T) {
+	body := func(state, role string, id int) string {
+		return fmt.Sprintf(`{"state":%q,"role":%q,"organization":{"id":%d,"login":"octo-org"}}`, state, role, id)
+	}
+	for name, c := range map[string]struct {
+		status int
+		header string
+		body   string
+		want   bool
+		err    error
+	}{
+		"admin":                 {200, "", body("active", "admin", 3001), true, nil},
+		"member":                {200, "", body("active", "member", 3001), false, nil},
+		"billing manager":       {200, "", body("active", "billing_manager", 3001), false, nil},
+		"invited admin":         {200, "", body("pending", "admin", 3001), false, nil},
+		"login changed hands":   {200, "", body("active", "admin", 3002), false, nil},
+		"empty answer":          {200, "", `{}`, false, nil},
+		"not affiliated":        {404, "", `{"message":"Not Found"}`, false, nil},
+		"permission is missing": {403, "", `{"message":"Resource not accessible by integration"}`, false, ErrOrgUnreadable},
+		"rate limited":          {403, "0", `{"message":"API rate limit exceeded"}`, false, ErrUnavailable},
+		"outage":                {502, "", ``, false, ErrUnavailable},
+	} {
+		a := fakeApp(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "GET" || r.URL.Path != "/user/memberships/orgs/octo-org" || r.Header.Get("Authorization") != "Bearer "+fakeUser {
+				t.Errorf("%s: request %s %s", name, r.Method, r.URL)
+			}
+			if c.header != "" {
+				w.Header().Set("X-RateLimit-Remaining", c.header)
+			}
+			writeJSON(w, c.status, c.body)
+		})
+		got, err := a.OrgAdmin(context.Background(), NewToken(fakeUser, time.Time{}), "octo-org", 3001)
+		if got != c.want || !errors.Is(err, c.err) || c.err == nil && err != nil {
+			t.Errorf("%s: %v %v", name, got, err)
+		}
+	}
+	a := fakeApp(t, func(http.ResponseWriter, *http.Request) { t.Error("GitHub was called") })
+	for _, login := range []string{"", "..", "a/b", "a?b", "a%2fb", "a\n"} {
+		if got, err := a.OrgAdmin(context.Background(), NewToken(fakeUser, time.Time{}), login, 3001); got || err != nil {
+			t.Errorf("login %q: %v %v", login, got, err)
+		}
+	}
+}
+
 func TestStateRoundTripExpiryTamper(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, 32)
 	const user, nonce = "cmabc123user", "N0nce_value-43chars"

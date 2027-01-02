@@ -99,13 +99,16 @@ func TestRequireAuth(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/x", nil)
 	req.Header.Set("Authorization", "Bearer "+tok)
 	rec := httptest.NewRecorder()
+	req.Pattern = "GET /projects" // as the mux sets it
 	s.private(next).ServeHTTP(rec, req)
 	if rec.Code != 200 || got != "u1" {
 		t.Fatalf("bearer: code=%d user=%q", rec.Code, got)
 	}
 
 	rec = httptest.NewRecorder()
-	s.private(next).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x?token="+tok, nil))
+	req = httptest.NewRequest(http.MethodGet, "/x?token="+tok, nil)
+	req.Pattern = "GET /projects"
+	s.private(next).ServeHTTP(rec, req)
 	expectStatus(t, rec, 401)
 	expectBody(t, rec, `{"error":"unauthorized"}`)
 }
@@ -198,6 +201,7 @@ func TestRequireAuthFixedBodyForEveryFailure(t *testing.T) {
 			req.Header.Set("Authorization", header)
 		}
 		rec := httptest.NewRecorder()
+		req.Pattern = "GET /projects" // as the mux sets it
 		s.private(next).ServeHTTP(rec, req)
 		if rec.Code != 401 || rec.Body.String() != `{"error":"unauthorized"}`+"\n" {
 			t.Errorf("%s: code=%d body=%q", name, rec.Code, rec.Body.String())

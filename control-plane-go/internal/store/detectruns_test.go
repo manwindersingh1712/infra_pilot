@@ -27,7 +27,7 @@ func TestDetectRunRoundTrip(t *testing.T) {
 	if err != nil || id == "" || !created {
 		t.Fatalf("create: %q %v %v", id, created, err)
 	}
-	run, err := st.GetDetectRunForOwner(ctx, f.UserID, f.ServiceID, id)
+	run, err := st.GetDetectRunFor(ctx, f.UserID, f.ServiceID, id)
 	if err != nil || run.Status != store.DetectQueued || run.Result != nil || run.ServiceID != f.ServiceID {
 		t.Fatalf("queued run: %+v %v", run, err)
 	}
@@ -59,7 +59,7 @@ func TestDetectRunRoundTrip(t *testing.T) {
 	if err := st.FinishDetectRun(ctx, id, store.DetectDone, result); err != nil {
 		t.Fatal(err)
 	}
-	run, err = st.GetDetectRunForOwner(ctx, f.UserID, f.ServiceID, id)
+	run, err = st.GetDetectRunFor(ctx, f.UserID, f.ServiceID, id)
 	if err != nil || run.Status != store.DetectDone {
 		t.Fatalf("done run: %+v %v", run, err)
 	}
@@ -80,7 +80,7 @@ func TestDetectRunRoundTrip(t *testing.T) {
 	if err := st.FinishDetectRun(ctx, id, store.DetectFailed, json.RawMessage(`{"hints":["x"]}`)); err != nil {
 		t.Fatalf("finish twice: %v", err)
 	}
-	if run, _ := st.GetDetectRunForOwner(ctx, f.UserID, f.ServiceID, id); run.Status != store.DetectDone {
+	if run, _ := st.GetDetectRunFor(ctx, f.UserID, f.ServiceID, id); run.Status != store.DetectDone {
 		t.Fatalf("second finish overwrote the run: %+v", run)
 	}
 
@@ -272,7 +272,7 @@ func TestDetectRunCascadesOnServiceDelete(t *testing.T) {
 	}
 }
 
-func TestGetDetectRunForOwnerChecksOwnerAndService(t *testing.T) {
+func TestGetDetectRunForChecksOwnerAndService(t *testing.T) {
 	st, ctx := newStore(t), context.Background()
 	f := testutil.Seed(t, st, store.TypeApp)
 	intruder := testutil.Seed(t, st, store.TypeApp)
@@ -286,23 +286,23 @@ func TestGetDetectRunForOwnerChecksOwnerAndService(t *testing.T) {
 		"run of another service": {f.UserID, "missing", id},
 		"missing run":            {f.UserID, f.ServiceID, "missing"},
 	} {
-		if _, err := st.GetDetectRunForOwner(ctx, c.user, c.svc, c.run); !errors.Is(err, store.ErrNotFound) {
+		if _, err := st.GetDetectRunFor(ctx, c.user, c.svc, c.run); !errors.Is(err, store.ErrNotFound) {
 			t.Errorf("%s: err = %v, want ErrNotFound", name, err)
 		}
 	}
 	// The intruder's own service does not unlock someone else's run.
 	other, _, _ := st.CreateDetectRun(ctx, intruder.ServiceID)
-	if _, err := st.GetDetectRunForOwner(ctx, f.UserID, intruder.ServiceID, other); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.GetDetectRunFor(ctx, f.UserID, intruder.ServiceID, other); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("foreign run: %v", err)
 	}
-	if _, err := st.GetDetectRunForOwner(ctx, f.UserID, f.ServiceID, other); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.GetDetectRunFor(ctx, f.UserID, f.ServiceID, other); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("run of another service under own service: %v", err)
 	}
 	// A soft-deleted service hides its runs.
 	if err := st.SoftDeleteService(ctx, f.ServiceID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.GetDetectRunForOwner(ctx, f.UserID, f.ServiceID, id); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.GetDetectRunFor(ctx, f.UserID, f.ServiceID, id); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("deleted service: %v", err)
 	}
 }

@@ -403,11 +403,11 @@ func TestWebhookNoDeployTable(t *testing.T) {
 		}, outcome: "no_service"},
 		"other user's installation": {setup: func(g webhookHarness, f testutil.Fixture) {
 			other := testutil.Seed(g.t, g.st, store.TypeApp)
-			g.exec(`UPDATE "GithubInstallation" SET "userId" = $1`, other.UserID)
+			g.exec(`UPDATE "GithubInstallation" SET "workspaceId" = $1`, store.PersonalWorkspaceID(other.UserID))
 		}, outcome: "no_service"},
 		"other user's installation, skip marker": {edit: msg("[skip ci]"), setup: func(g webhookHarness, f testutil.Fixture) {
 			other := testutil.Seed(g.t, g.st, store.TypeApp)
-			g.exec(`UPDATE "GithubInstallation" SET "userId" = $1`, other.UserID)
+			g.exec(`UPDATE "GithubInstallation" SET "workspaceId" = $1`, store.PersonalWorkspaceID(other.UserID))
 		}, outcome: "skipped_ci"},
 		"removed installation": {setup: func(g webhookHarness, f testutil.Fixture) {
 			g.exec(`UPDATE "GithubInstallation" SET "removedAt" = now()`)

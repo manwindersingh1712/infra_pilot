@@ -60,7 +60,7 @@ type NewService struct {
 	// ErrNameTaken (CTO P2-1 ruling 1).
 	AutoName bool
 	// Plan 5 Task 4: the GitHub link. An installation that is no longer
-	// linked to the project's owner is stored as NULL, which is what a
+	// linked to the project's workspace is stored as NULL, which is what a
 	// disconnect right after the insert leaves (CTO-8).
 	GithubRepoID, GithubInstallationID *int64
 	AutoDeploy                         bool
@@ -181,7 +181,7 @@ func (s *Store) insertService(ctx context.Context, n NewService, name, slug stri
 		`INSERT INTO "Service" ("id", "projectId", "name", "slug", "serviceType", "repoUrl", "branch", "image",
 		        "githubRepoId", "githubInstallationId", "autoDeploy")
 		 VALUES ($1, $2, $3, $4, $5::"ServiceType", $6, $7, $8, $9,
-		         (SELECT i."installationId" FROM "GithubInstallation" i JOIN "Project" p ON p."ownerUserId" = i."userId"
+		         (SELECT i."installationId" FROM "GithubInstallation" i JOIN "Project" p ON p."workspaceId" = i."workspaceId"
 		          WHERE p."id" = $2 AND i."installationId" = $10 AND i."removedAt" IS NULL), $11) RETURNING `+serviceCols,
 		cuid.New(), n.ProjectID, name, slug, n.ServiceType, n.RepoURL, n.Branch, n.Image,
 		n.GithubRepoID, n.GithubInstallationID, n.AutoDeploy))
@@ -255,7 +255,7 @@ func (s *Store) GetService(ctx context.Context, id string) (Service, error) {
 }
 
 // ListServices returns all services, or one project's when projectID is not
-// empty, newest first. API handlers use ListServicesForOwner instead.
+// empty, newest first. API handlers use ListServicesFor instead.
 func (s *Store) ListServices(ctx context.Context, projectID string) ([]Service, error) {
 	rows, err := s.db.Query(ctx,
 		`SELECT `+serviceCols+` FROM "Service"
@@ -263,22 +263,23 @@ func (s *Store) ListServices(ctx context.Context, projectID string) ([]Service, 
 	return collect(rows, err, scanService)
 }
 
-// ListServicesForOwner returns the caller's services, optionally for one project.
-func (s *Store) ListServicesForOwner(ctx context.Context, ownerUserID, projectID string) ([]Service, error) {
+// ListServicesFor returns the services the user can see, optionally for one
+// project.
+func (s *Store) ListServicesFor(ctx context.Context, userID, projectID string) ([]Service, error) {
 	rows, err := s.db.Query(ctx,
 		`SELECT `+serviceCols+` FROM "Service"
 		 WHERE "deletedAt" IS NULL AND ($2 = '' OR "projectId" = $2)
-		   AND "projectId" IN (SELECT "id" FROM "Project" WHERE "ownerUserId" = $1)
-		 ORDER BY "createdAt" DESC`, ownerUserID, projectID)
+		   AND "projectId" IN `+projectsOf("$1")+`
+		 ORDER BY "createdAt" DESC`, userID, projectID)
 	return collect(rows, err, scanService)
 }
 
-func (s *Store) GetServiceForOwner(ctx context.Context, id, ownerUserID string) (Service, error) {
-	return scanService(s.db.QueryRow(ctx,
-		`SELECT `+serviceCols+` FROM "Service"
-		 WHERE "id" = $1 AND "deletedAt" IS NULL
-		   AND "projectId" IN (SELECT "id" FROM "Project" WHERE "ownerUserId" = $2)`,
-		id, ownerUserID))
+// GetServiceFor returns a live service. ErrNotFound for a stranger to its
+// project's workspace, ErrRoleForbidden for a role below minRole.
+func (s *Store) GetServiceFor(ctx context.Context, id, userID string, minRole Role) (Service, error) {
+	return scanFor(s.db.QueryRow(ctx,
+		`SELECT `+roleOn(`"Service"."projectId"`, "$2")+`, `+serviceCols+` FROM "Service"
+		 WHERE "id" = $1 AND "deletedAt" IS NULL`, id, userID), minRole, scanService)
 }
 
 // SoftDeleteService hides the service; TeardownWorkflow removes its containers.

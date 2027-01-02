@@ -50,7 +50,7 @@ func TestProjects(t *testing.T) {
 	rec = hs.do("POST", "/projects", tok, map[string]any{"name": "Shop"})
 	expectStatus(t, rec, 200)
 	p := decode[map[string]any](t, rec)
-	if p["name"] != "Shop" || p["ownerUserId"] != u.ID || !isoTime.MatchString(p["createdAt"].(string)) || len(p) != 4 {
+	if p["name"] != "Shop" || p["ownerUserId"] != u.ID || !isoTime.MatchString(p["createdAt"].(string)) || p["workspaceId"] != store.PersonalWorkspaceID(u.ID) || p["role"] != "owner" || len(p) != 6 {
 		t.Fatalf("project %v", p)
 	}
 	id := p["id"].(string)
@@ -170,7 +170,7 @@ func TestStoredOddNamesStillLoad(t *testing.T) {
 	}
 	ids := map[string]string{}
 	for k, n := range names {
-		p, err := hs.st.CreateProject(ctx, n, u.ID)
+		p, err := hs.st.CreateProject(ctx, n, u.ID, store.PersonalWorkspaceID(u.ID), store.RoleOwner)
 		if err != nil {
 			t.Fatalf("%s: %v", k, err)
 		}

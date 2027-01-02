@@ -29,7 +29,7 @@ const encPrefix = "enc:v1:"
 // of an existing key. value must already be an enc:v1: ciphertext
 // (secrets.Box): project variables are never stored in plain text, which is
 // why `migrate encrypt-env` does not scan them. ErrNotFound: no such project.
-// The caller checks ownership and the key.
+// The caller checks access and the key.
 func (s *Store) SetProjectVar(ctx context.Context, projectID, key, value string) (ProjectVariable, error) {
 	if !strings.HasPrefix(value, encPrefix) {
 		return ProjectVariable{}, ErrNotEncrypted
@@ -88,15 +88,15 @@ func (s *Store) ProjectVarMapKeys(ctx context.Context, projectID string, keys []
 	return m, nil
 }
 
-// ListProjectVarsForOwner lists the shared variables of a project the caller
-// owns, by key, every value MaskedValue. ErrNotFound: the project is missing
-// or another user's.
-func (s *Store) ListProjectVarsForOwner(ctx context.Context, projectID, ownerUserID string) ([]ProjectVariable, error) {
+// ListProjectVarsFor lists the shared variables of a project the user can see,
+// by key, every value MaskedValue. ErrNotFound: the project is missing or a
+// stranger's.
+func (s *Store) ListProjectVarsFor(ctx context.Context, projectID, userID string) ([]ProjectVariable, error) {
 	rows, err := s.db.Query(ctx,
 		`SELECT v."id", v."projectId", v."key", v."createdAt"
 		 FROM "Project" p LEFT JOIN "ProjectVariable" v ON v."projectId" = p."id"
-		 WHERE p."id" = $1 AND p."ownerUserId" = $2
-		 ORDER BY v."key" ASC`, projectID, ownerUserID)
+		 WHERE p."id" = $1 AND p."id" IN `+projectsOf("$2")+`
+		 ORDER BY v."key" ASC`, projectID, userID)
 	if err != nil {
 		return nil, err
 	}

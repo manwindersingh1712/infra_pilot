@@ -52,9 +52,9 @@ func TestProjectVarsEncryptedRoundTrip(t *testing.T) {
 		t.Fatalf("after replace: %v (%q)", m, plain)
 	}
 
-	list, err := st.ListProjectVarsForOwner(ctx, f.ProjectID, f.UserID)
+	list, err := st.ListProjectVarsFor(ctx, f.ProjectID, f.UserID)
 	if err != nil || len(list) != 2 || list[0].Key != "A_FIRST" || list[1].Key != "API_KEY" {
-		t.Fatalf("ListProjectVarsForOwner: %+v %v", list, err)
+		t.Fatalf("ListProjectVarsFor: %+v %v", list, err)
 	}
 	for _, v := range list {
 		if v.Value != store.MaskedValue {
@@ -63,14 +63,14 @@ func TestProjectVarsEncryptedRoundTrip(t *testing.T) {
 	}
 	// Another user's project, and a missing one, answer ErrNotFound.
 	other := testutil.Seed(t, st, store.TypeApp)
-	if _, err := st.ListProjectVarsForOwner(ctx, f.ProjectID, other.UserID); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.ListProjectVarsFor(ctx, f.ProjectID, other.UserID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("intruder: %v", err)
 	}
-	if _, err := st.ListProjectVarsForOwner(ctx, "cmissingproject00000", f.UserID); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.ListProjectVarsFor(ctx, "cmissingproject00000", f.UserID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("missing project: %v", err)
 	}
 	// An owned project without variables lists [].
-	if l, err := st.ListProjectVarsForOwner(ctx, other.ProjectID, other.UserID); err != nil || l == nil || len(l) != 0 {
+	if l, err := st.ListProjectVarsFor(ctx, other.ProjectID, other.UserID); err != nil || l == nil || len(l) != 0 {
 		t.Fatalf("empty list: %#v %v", l, err)
 	}
 	// Variables are per project.

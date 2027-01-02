@@ -19,8 +19,8 @@ type canvasConnection struct {
 	Label    *string `json:"label"`
 }
 
-// ownedProjectID returns the path's project id after the ownership check; it
-// writes 404 "Project not found" (same for malformed, missing and foreign ids).
+// ownedProjectID returns the path's project id after the access check (403 for
+// a role that is too low); it writes 404 "Project not found" (same for malformed, missing and foreign ids).
 func (s *Server) ownedProjectID(w http.ResponseWriter, r *http.Request) (string, bool) {
 	id, _ := pathID(r) // a malformed id fails the shape check inside ownsProject too
 	return id, s.ownsProject(w, r, id)
@@ -132,16 +132,11 @@ func (s *Server) updatePosition(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Service not found")
 		return
 	}
-	svc, err := s.Store.GetServiceForOwner(r.Context(), id, userID(r))
-	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "Service not found")
+	svc, err := s.Store.GetServiceFor(r.Context(), id, userID(r), requiredRole(r))
+	if s.refused(w, r, err, "Service not found") {
 		return
 	}
-	if err != nil {
-		s.internalError(w, r, err)
-		return
-	}
-	// Scoped to the project the ownership check just read.
+	// Scoped to the project the access check just read.
 	if err := s.Store.UpdateServicePositionInProject(r.Context(), svc.ID, svc.ProjectID, *body.PositionX, *body.PositionY); err != nil {
 		s.internalError(w, r, err)
 		return
@@ -201,7 +196,7 @@ func validLabel(l string) bool {
 	return true
 }
 
-// createConnection connects two services of one project the caller owns.
+// createConnection connects two services of one project the caller may change.
 // Foreign, missing, deleted, malformed and other-project ends all answer the
 // same 404, so the response never says which end failed.
 func (s *Server) createConnection(w http.ResponseWriter, r *http.Request) {
@@ -224,33 +219,24 @@ func (s *Server) createConnection(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	if body.SourceID == body.TargetID {
-		// Ownership first, so a foreign id cannot tell "self" from "not yours".
-		_, err := s.Store.GetServiceForOwner(ctx, body.SourceID, userID(r))
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-			writeError(w, http.StatusNotFound, "Service not found")
-		case err != nil:
-			s.internalError(w, r, err)
-		default:
+		// Access first, so a foreign id cannot tell "self" from "not yours".
+		if _, err := s.Store.GetServiceFor(ctx, body.SourceID, userID(r), requiredRole(r)); !s.refused(w, r, err, "Service not found") {
 			writeError(w, http.StatusBadRequest, "Cannot connect service to itself")
 		}
 		return
 	}
-	c, err := s.Store.CreateConnectionForOwner(ctx, body.SourceID, body.TargetID, userID(r), body.Label)
+	c, err := s.Store.CreateConnectionFor(ctx, body.SourceID, body.TargetID, userID(r), requiredRole(r), body.Label)
 	switch {
-	case errors.Is(err, store.ErrNotFound):
-		writeError(w, http.StatusNotFound, "Service not found")
 	case errors.Is(err, store.ErrConflict):
 		writeError(w, http.StatusConflict, "Connection already exists")
-	case err != nil:
-		s.internalError(w, r, err)
+	case s.refused(w, r, err, "Service not found"):
 	default:
 		// Plan 4 P2-6: an app connected to a database is offered the
 		// database's URL as a reference (an added field; [] when none).
-		src, err := s.Store.GetServiceForOwner(ctx, body.SourceID, userID(r))
+		src, err := s.Store.GetServiceFor(ctx, body.SourceID, userID(r), requiredRole(r))
 		var dst store.Service
 		if err == nil {
-			dst, err = s.Store.GetServiceForOwner(ctx, body.TargetID, userID(r))
+			dst, err = s.Store.GetServiceFor(ctx, body.TargetID, userID(r), requiredRole(r))
 		}
 		sugg := []suggestion{}
 		if err == nil {
@@ -275,16 +261,12 @@ func (s *Server) deleteConnection(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Connection not found")
 		return
 	}
-	// Both ends must be the caller's live services.
-	c, err := s.Store.GetConnectionForOwner(r.Context(), id, userID(r))
-	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "Connection not found")
+	// Both ends must be live services the caller may change.
+	c, err := s.Store.GetConnectionFor(r.Context(), id, userID(r), requiredRole(r))
+	if s.refused(w, r, err, "Connection not found") {
 		return
 	}
-	if err == nil {
-		err = s.Store.DeleteConnection(r.Context(), c.ID)
-	}
-	if err != nil {
+	if err := s.Store.DeleteConnection(r.Context(), c.ID); err != nil {
 		s.internalError(w, r, err)
 		return
 	}

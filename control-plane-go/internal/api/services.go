@@ -33,44 +33,28 @@ func publicService(s store.Service) store.Service {
 	return s
 }
 
-// ownedService writes 404 and returns false unless the path's {id} names a
-// live service in a project the caller owns. A malformed, missing, deleted and
-// foreign id all answer the same way.
+// ownedService returns the live service the path's {id} names when the caller's
+// role allows the route. A malformed, missing, deleted and foreign id all
+// answer the same 404; a role that is too low is 403.
 func (s *Server) ownedService(w http.ResponseWriter, r *http.Request) (store.Service, bool) {
 	id, ok := pathID(r)
 	if !ok {
 		writeError(w, http.StatusNotFound, "service_not_found")
 		return store.Service{}, false
 	}
-	svc, err := s.Store.GetServiceForOwner(r.Context(), id, userID(r))
-	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "service_not_found")
-		return svc, false
-	}
-	if err != nil {
-		s.internalError(w, r, err)
-		return svc, false
-	}
-	return svc, true
+	svc, err := s.Store.GetServiceFor(r.Context(), id, userID(r), requiredRole(r))
+	return svc, !s.refused(w, r, err, "service_not_found")
 }
 
-// ownsProject writes 404 and returns false unless the caller owns the project.
-// A malformed id answers like a missing one.
+// ownsProject reports whether the caller's role in the project allows the
+// route, or answers 404 or 403. A malformed id answers like a missing one.
 func (s *Server) ownsProject(w http.ResponseWriter, r *http.Request, projectID string) bool {
 	if !idShape.MatchString(projectID) {
 		writeError(w, http.StatusNotFound, "Project not found")
 		return false
 	}
-	_, err := s.Store.GetProjectForOwner(r.Context(), projectID, userID(r))
-	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "Project not found")
-		return false
-	}
-	if err != nil {
-		s.internalError(w, r, err)
-		return false
-	}
-	return true
+	_, err := s.Store.GetProjectFor(r.Context(), projectID, userID(r), requiredRole(r))
+	return !s.refused(w, r, err, "Project not found")
 }
 
 // createService creates a service from one of these bodies (Plan 4 Task 11):
@@ -79,7 +63,7 @@ func (s *Server) ownsProject(w http.ResponseWriter, r *http.Request, projectID s
 //     (Dockerfile or Railpack, decided at build time); name defaults to the
 //     repo's last path segment without .git, slugified.
 //   - {projectId, github: {installationId, repoId, branch}, autoDeploy?,
-//     name?}: an app built from a repository of one of the caller's GitHub
+//     name?}: an app built from a repository of one of the workspace's GitHub
 //     installations (Plan 5 Task 4), linked to it, with auto-deploy on
 //     (CTO-8) unless autoDeploy is false. autoDeploy on any other body is
 //     400 invalid_request.
@@ -179,7 +163,7 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 	in := store.NewService{ProjectID: body.ProjectID, ServiceType: typ, RepoURL: body.RepoURL, Branch: branch,
 		Image: body.Image, AutoName: autoName}
 	if body.Github != nil {
-		repo, ok := s.readGithubSource(w, r, *body.Github, badGithubBranch)
+		repo, ok := s.readGithubSource(w, r, body.ProjectID, *body.Github, badGithubBranch)
 		if !ok {
 			return
 		}
@@ -248,7 +232,7 @@ func (s *Server) renameService(w http.ResponseWriter, r *http.Request) {
 		writeNameReserved(w)
 		return
 	case errors.Is(err, store.ErrNotFound):
-		// Deleted between the ownership check and the update.
+		// Deleted between the access check and the update.
 		writeError(w, http.StatusNotFound, "service_not_found")
 		return
 	case err != nil:
@@ -480,7 +464,7 @@ func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, []store.Service{})
 		return
 	}
-	svcs, err := s.Store.ListServicesForOwner(r.Context(), userID(r), projectID)
+	svcs, err := s.Store.ListServicesFor(r.Context(), userID(r), projectID)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -543,7 +527,7 @@ func (s *Server) deployService(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if errors.Is(err, store.ErrNotFound) {
-		// Deleted between the ownership check and the insert.
+		// Deleted between the access check and the insert.
 		writeError(w, http.StatusNotFound, "service_not_found")
 		return
 	}
@@ -593,7 +577,7 @@ func (s *Server) getServiceEnv(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	reveal := q.Get("reveal") == "true"
+	reveal := wantsReveal(r)
 	// keys=A,B narrows a reveal to those keys. Without a keys parameter every
 	// value is revealed.
 	var only map[string]bool
@@ -715,7 +699,7 @@ func (s *Server) setServiceEnv(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_port_variable")
 		return
 	case errors.Is(err, store.ErrNotFound):
-		// Deleted between the ownership check and the lock.
+		// Deleted between the access check and the lock.
 		writeError(w, http.StatusNotFound, "service_not_found")
 		return
 	case err != nil:

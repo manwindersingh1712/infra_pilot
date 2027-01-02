@@ -131,7 +131,9 @@ func (failingWarm) Insert(context.Context, []logs.Entry) error { return nil }
 func (failingWarm) Query(context.Context, logs.Query) ([]logs.Entry, error) {
 	return nil, errors.New("clickhouse down")
 }
-func (failingWarm) Count(context.Context, string) (int, error) { return 0, errors.New("clickhouse down") }
+func (failingWarm) Count(context.Context, string) (int, error) {
+	return 0, errors.New("clickhouse down")
+}
 
 // STAFF-R3-1: a partial Redis source scan that ClickHouse cannot complete is
 // served with hasMore=true, never as a complete answer.

@@ -62,7 +62,7 @@ func TestCanvasNeverShowsLegacyCrossTenantConnections(t *testing.T) {
 		return s
 	}
 	aDB := mk(a.ProjectID, "a-db")
-	p2, _ := hs.st.CreateProject(ctx, "a-second", a.UserID)
+	p2, _ := hs.st.CreateProject(ctx, "a-second", a.UserID, store.PersonalWorkspaceID(a.UserID), store.RoleOwner)
 	a2 := mk(p2.ID, "a2-secret-name")
 	gone := mk(a.ProjectID, "gone-secret-name")
 	secret := "SECRET-LABEL-FROM-A"
@@ -122,7 +122,7 @@ func TestCanvasNeverShowsLegacyCrossTenantConnections(t *testing.T) {
 func TestCanvasEmptyProjectIsEmptyArrays(t *testing.T) {
 	hs := newHarness(t)
 	u, _ := hs.st.CreateUser(context.Background(), "empty@x.co", "h", nil)
-	p, _ := hs.st.CreateProject(context.Background(), "empty", u.ID)
+	p, _ := hs.st.CreateProject(context.Background(), "empty", u.ID, store.PersonalWorkspaceID(u.ID), store.RoleOwner)
 	rec := hs.do("GET", "/projects/"+p.ID+"/canvas", hs.token(u.ID), nil)
 	expectStatus(t, rec, 200)
 	expectBody(t, rec, `{"connections":[],"services":[]}`)
@@ -232,7 +232,7 @@ func TestBulkCanvasUpdate(t *testing.T) {
 	f := testutil.Seed(t, hs.st, store.TypeNodejs)
 	db, _ := hs.st.CreateService(ctx, store.NewService{ProjectID: f.ProjectID, Name: "db", ServiceType: "redis", Branch: "main"})
 	// A second project of the same owner, and another tenant's project.
-	p2, _ := hs.st.CreateProject(ctx, "other", f.UserID)
+	p2, _ := hs.st.CreateProject(ctx, "other", f.UserID, store.PersonalWorkspaceID(f.UserID), store.RoleOwner)
 	sameOwnerOther, _ := hs.st.CreateService(ctx, store.NewService{ProjectID: p2.ID, Name: "o", ServiceType: "redis", Branch: "main"})
 	g := testutil.Seed(t, hs.st, store.TypeNodejs)
 	tok := hs.token(f.UserID)
@@ -363,7 +363,7 @@ func TestAutoLayout(t *testing.T) {
 	}
 
 	u, _ := hs.st.CreateUser(ctx, "empty@x.co", "h", nil)
-	p, _ := hs.st.CreateProject(ctx, "empty", u.ID)
+	p, _ := hs.st.CreateProject(ctx, "empty", u.ID, store.PersonalWorkspaceID(u.ID), store.RoleOwner)
 	rec := hs.do("POST", "/projects/"+p.ID+"/canvas/auto-layout", hs.token(u.ID), nil)
 	expectStatus(t, rec, 200)
 	expectBody(t, rec, `{"services":[]}`)
@@ -428,7 +428,7 @@ func TestCreateConnectionNeverRevealsWhichEndFailed(t *testing.T) {
 	if err := hs.st.SoftDeleteService(ctx, gone.ID); err != nil {
 		t.Fatal(err)
 	}
-	p2, _ := hs.st.CreateProject(ctx, "p2", f.UserID)
+	p2, _ := hs.st.CreateProject(ctx, "p2", f.UserID, store.PersonalWorkspaceID(f.UserID), store.RoleOwner)
 	otherProject, _ := hs.st.CreateService(ctx, store.NewService{ProjectID: p2.ID, Name: "op", ServiceType: "redis", Branch: "main"})
 	g := testutil.Seed(t, hs.st, store.TypeNodejs)
 	tok := hs.token(f.UserID)

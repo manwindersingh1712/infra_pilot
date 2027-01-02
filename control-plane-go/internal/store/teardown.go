@@ -9,7 +9,7 @@ import (
 
 // ServiceAnyState is a service row read without the soft-delete filter. It is
 // for TeardownWorkflow only (the delete is committed before teardown runs);
-// every request path keeps using GetService / GetServiceForOwner, which hide
+// every request path keeps using GetService / GetServiceFor, which hide
 // deleted services. It is deliberately not JSON-tagged: it never leaves the
 // worker.
 type ServiceAnyState struct {

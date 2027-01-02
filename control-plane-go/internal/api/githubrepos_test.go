@@ -172,7 +172,7 @@ func newRepoHarness(t *testing.T, opts ...func(*Deps)) *repoHarness {
 
 func (g *repoHarness) link(userID string, installationID int64) {
 	g.t.Helper()
-	if err := g.st.LinkInstallation(context.Background(), userID, store.GithubInstallation{InstallationID: installationID,
+	if err := g.st.LinkInstallation(context.Background(), userID, store.PersonalWorkspaceID(userID), store.GithubInstallation{InstallationID: installationID,
 		AccountLogin: "acme", AccountType: "Organization", LinkedByGithubUserID: 1, LinkedByLogin: "octo"}); err != nil {
 		g.t.Fatal(err)
 	}
@@ -771,7 +771,7 @@ func TestAutoDeployWithoutLink(t *testing.T) {
 		t.Errorf("on: %+v", got)
 	}
 	// Access removed: it can be turned off, not on.
-	if err := g.st.UnlinkInstallation(context.Background(), f.UserID, 77); err != nil {
+	if err := g.st.UnlinkInstallation(context.Background(), store.PersonalWorkspaceID(f.UserID), 77); err != nil {
 		t.Fatal(err)
 	}
 	if got := patchOK(g, tok, f.ServiceID, map[string]any{"autoDeploy": false}); got.AutoDeploy || got.Github == nil {
@@ -809,7 +809,7 @@ func TestServiceGithubConnected(t *testing.T) {
 	if s := list(); s.Github == nil || s.Github.Connected || s.Github.InstallationID == nil || *s.Github.AccountLogin != "acme" {
 		t.Errorf("suspended: %+v", s.Github)
 	}
-	if err := g.st.UnlinkInstallation(ctx, f.UserID, 77); err != nil {
+	if err := g.st.UnlinkInstallation(ctx, store.PersonalWorkspaceID(f.UserID), 77); err != nil {
 		t.Fatal(err)
 	}
 	if s := list(); s.Github == nil || s.Github.Connected || s.Github.InstallationID != nil || s.Github.AccountLogin != nil || s.Github.RepoID != 1 {
@@ -1103,7 +1103,7 @@ func TestLinkRenamedRepository(t *testing.T) {
 		t.Errorf("relinking rewrote the URL to %s", *got.RepoURL)
 	}
 	// Disconnected, renamed, connected again: the stored id names it.
-	if err := g.st.UnlinkInstallation(context.Background(), f.UserID, 77); err != nil {
+	if err := g.st.UnlinkInstallation(context.Background(), store.PersonalWorkspaceID(f.UserID), 77); err != nil {
 		t.Fatal(err)
 	}
 	g.link(f.UserID, 77)
@@ -1156,9 +1156,9 @@ func TestLinkRacesDisconnect(t *testing.T) {
 			if r.URL.Path != "/repositories/1" {
 				return
 			}
-			_ = g.st.UnlinkInstallation(ctx, f.UserID, 77)
+			_ = g.st.UnlinkInstallation(ctx, store.PersonalWorkspaceID(f.UserID), 77)
 			if handover {
-				_ = g.st.LinkInstallation(ctx, b.UserID, store.GithubInstallation{InstallationID: 77, AccountLogin: "b", AccountType: "User", LinkedByLogin: "b"})
+				_ = g.st.LinkInstallation(ctx, b.UserID, store.PersonalWorkspaceID(b.UserID), store.GithubInstallation{InstallationID: 77, AccountLogin: "b", AccountType: "User", LinkedByLogin: "b"})
 			}
 		})
 		src := map[string]any{"installationId": 77, "repoId": 1}
@@ -1166,7 +1166,7 @@ func TestLinkRacesDisconnect(t *testing.T) {
 		if row, err := g.st.GetService(ctx, f.ServiceID); err != nil || row.GithubRepoID != nil || row.Settings.StartCommand != nil {
 			t.Errorf("handover %t: partial write %+v %v", handover, row, err)
 		}
-		_ = g.st.UnlinkInstallation(ctx, b.UserID, 77)
+		_ = g.st.UnlinkInstallation(ctx, store.PersonalWorkspaceID(b.UserID), 77)
 		g.link(f.UserID, 77)
 		src["branch"] = "main"
 		rec := g.do("POST", "/services", tok, map[string]any{"projectId": f.ProjectID, "github": src})

@@ -309,7 +309,7 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 		if gh.link.checkDefault = repoURL == nil && gh.link.Branch == ""; gh.link.checkDefault {
 			missing = msgDefaultNotInRepo
 		}
-		repo, ok = s.readGithubSource(w, r, *gh.link, func() {
+		repo, ok = s.readGithubSource(w, r, svc.ProjectID, *gh.link, func() {
 			writeSettingsInvalid(w, &settingsInvalid{Field: "branch", Message: missing})
 		})
 		if !ok {
@@ -342,7 +342,7 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 		if err := tx.UpdateServiceSettings(ctx, svc.ID, merged); err != nil {
 			return err
 		}
-		if err := applySource(ctx, tx, userID(r), cur, src, gh, repo); err != nil {
+		if err := applySource(ctx, tx, cur, src, gh, repo); err != nil {
 			return err
 		}
 		// R2-1: a preview of the old settings or source is superseded, and
@@ -361,7 +361,7 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "github_installation_not_found")
 		return
 	case errors.Is(err, store.ErrNotFound):
-		// Deleted between the ownership check and the lock.
+		// Deleted between the access check and the lock.
 		writeError(w, http.StatusNotFound, "service_not_found")
 		return
 	case err != nil:

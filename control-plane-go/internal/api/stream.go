@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,6 +31,9 @@ type StreamConfig struct {
 	// MaxDuration ends a stream after this long with an "end" event; the
 	// client asks for a new ticket and reconnects. Default 1 h.
 	MaxDuration time.Duration
+	// Recheck is how often an open stream checks that its user may still read
+	// the logs. Default 20 s; one that cannot check for maxUnchecked ends.
+	Recheck time.Duration
 	// WriteTimeout is the deadline for each write to a stream. A client that
 	// stops reading is dropped after this long. Default 10 s.
 	WriteTimeout time.Duration
@@ -50,6 +54,9 @@ const (
 	defaultMaxPerDeployment = 20
 	defaultMaxDuration      = time.Hour
 	defaultWriteTimeout     = 10 * time.Second
+	defaultRecheck          = 20 * time.Second
+	recheckTimeout          = 5 * time.Second
+	maxUnchecked            = 35 * time.Second // with the two above, an open stream outlives access by less than a minute
 )
 
 // streamSlots counts open streams per user and per deployment.
@@ -173,9 +180,9 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		invalidTicket(w)
 		return
 	}
-	// Ownership again at redeem time: the service may have been deleted or the
-	// deployment is not this user's after all.
-	owned, err := s.deploymentOwned(r.Context(), id, uid)
+	// Access again at redeem time: the service may have been deleted, or the
+	// user removed from the workspace.
+	owned, err := s.mayReadLogs(r.Context(), id, uid)
 	if err != nil {
 		s.streamFailed(w, r, ticket, err, http.StatusInternalServerError, "internal_error")
 		return
@@ -262,6 +269,9 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	ping := time.NewTicker(beat)
 	defer ping.Stop()
+	recheck := time.NewTicker(cmp.Or(max(s.Stream.Recheck, 0), defaultRecheck))
+	defer recheck.Stop()
+	checked := time.Now()
 	for {
 		select {
 		case <-ctx.Done():
@@ -283,6 +293,19 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 			if send("log", capEntry(e)) != nil {
 				return
 			}
+		case <-recheck.C:
+			checkCtx, cancel := context.WithTimeout(ctx, recheckTimeout)
+			may, err := s.mayReadLogs(checkCtx, id, uid)
+			cancel()
+			if err == nil && may {
+				checked = time.Now()
+				continue
+			}
+			if err != nil && time.Since(checked) < maxUnchecked {
+				continue // the database did not answer; the next round decides
+			}
+			_ = send("end", map[string]string{"reason": "access_removed"})
+			return
 		case <-ping.C:
 			if arm() != nil {
 				return

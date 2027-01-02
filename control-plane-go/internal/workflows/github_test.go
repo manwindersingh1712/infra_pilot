@@ -149,7 +149,7 @@ func (e env) linkRepo(t *testing.T, serviceID string) {
 	if err := pool.QueryRow(ctx, `SELECT p."ownerUserId" FROM "Service" s JOIN "Project" p ON p."id" = s."projectId" WHERE s."id" = $1`, serviceID).Scan(&userID); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.st.LinkInstallation(ctx, userID, store.GithubInstallation{InstallationID: 100, AccountLogin: "example", AccountType: "User"}); err != nil {
+	if err := e.st.LinkInstallation(ctx, userID, store.PersonalWorkspaceID(userID), store.GithubInstallation{InstallationID: 100, AccountLogin: "example", AccountType: "User"}); err != nil {
 		t.Fatal(err)
 	}
 	repo, inst := int64(55), int64(100)
@@ -266,7 +266,7 @@ func TestAccessRevokedNonRetryable(t *testing.T) {
 		"installation removed": {setup: func(t *testing.T, e env, _ *fakeGitHub, _ string) { e.disconnect(t) }},
 		"installation moved to another user": {setup: func(t *testing.T, e env, _ *fakeGitHub, serviceID string) {
 			other := testutil.Seed(t, e.st, store.TypeApp)
-			if _, err := pool.Exec(context.Background(), `UPDATE "GithubInstallation" SET "userId" = $1`, other.UserID); err != nil {
+			if _, err := pool.Exec(context.Background(), `UPDATE "GithubInstallation" SET "workspaceId" = $1`, store.PersonalWorkspaceID(other.UserID)); err != nil {
 				t.Fatal(err)
 			}
 			if svc, err := e.st.GetService(context.Background(), serviceID); err != nil || svc.GithubInstallationID == nil {

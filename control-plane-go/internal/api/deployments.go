@@ -12,7 +12,7 @@ type deploymentAnswer struct {
 	CommitURL *string `json:"commitUrl"`
 }
 
-// listDeployments returns the caller's 50 newest deployments, optionally for
+// listDeployments returns the 50 newest deployments the caller can see, optionally for
 // one service. A serviceId that cannot be a stored id answers like a service
 // with no deployments (never reaches Postgres: NUL bytes and invalid UTF-8
 // would be a 500).
@@ -22,7 +22,7 @@ func (s *Server) listDeployments(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, []store.Deployment{})
 		return
 	}
-	deps, err := s.Store.ListDeploymentsForOwner(r.Context(), userID(r), serviceID)
+	deps, err := s.Store.ListDeploymentsFor(r.Context(), userID(r), serviceID)
 	if err != nil {
 		s.internalError(w, r, err)
 		return

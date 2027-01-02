@@ -22,9 +22,9 @@ import (
 // start the same DeployWorkflow; the workflow decides whether to build.
 //
 // Authorization: DeployWorkflow takes only a deployment id and does no
-// ownership check. The starter is therefore the only way a workflow begins,
+// access check. The starter is therefore the only way a workflow begins,
 // and it must be fed only from OutboxEvent rows written by the
-// ownership-checked API in the same transaction as the Deployment row. It
+// access-checked API in the same transaction as the Deployment row. It
 // never starts a workflow from request input. The Temporal frontend address
 // is equally privileged: tenants must never be able to reach it (loopback or
 // the compose network now, mTLS in production).
@@ -89,7 +89,7 @@ func (s Starter) Start(ctx context.Context, eventType string, payload []byte) er
 		return nil
 	case store.EventDetectRequested:
 		// Plan 4 Task 11 (CTO-3): payload {detectRunId}, written by the
-		// ownership-checked API with the DetectRun row. The workflow reads the
+		// access-checked API with the DetectRun row. The workflow reads the
 		// run's service itself; nothing else from the payload is used.
 		var msg struct {
 			DetectRunID string `json:"detectRunId"`

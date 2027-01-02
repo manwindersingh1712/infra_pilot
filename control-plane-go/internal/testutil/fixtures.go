@@ -24,7 +24,7 @@ func Seed(t *testing.T, st *store.Store, serviceType string) Fixture {
 	if err != nil {
 		t.Fatalf("seed user: %v", err)
 	}
-	p, err := st.CreateProject(ctx, "proj", u.ID)
+	p, err := st.CreateProject(ctx, "proj", u.ID, store.PersonalWorkspaceID(u.ID), store.RoleOwner)
 	if err != nil {
 		t.Fatalf("seed project: %v", err)
 	}

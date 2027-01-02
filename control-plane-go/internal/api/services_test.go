@@ -54,21 +54,21 @@ func TestCreateAndListServices(t *testing.T) {
 		code string
 	}{
 		"branch without repo": {map[string]any{"projectId": f.ProjectID, "name": "api", "branch": "dev"}, "repo_url_required"},
-		"unknown type":     {good(map[string]any{"serviceType": "php"}), "invalid_request"},
-		"bad url":          {good(map[string]any{"repoUrl": "not a url"}), "invalid_repo_url"},
-		"short name":       {good(map[string]any{"name": "a"}), "invalid_request"},
-		"long name":        {good(map[string]any{"name": strings.Repeat("a", 101)}), "invalid_request"},
-		"nul in name":      {good(map[string]any{"name": "ap\u0000i"}), "invalid_request"},
-		"no project":       {map[string]any{"name": "api", "repoUrl": "https://x.y/z"}, "invalid_request"},
-		"file url":         {good(map[string]any{"repoUrl": "file:///etc/passwd"}), "invalid_repo_url"},
-		"ext url":          {good(map[string]any{"repoUrl": "ext::sh -c id"}), "invalid_repo_url"},
-		"ssh url":          {good(map[string]any{"repoUrl": "ssh://git@h/x"}), "invalid_repo_url"},
-		"scp url":          {good(map[string]any{"repoUrl": "git@github.com:x/y.git"}), "invalid_repo_url"},
-		"http url":         {good(map[string]any{"repoUrl": "http://x.y/z"}), "invalid_repo_url"},
-		"no-break space":   {good(map[string]any{"repoUrl": "https://h/x y"}), "invalid_repo_url"},
-		"line separator":   {good(map[string]any{"repoUrl": "https://h/x y"}), "invalid_repo_url"},
-		"fullwidth host":   {good(map[string]any{"repoUrl": "https://ｈost/x"}), "invalid_repo_url"},
-		"nul in url":       {good(map[string]any{"repoUrl": "https://h/x\u0000"}), "invalid_repo_url"},
+		"unknown type":        {good(map[string]any{"serviceType": "php"}), "invalid_request"},
+		"bad url":             {good(map[string]any{"repoUrl": "not a url"}), "invalid_repo_url"},
+		"short name":          {good(map[string]any{"name": "a"}), "invalid_request"},
+		"long name":           {good(map[string]any{"name": strings.Repeat("a", 101)}), "invalid_request"},
+		"nul in name":         {good(map[string]any{"name": "ap\u0000i"}), "invalid_request"},
+		"no project":          {map[string]any{"name": "api", "repoUrl": "https://x.y/z"}, "invalid_request"},
+		"file url":            {good(map[string]any{"repoUrl": "file:///etc/passwd"}), "invalid_repo_url"},
+		"ext url":             {good(map[string]any{"repoUrl": "ext::sh -c id"}), "invalid_repo_url"},
+		"ssh url":             {good(map[string]any{"repoUrl": "ssh://git@h/x"}), "invalid_repo_url"},
+		"scp url":             {good(map[string]any{"repoUrl": "git@github.com:x/y.git"}), "invalid_repo_url"},
+		"http url":            {good(map[string]any{"repoUrl": "http://x.y/z"}), "invalid_repo_url"},
+		"no-break space":      {good(map[string]any{"repoUrl": "https://h/x y"}), "invalid_repo_url"},
+		"line separator":      {good(map[string]any{"repoUrl": "https://h/x y"}), "invalid_repo_url"},
+		"fullwidth host":      {good(map[string]any{"repoUrl": "https://ｈost/x"}), "invalid_repo_url"},
+		"nul in url":          {good(map[string]any{"repoUrl": "https://h/x\u0000"}), "invalid_repo_url"},
 		// CTO-4 (Task 6a): literal IPs and localhost names, no DNS in the API.
 		"loopback v4 host":       {good(map[string]any{"repoUrl": "https://127.0.0.1/x.git"}), "invalid_repo_url"},
 		"loopback v6 host":       {good(map[string]any{"repoUrl": "https://[::1]/x.git"}), "invalid_repo_url"},
@@ -886,7 +886,7 @@ func (a *afterOwnerLookup) TraceQueryEnd(_ context.Context, _ *pgx.Conn, d pgx.T
 	}
 }
 
-// STAFF-4c: a delete that lands between the ownership check and the write is a
+// STAFF-4c: a delete that lands between the access check and the write is a
 // plain 404 and leaves nothing behind.
 func TestDeployRacingADeleteIs404(t *testing.T) {
 	var id string

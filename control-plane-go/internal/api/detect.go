@@ -36,7 +36,7 @@ func userLimited(l *ipLimiter, next http.HandlerFunc) http.HandlerFunc {
 // creates the service's unfinished run (store.CreateDetectRun) and, only
 // when it created one, writes the detect.requested outbox event (payload:
 // the run ID). Answers 202 {id, status}: queued for a new run, the existing
-// run's status (queued or running) otherwise. The ownership
+// run's status (queued or running) otherwise. The access
 // check comes first (SEC-3).
 func (s *Server) startDetect(w http.ResponseWriter, r *http.Request) {
 	svc, ok := s.ownedService(w, r)
@@ -89,7 +89,7 @@ func existingRunStatus(ctx context.Context, tx *store.Store, id string) (string,
 	return run.Status, nil
 }
 
-// getDetect is GET /services/{id}/detect/{runId}. Another user's service or
+// getDetect is GET /services/{id}/detect/{runId}. A stranger's service or
 // run, a run of another service and a missing one all answer 404. A run
 // still unfinished after store.DetectRunStale (a dead outbox event, a worker
 // down, a timed-out workflow) is answered as failed / detect_timeout.
@@ -103,7 +103,7 @@ func (s *Server) getDetect(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "detect_run_not_found")
 		return
 	}
-	run, err := s.Store.GetDetectRunForOwner(r.Context(), userID(r), svc.ID, runID)
+	run, err := s.Store.GetDetectRunFor(r.Context(), userID(r), svc.ID, runID)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "detect_run_not_found")
 		return

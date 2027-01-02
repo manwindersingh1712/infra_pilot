@@ -135,14 +135,14 @@ func (s *Store) PendingDetectRun(ctx context.Context, serviceID string, maxAge t
 		serviceID, maxAge.Milliseconds()))
 }
 
-// GetDetectRunForOwner returns run runID of service serviceID when the
-// service is live and in a project owned by userID; ErrNotFound otherwise.
-func (s *Store) GetDetectRunForOwner(ctx context.Context, userID, serviceID, runID string) (DetectRun, error) {
+// GetDetectRunFor returns run runID of service serviceID when the service is
+// live and in a project the user can see; ErrNotFound otherwise.
+func (s *Store) GetDetectRunFor(ctx context.Context, userID, serviceID, runID string) (DetectRun, error) {
 	return scanDetectRun(s.db.QueryRow(ctx,
 		`SELECT `+detectRunCols+` FROM "DetectRun"
 		 WHERE "id" = $1 AND "serviceId" = $2 AND "serviceId" IN (
-		     SELECT s."id" FROM "Service" s JOIN "Project" p ON p."id" = s."projectId"
-		     WHERE p."ownerUserId" = $3 AND s."deletedAt" IS NULL)`,
+		     SELECT s."id" FROM "Service" s
+		     WHERE s."projectId" IN `+projectsOf("$3")+` AND s."deletedAt" IS NULL)`,
 		runID, serviceID, userID))
 }
 

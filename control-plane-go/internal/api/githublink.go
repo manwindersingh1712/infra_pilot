@@ -99,7 +99,7 @@ var errInstallationGone = errors.New("installation disconnected meanwhile")
 // settings PATCH. cur is the service, locked in tx; repo is what GitHub said
 // about gh.link, read before the lock. Changing the URL to another repository
 // unlinks the service.
-func applySource(ctx context.Context, tx *store.Store, uid string, cur store.Service, src sourcePatch, gh githubPatch, repo github.Repo) error {
+func applySource(ctx context.Context, tx *store.Store, cur store.Service, src sourcePatch, gh githubPatch, repo github.Repo) error {
 	repoURL, branch := cur.RepoURL, cur.Branch
 	if src.repoURL != nil {
 		repoURL = src.repoURL
@@ -151,7 +151,7 @@ func applySource(ctx context.Context, tx *store.Store, uid string, cur store.Ser
 		return nil
 	}
 	if instID != nil {
-		switch _, err := tx.InstallationForUser(ctx, uid, *instID); {
+		switch _, err := tx.InstallationForProject(ctx, cur.ProjectID, *instID); {
 		case errors.Is(err, store.ErrNotFound) && gh.link != nil:
 			return errInstallationGone
 		case errors.Is(err, store.ErrNotFound):

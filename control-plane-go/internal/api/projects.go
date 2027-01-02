@@ -1,14 +1,11 @@
 package api
 
 import (
-	"errors"
 	"net/http"
 	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	"infrapilot/internal/store"
 )
 
 const maxProjectNameRunes = 100
@@ -51,7 +48,8 @@ func cleanName(raw string) (string, bool) {
 
 func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Name string `json:"name"`
+		Name        string  `json:"name"`
+		WorkspaceID *string `json:"workspaceId"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeDecodeError(w, err, "invalid_request")
@@ -62,21 +60,27 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
-	p, err := s.Store.CreateProject(r.Context(), name, userID(r))
-	if errors.Is(err, store.ErrNoSuchUser) {
-		// A validly signed token for a user that no longer exists.
-		writeError(w, http.StatusUnauthorized, "unauthorized")
+	ws, ok := s.workspaceOr404(w, r, body.WorkspaceID)
+	if !ok {
 		return
 	}
-	if err != nil {
-		s.internalError(w, r, err)
+	p, err := s.Store.CreateProject(r.Context(), name, userID(r), ws.ID, requiredRole(r))
+	if s.refused(w, r, err, "workspace_not_found") {
 		return
 	}
 	writeJSON(w, http.StatusOK, p)
 }
 
+// listProjects lists one workspace's projects with ?workspaceId=, otherwise
+// those of every workspace the caller is a member of.
 func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
-	ps, err := s.Store.ListProjects(r.Context(), userID(r))
+	id := r.URL.Query().Get("workspaceId")
+	if id != "" {
+		if _, ok := s.workspaceOr404(w, r, &id); !ok {
+			return
+		}
+	}
+	ps, err := s.Store.ListProjects(r.Context(), userID(r), id)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -84,21 +88,16 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, ps)
 }
 
-// getProject answers 404 for a missing project and for one owned by someone
-// else, so ids cannot be probed.
+// getProject answers 404 for a missing project and for one of a workspace the
+// caller is no member of, so ids cannot be probed.
 func (s *Server) getProject(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(r)
 	if !ok {
 		writeError(w, http.StatusNotFound, "Project not found")
 		return
 	}
-	p, err := s.Store.GetProjectForOwner(r.Context(), id, userID(r))
-	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "Project not found")
-		return
-	}
-	if err != nil {
-		s.internalError(w, r, err)
+	p, err := s.Store.GetProjectFor(r.Context(), id, userID(r), requiredRole(r))
+	if s.refused(w, r, err, "Project not found") {
 		return
 	}
 	writeJSON(w, http.StatusOK, p)

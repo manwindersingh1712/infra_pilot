@@ -278,8 +278,8 @@ func parseWebhook(event string, body []byte) (installationID int64, work webhook
 }
 
 // pushWork queues a deployment of the push's commit for every service the
-// installation's user linked to the branch with auto-deploy on. Another
-// user's or an unlinked service is never written to (CTO-4).
+// installation's workspace linked to the branch with auto-deploy on. Another
+// workspace's or an unlinked service is never written to (CTO-4).
 func pushWork(p github.PushEvent, branch string) webhookWork {
 	skip := github.SkipDeploy(p.HeadCommit.Message)
 	return func(ctx context.Context, tx *store.Store, arrived time.Time) (webhookResult, error) {
@@ -293,7 +293,7 @@ func pushWork(p github.PushEvent, branch string) webhookWork {
 		}
 		for _, t := range targets {
 			if t.ServiceType != store.TypeApp || t.InstallationID == nil || *t.InstallationID != p.Installation.ID ||
-				t.InstallationOwner == nil || *t.InstallationOwner != t.OwnerUserID {
+				!t.SameWorkspace {
 				continue
 			}
 			lp := store.LastPush{Sha: p.After, Outcome: store.PushSkippedCI, At: arrived}

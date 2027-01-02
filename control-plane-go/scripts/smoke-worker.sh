@@ -196,7 +196,9 @@ step "seeding a managed redis service with two deployments"
 psql_q <<SQL >/dev/null
 BEGIN;
 INSERT INTO "User" (id, email, password) VALUES ('$USER_ID', '$USER_ID@smoke.invalid', 'x');
-INSERT INTO "Project" (id, name, "ownerUserId") VALUES ('$PROJECT_ID', 'smoke', '$USER_ID');
+INSERT INTO "Workspace" (id, name, personal) VALUES ('ws_$USER_ID', 'Personal', true);
+INSERT INTO "WorkspaceMember" ("workspaceId", "userId", role) VALUES ('ws_$USER_ID', '$USER_ID', 'owner');
+INSERT INTO "Project" (id, name, "ownerUserId", "workspaceId") VALUES ('$PROJECT_ID', 'smoke', '$USER_ID', 'ws_$USER_ID');
 INSERT INTO "Service" (id, "projectId", name, slug, "serviceType") VALUES ('$SERVICE_ID', '$PROJECT_ID', 'smoke-redis', 'smoke-redis', 'redis');
 INSERT INTO "Deployment" (id, "serviceId", "commitSha", "updatedAt") VALUES ('$DEP1', '$SERVICE_ID', 'latest', now());
 INSERT INTO "Deployment" (id, "serviceId", "commitSha", "updatedAt") VALUES ('$DEP2', '$SERVICE_ID', 'latest', now());

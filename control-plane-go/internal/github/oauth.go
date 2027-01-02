@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -159,6 +160,48 @@ func (a *App) UserInstallations(ctx context.Context, userTok Token) ([]UserInsta
 	return list, nil
 }
 
+// ErrOrgUnreadable: GitHub does not let the App read whether the user is an
+// administrator of the organisation. The App lacks the organisation permission
+// "Members: read", the organisation has not approved it yet, or it blocks the
+// App.
+var ErrOrgUnreadable = errors.New("organisation membership not readable")
+
+// OrgAdmin reports whether the user is an active administrator of the
+// organisation (login, and its id, so that a login that changed hands does not
+// count). GitHub: GET /user/memberships/orgs/{org} with a user token, needs the
+// organisation permission "Members" (read); state is "active" or "pending",
+// role "admin", "member" or "billing_manager"; 404 for somebody who is not
+// affiliated, 403 when the App may not ask (ErrOrgUnreadable).
+func (a *App) OrgAdmin(ctx context.Context, userTok Token, login string, orgID int64) (bool, error) {
+	if !orgLoginRe.MatchString(login) || orgID <= 0 {
+		return false, nil
+	}
+	var out struct {
+		State        string `json:"state"`
+		Role         string `json:"role"`
+		Organization struct {
+			ID int64 `json:"id"`
+		} `json:"organization"`
+	}
+	_, err := a.do(ctx, call{op: "get organization membership", method: http.MethodGet, path: "/user/memberships/orgs/" + login,
+		want: http.StatusOK, token: userTok.Value(), out: &out})
+	if ae := (*AccessError)(nil); errors.As(err, &ae) {
+		switch ae.Status {
+		case http.StatusNotFound:
+			return false, nil
+		case http.StatusForbidden:
+			return false, ErrOrgUnreadable
+		}
+	}
+	if err != nil {
+		return false, err
+	}
+	return out.State == "active" && out.Role == "admin" && out.Organization.ID == orgID, nil
+}
+
+// orgLoginRe keeps a login from changing the request's path.
+var orgLoginRe = regexp.MustCompile(`\A[A-Za-z0-9_-]{1,100}\z`)
+
 // ErrStateInvalid covers every refused state: malformed, tampered or expired.
 var ErrStateInvalid = errors.New("github state invalid")
 
@@ -166,7 +209,7 @@ const (
 	stateVersion  = "v1"
 	stateTTL      = 10 * time.Minute
 	minStateKey   = 32
-	statePartsLen = 5 // version, user id, nonce, expiry, MAC
+	statePartsLen = 5 // version, subject, nonce, expiry, MAC
 )
 
 func stateMAC(key []byte, payload string) string {
@@ -175,17 +218,17 @@ func stateMAC(key []byte, payload string) string {
 	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }
 
-// NewState binds an OAuth round trip to one user for 10 minutes:
-// v1.<userID>.<nonce>.<unix expiry>.<HMAC-SHA256>. The caller consumes the
-// nonce once. userID and nonce must be non-empty and hold no dot, and key at
+// NewState binds an OAuth round trip to one subject (who it is for and what
+// for) for 10 minutes: v1.<subject>.<nonce>.<unix expiry>.<HMAC-SHA256>. The
+// caller consumes the nonce once. subject and nonce must be non-empty and hold no dot, and key at
 // least 32 bytes; otherwise ParseState refuses the result.
-func NewState(key []byte, userID, nonce string, now time.Time) string {
-	payload := strings.Join([]string{stateVersion, userID, nonce, strconv.FormatInt(now.Add(stateTTL).Unix(), 10)}, ".")
+func NewState(key []byte, subject, nonce string, now time.Time) string {
+	payload := strings.Join([]string{stateVersion, subject, nonce, strconv.FormatInt(now.Add(stateTTL).Unix(), 10)}, ".")
 	return payload + "." + stateMAC(key, payload)
 }
 
 // ParseState checks the MAC (constant time) and the expiry.
-func ParseState(key []byte, s string, now time.Time) (userID, nonce string, err error) {
+func ParseState(key []byte, s string, now time.Time) (subject, nonce string, err error) {
 	p := strings.Split(s, ".")
 	if len(key) < minStateKey || len(p) != statePartsLen || p[0] != stateVersion || p[1] == "" || p[2] == "" {
 		return "", "", ErrStateInvalid

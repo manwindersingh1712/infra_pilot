@@ -21,7 +21,7 @@ var errDryRun = errors.New("convert: dry run")
 // proposal without writing. It never redeploys.
 //
 // Answers 200 {service, proposal: {settings, changes}, applied}; 404
-// service_not_found (another user's, deleted or malformed) or
+// service_not_found (a stranger's, deleted or malformed) or
 // detect_run_not_found; 409 convert_not_applicable, detect_not_done or
 // detect_stale; 400 invalid_request, invalid_port_variable or
 // invalid_settings (with the field).

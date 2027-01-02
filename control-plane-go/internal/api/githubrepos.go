@@ -51,28 +51,17 @@ func pageParam(w http.ResponseWriter, r *http.Request) (int, bool) {
 	return page, true
 }
 
-// ownedInstallation reports whether the installation is linked to the caller;
-// otherwise it answers 404. Nothing is asked of GitHub before it.
-func (s *Server) ownedInstallation(w http.ResponseWriter, r *http.Request, id int64) bool {
-	_, err := s.Store.InstallationForUser(r.Context(), userID(r), id)
-	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "github_installation_not_found")
-		return false
-	}
-	if err != nil {
-		s.internalError(w, r, err)
-		return false
-	}
-	return true
-}
-
+// installationParam is ?installationId= when the caller's role in its
+// workspace allows the route; otherwise it answers 404 or 403. Nothing is asked
+// of GitHub before it.
 func (s *Server) installationParam(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	id, ok := positiveID(r.URL.Query().Get("installationId"))
 	if !ok {
 		writeError(w, http.StatusNotFound, "github_installation_not_found")
 		return 0, false
 	}
-	return id, s.ownedInstallation(w, r, id)
+	_, err := s.Store.InstallationFor(r.Context(), userID(r), id, requiredRole(r))
+	return id, !s.refused(w, r, err, "github_installation_not_found")
 }
 
 // tokenRefused is GitHub's 401 to an installation token. A refused App is an
@@ -259,7 +248,7 @@ func (s *Server) listGithubBranches(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// githubSource names a repository of one of the caller's installations.
+// githubSource names a repository of one of the workspace's installations.
 type githubSource struct {
 	InstallationID int64  `json:"installationId"`
 	RepoID         int64  `json:"repoId"`
@@ -273,8 +262,11 @@ var errBranchNotFound = errors.New("no such branch")
 // readGithubSource reads the repository a service is about to be linked to
 // and checks that src.Branch, or the default branch when that will be used,
 // exists. Otherwise it answers: 404,
-// 409 or 503 like the lists, and a missing branch through badBranch.
-func (s *Server) readGithubSource(w http.ResponseWriter, r *http.Request, src githubSource, badBranch func()) (github.Repo, bool) {
+// 409 or 503 like the lists, and a missing branch through badBranch. The caller
+// has checked access to the project. The installation must be of the project's
+// workspace: one the user holds elsewhere would bring that workspace's
+// repositories to people who have no access to them.
+func (s *Server) readGithubSource(w http.ResponseWriter, r *http.Request, projectID string, src githubSource, badBranch func()) (github.Repo, bool) {
 	if s.GitHub == nil {
 		writeError(w, http.StatusNotFound, "github_not_configured")
 		return github.Repo{}, false
@@ -283,7 +275,7 @@ func (s *Server) readGithubSource(w http.ResponseWriter, r *http.Request, src gi
 		writeRetryAfter(w, wait)
 		return github.Repo{}, false
 	}
-	if !s.ownedInstallation(w, r, src.InstallationID) {
+	if _, err := s.Store.InstallationForProject(r.Context(), projectID, src.InstallationID); s.refused(w, r, err, "github_installation_not_found") {
 		return github.Repo{}, false
 	}
 	repo, err := s.fetchGithubSource(r.Context(), src)
@@ -403,17 +395,20 @@ type serviceAnswer struct {
 	Github *serviceGithub `json:"github"`
 }
 
-// serviceAnswers prepares services the caller owns. It reads the caller's
+// serviceAnswers prepares services the caller may see. It reads their
 // installations once, and only when one of the services is linked.
 func (s *Server) serviceAnswers(r *http.Request, svcs ...store.Service) ([]serviceAnswer, error) {
-	byID := map[int64]store.GithubInstallation{}
-	if slices.ContainsFunc(svcs, func(v store.Service) bool { return v.GithubRepoID != nil }) {
-		list, err := s.Store.ListInstallationsForUser(r.Context(), userID(r))
-		if err != nil {
-			return nil, err
+	var linked []string
+	for _, v := range svcs {
+		if v.GithubInstallationID != nil {
+			linked = append(linked, v.ID)
 		}
-		for _, i := range list {
-			byID[i.InstallationID] = i
+	}
+	var installations map[string]store.GithubInstallation
+	if len(linked) > 0 {
+		var err error
+		if installations, err = s.Store.ServiceInstallations(r.Context(), linked); err != nil {
+			return nil, err
 		}
 	}
 	out := make([]serviceAnswer, 0, len(svcs))
@@ -424,11 +419,9 @@ func (s *Server) serviceAnswers(r *http.Request, svcs ...store.Service) ([]servi
 			if v.RepoURL != nil {
 				a.Github.FullName, _ = githubRepoName(*v.RepoURL)
 			}
-			if v.GithubInstallationID != nil {
-				if i, ok := byID[*v.GithubInstallationID]; ok {
-					a.Github.InstallationID, a.Github.AccountLogin = &i.InstallationID, &i.AccountLogin
-					a.Github.Connected = i.SuspendedAt == nil
-				}
+			if i, ok := installations[v.ID]; ok {
+				a.Github.InstallationID, a.Github.AccountLogin = &i.InstallationID, &i.AccountLogin
+				a.Github.Connected = i.SuspendedAt == nil
 			}
 		}
 		out = append(out, a)

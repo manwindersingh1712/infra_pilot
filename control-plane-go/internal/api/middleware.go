@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"regexp"
 	"slices"
@@ -25,9 +26,14 @@ func requestID(r *http.Request) string {
 	return id
 }
 
-// private requires a valid Bearer access token.
+// private requires a valid Bearer access token, and a route that routeRoles
+// knows: one that is missing there is closed.
 func (s *Server) private(next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, known := routeRoles[r.Pattern]; !known {
+			s.internalError(w, r, errors.New("route without a role: "+r.Pattern))
+			return
+		}
 		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "unauthorized")

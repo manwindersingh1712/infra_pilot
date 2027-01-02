@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"infrapilot/internal/github"
@@ -40,8 +41,8 @@ type GitHub struct {
 	StateKey     []byte `json:"-"` // signs the OAuth state, 32 bytes or more
 	// WebhookSecret verifies POST /webhooks/github; empty verifies nothing.
 	WebhookSecret []byte `json:"-"`
-	// States holds the one-time nonces of the OAuth state (value: the user
-	// id). Never the stream ticket store (Q2).
+	// States holds the one-time nonces of the OAuth state (value: its
+	// subject, connectSubject). Never the stream ticket store (Q2).
 	States Tickets
 
 	connectTimeout time.Duration // 0 means githubConnectTimeout; tests shorten it
@@ -72,7 +73,11 @@ type githubInstallation struct {
 }
 
 type githubStatusBody struct {
-	Configured    bool                 `json:"configured"`
+	Configured  bool   `json:"configured"`
+	WorkspaceID string `json:"workspaceId"`
+	// CanManage: the caller may connect and disconnect here. The two links
+	// are empty otherwise.
+	CanManage     bool                 `json:"canManage"`
 	InstallURL    string               `json:"installUrl"`
 	AuthorizeURL  string               `json:"authorizeUrl"`
 	Installations []githubInstallation `json:"installations"`
@@ -89,12 +94,21 @@ func manageURL(i store.GithubInstallation) string {
 	return "https://github.com/settings/installations/" + id
 }
 
-// githubStatus is GET /github/status: the caller's installations and the two
-// links that start a connect. Every call mints a fresh one-time state, which
-// both links carry; authorizeUrl is for an install that began on GitHub and
-// so came back without a state (Q4).
+// githubStatus is GET /github/status?workspaceId=: the workspace's
+// installations (the personal one's without workspaceId) and, for an admin, the
+// two links that start a connect there. Every such call mints a fresh one-time
+// state, which both links carry; authorizeUrl is for an install that began on
+// GitHub and so came back without a state (Q4).
 func (s *Server) githubStatus(w http.ResponseWriter, r *http.Request) {
-	out, err := s.newGitHubStatus(r.Context(), userID(r))
+	var id *string
+	if v := r.URL.Query().Get("workspaceId"); v != "" {
+		id = &v
+	}
+	ws, ok := s.workspaceOr404(w, r, id)
+	if !ok {
+		return
+	}
+	out, err := s.newGitHubStatus(r.Context(), userID(r), ws)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -102,8 +116,8 @@ func (s *Server) githubStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (s *Server) newGitHubStatus(ctx context.Context, uid string) (githubStatusBody, error) {
-	rows, err := s.Store.ListInstallationsForUser(ctx, uid)
+func (s *Server) newGitHubStatus(ctx context.Context, uid string, ws store.Workspace) (githubStatusBody, error) {
+	rows, err := s.Store.ListInstallations(ctx, ws.ID)
 	if err != nil {
 		return githubStatusBody{}, err
 	}
@@ -111,18 +125,23 @@ func (s *Server) newGitHubStatus(ctx context.Context, uid string) (githubStatusB
 	if err != nil {
 		return githubStatusBody{}, err
 	}
-	nonce, err := s.GitHub.States.Issue(ctx, uid)
-	if err != nil {
-		return githubStatusBody{}, err
-	}
-	state := github.NewState(s.GitHub.StateKey, uid, nonce, time.Now())
 	out := githubStatusBody{
-		Configured: true,
-		InstallURL: "https://github.com/apps/" + s.GitHub.Slug + "/installations/new?" + url.Values{"state": {state}}.Encode(),
-		// No redirect_uri: GitHub then uses the App's registered callback.
-		AuthorizeURL:  s.GitHub.authorizeURL(state, nil),
+		Configured:    true,
+		WorkspaceID:   ws.ID,
+		CanManage:     ws.Role.AtLeast(connectRole),
 		SignInLogin:   signIn,
 		Installations: make([]githubInstallation, 0, len(rows)),
+	}
+	if out.CanManage {
+		subject := connectSubject(uid, ws.ID)
+		nonce, err := s.GitHub.States.Issue(ctx, subject)
+		if err != nil {
+			return githubStatusBody{}, err
+		}
+		state := github.NewState(s.GitHub.StateKey, subject, nonce, time.Now())
+		out.InstallURL = "https://github.com/apps/" + s.GitHub.Slug + "/installations/new?" + url.Values{"state": {state}}.Encode()
+		// No redirect_uri: GitHub then uses the App's registered callback.
+		out.AuthorizeURL = s.GitHub.authorizeURL(state, nil)
 	}
 	for _, i := range rows {
 		out.Installations = append(out.Installations, githubInstallation{
@@ -139,19 +158,29 @@ func (g *GitHub) authorizeURL(state string, more url.Values) string {
 	return "https://github.com/login/oauth/authorize?" + q.Encode()
 }
 
-// redeemGitHubState reports whether state was issued to the caller and is
-// unused, and uses it up. A state of another user is refused before its
-// nonce is touched.
-func (s *Server) redeemGitHubState(ctx context.Context, uid, state string) (bool, error) {
-	owner, nonce, err := github.ParseState(s.GitHub.StateKey, state, time.Now())
-	if err != nil || owner != uid {
-		return false, nil
+// connectRole connects and disconnects GitHub.
+const connectRole = store.RoleAdmin
+
+// connectSubject is who and what a connect's state is for. Ids hold no colon.
+func connectSubject(uid, workspaceID string) string { return "connect:" + uid + ":" + workspaceID }
+
+// redeemGitHubState returns the workspace that state was issued to the caller
+// for, and uses it up; "" when it is not the caller's or not unused. A state of
+// another user is refused before its nonce is touched.
+func (s *Server) redeemGitHubState(ctx context.Context, uid, state string) (workspaceID string, err error) {
+	subject, nonce, err := github.ParseState(s.GitHub.StateKey, state, time.Now())
+	if err != nil {
+		return "", nil
+	}
+	workspaceID, mine := strings.CutPrefix(subject, connectSubject(uid, ""))
+	if !mine || !idShape.MatchString(workspaceID) {
+		return "", nil
 	}
 	bound, err := s.GitHub.States.Redeem(ctx, nonce)
-	if errors.Is(err, tickets.ErrInvalid) {
-		return false, nil
+	if errors.Is(err, tickets.ErrInvalid) || err == nil && bound != subject {
+		return "", nil
 	}
-	return err == nil && bound == uid, err
+	return workspaceID, err
 }
 
 // connectBody is the answer of a connect: the status after it and what it did
@@ -170,35 +199,54 @@ type skippedInstallation struct {
 
 // Why a connect without installationId did not link an installation.
 const (
-	skipLinkedElsewhere = "linked_elsewhere"    // another Infra Pilot user holds it
-	skipDisconnected    = "disconnected"        // this user removed it; naming its id restores it
+	skipLinkedElsewhere = "linked_elsewhere"    // another workspace holds it
+	skipDisconnected    = "disconnected"        // it was removed from this workspace; naming its id restores it
 	skipNotOwner        = "not_account_owner"   // someone else's personal account
 	skipUnsupported     = "unsupported_account" // neither a user nor an organisation
+	skipNotOrgAdmin     = "not_org_admin"       // the GitHub user is no administrator of the organisation
+	skipOrgUnreadable   = "org_unreadable"      // GitHub does not let the App ask: github.ErrOrgUnreadable
 )
 
-// linkRefusal is why GitHub user ghUserID may not link i, or "". GitHub lists
-// an installation to everyone who can read one of its repositories, so a
-// personal account must be the user's own. An organisation is accepted from
-// anyone who sees it: the App is private to the operator's account (T3-1).
-func linkRefusal(i github.UserInstallation, ghUserID int64) string {
+// Sentences for the refusals the user can do something about, in the answer of
+// a connect that names an installation.
+var linkRefusalText = map[string]string{
+	skipNotOrgAdmin:   "Only an administrator of this GitHub organisation can connect it.",
+	skipOrgUnreadable: "Infra Pilot cannot check whether you administer this GitHub organisation. Its GitHub App needs the organisation permission \"Members: read\", and the organisation must approve it.",
+}
+
+// linkRefusal is why the GitHub user may not link i, or "". GitHub lists an
+// installation to everyone who can read one of its repositories, so seeing it
+// proves nothing: a personal account must be the user's own, and an
+// organisation needs one of its administrators.
+func (s *Server) linkRefusal(ctx context.Context, f foundInstallations, i github.UserInstallation) (string, error) {
 	switch i.AccountType {
 	case "User":
-		if i.AccountID != ghUserID {
-			return skipNotOwner
+		if i.AccountID != f.userID {
+			return skipNotOwner, nil
 		}
-		return ""
+		return "", nil
 	case "Organization":
-		return ""
+		admin, err := s.GitHub.App.OrgAdmin(ctx, f.token, i.AccountLogin, i.AccountID)
+		switch {
+		case errors.Is(err, github.ErrOrgUnreadable):
+			return skipOrgUnreadable, nil
+		case err != nil:
+			return "", err
+		case !admin:
+			return skipNotOrgAdmin, nil
+		}
+		return "", nil
 	}
-	return skipUnsupported
+	return skipUnsupported, nil
 }
 
 // connectGitHub is POST /github/installations {code, state, installationId?},
 // sent by the callback page. It proves with the code which installations the
 // caller's GitHub user can access, then links installationId, or without it
-// every one it may (Q4), listing the others as skipped. The user token lives
-// in this handler only (CTO-2). GitHub is read first, so its failure links
-// nothing.
+// every one it may (Q4), listing the others as skipped. The workspace is the
+// one the state was made for. What that workspace holds already is refreshed,
+// without asking again who may link it. The user token lives in this handler
+// only (CTO-2). GitHub is read first, so its failure links nothing.
 func (s *Server) connectGitHub(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Code           string `json:"code"`
@@ -219,13 +267,23 @@ func (s *Server) connectGitHub(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, uid := r.Context(), userID(r)
-	ok, err := s.redeemGitHubState(ctx, uid, body.State)
+	wsID, err := s.redeemGitHubState(ctx, uid, body.State)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
 	}
-	if !ok {
+	if wsID == "" {
 		writeError(w, http.StatusBadRequest, "github_state_invalid")
+		return
+	}
+	// The role may have changed since the state was made.
+	ws, ok := s.workspaceOr404(w, r, &wsID)
+	if !ok {
+		return
+	}
+	held, err := s.Store.ListInstallations(ctx, ws.ID)
+	if err != nil {
+		s.internalError(w, r, err)
 		return
 	}
 
@@ -240,35 +298,61 @@ func (s *Server) connectGitHub(w http.ResponseWriter, r *http.Request) {
 	var removed []int64
 	if byID {
 		i := slices.IndexFunc(found.list, func(i github.UserInstallation) bool { return i.ID == *body.InstallationID })
-		if i < 0 || linkRefusal(found.list[i], found.userID) != "" {
+		if i < 0 {
 			writeError(w, http.StatusForbidden, "github_installation_forbidden")
 			return
 		}
 		found.list = found.list[i : i+1]
-	} else if removed, err = s.Store.RemovedInstallationIDs(ctx, uid); err != nil {
+	} else if removed, err = s.Store.RemovedInstallationIDs(ctx, ws.ID); err != nil {
 		s.internalError(w, r, err)
 		return
+	}
+	isHeld := func(id int64) bool {
+		return slices.ContainsFunc(held, func(h store.GithubInstallation) bool { return h.InstallationID == id })
+	}
+	refusals := map[int64]string{}
+	for _, i := range found.list {
+		if isHeld(i.ID) {
+			continue
+		}
+		reason := skipDisconnected
+		if !slices.Contains(removed, i.ID) {
+			if reason, err = s.linkRefusal(ghCtx, found, i); err != nil {
+				s.githubError(w, r, err)
+				return
+			}
+		}
+		if reason == "" {
+			continue
+		}
+		if byID {
+			answer := map[string]string{"error": "github_installation_forbidden"}
+			if text := linkRefusalText[reason]; text != "" {
+				answer["reason"], answer["message"] = reason, text
+			}
+			writeJSON(w, http.StatusForbidden, answer)
+			return
+		}
+		refusals[i.ID] = reason
 	}
 
 	out := connectBody{Linked: []int64{}, Skipped: []skippedInstallation{}}
 	for _, i := range found.list {
-		reason := linkRefusal(i, found.userID)
-		if reason == "" && slices.Contains(removed, i.ID) {
-			reason = skipDisconnected
-		}
+		reason := refusals[i.ID]
 		if reason == "" {
-			err := s.linkInstallation(ctx, uid, found, i)
+			err := s.linkInstallation(ctx, uid, ws.ID, found, i, isHeld(i.ID))
 			switch {
+			case errors.Is(err, errNoLongerHeld) && byID:
+				writeError(w, http.StatusForbidden, "github_installation_forbidden")
+				return
+			case errors.Is(err, errNoLongerHeld):
+				reason = skipDisconnected
 			case errors.Is(err, store.ErrInstallationLinked) && byID:
 				writeError(w, http.StatusConflict, "github_installation_linked")
 				return
 			case errors.Is(err, store.ErrInstallationLinked):
 				reason = skipLinkedElsewhere
-			case errors.Is(err, store.ErrNoSuchUser):
-				writeError(w, http.StatusUnauthorized, "unauthorized")
-				return
-			case err != nil:
-				s.internalError(w, r, err)
+			case s.refused(w, r, err, "workspace_not_found"):
 				return
 			}
 		}
@@ -278,17 +362,19 @@ func (s *Server) connectGitHub(w http.ResponseWriter, r *http.Request) {
 		}
 		out.Linked = append(out.Linked, i.ID)
 		s.githubTokens.Invalidate(i.ID) // the user may come from changing its repositories
-		s.Log.Info("github installation linked", "userId", uid, "installationId", i.ID, "requestId", requestID(r))
+		s.Log.Info("github installation linked", "userId", uid, "workspaceId", ws.ID, "installationId", i.ID, "requestId", requestID(r))
 	}
-	if out.githubStatusBody, err = s.newGitHubStatus(ctx, uid); err != nil {
+	if out.githubStatusBody, err = s.newGitHubStatus(ctx, uid, ws); err != nil {
 		s.internalError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
-// foundInstallations is what one GitHub user can access.
+// foundInstallations is what one GitHub user can access, and the token that
+// showed it. It lives in connectGitHub only.
 type foundInstallations struct {
+	token  github.Token
 	userID int64
 	login  string
 	list   []github.UserInstallation
@@ -302,6 +388,7 @@ func (s *Server) visibleInstallations(ctx context.Context, code string) (f found
 	if err != nil {
 		return f, err
 	}
+	f.token = tok
 	if f.userID, f.login, err = gh.App.User(ctx, tok); err != nil {
 		return f, err
 	}
@@ -309,14 +396,30 @@ func (s *Server) visibleInstallations(ctx context.Context, code string) (f found
 	return f, err
 }
 
-// linkInstallation links i to the user. LinkInstallation clears suspendedAt,
-// so a suspended installation is marked again in the same transaction.
-func (s *Server) linkInstallation(ctx context.Context, uid string, by foundInstallations, i github.UserInstallation) error {
-	return s.Store.InTx(ctx, func(tx *store.Store) error {
-		err := tx.LinkInstallation(ctx, uid, store.GithubInstallation{
+var errNoLongerHeld = errors.New("installation disconnected meanwhile")
+
+// linkInstallation links i to the workspace, or refreshes one it holds: that
+// nobody was asked about, so it must not link one that was disconnected
+// meanwhile. The caller's role is read again under the workspace's lock.
+// LinkInstallation clears suspendedAt, so a suspended installation is marked
+// again in the same transaction.
+func (s *Server) linkInstallation(ctx context.Context, uid, workspaceID string, by foundInstallations, i github.UserInstallation, held bool) error {
+	return s.Store.InTxRetry(ctx, func(tx *store.Store) error {
+		if _, err := tx.LockWorkspace(ctx, workspaceID, uid, connectRole); err != nil {
+			return err
+		}
+		in := store.GithubInstallation{
 			InstallationID: i.ID, AccountLogin: i.AccountLogin, AccountType: i.AccountType,
 			LinkedByGithubUserID: by.userID, LinkedByLogin: by.login,
-		})
+		}
+		if held {
+			ok, err := tx.RefreshInstallation(ctx, workspaceID, in, i.Suspended)
+			if err == nil && !ok {
+				return errNoLongerHeld
+			}
+			return err
+		}
+		err := tx.LinkInstallation(ctx, uid, workspaceID, in)
 		if err != nil || !i.Suspended {
 			return err
 		}
@@ -333,17 +436,16 @@ func (s *Server) disconnectGitHub(w http.ResponseWriter, r *http.Request) {
 	if err == nil && id > 0 && strconv.FormatInt(id, 10) == raw {
 		// Retried: a push locks the same services in another order (T6-4).
 		err = s.Store.InTxRetry(r.Context(), func(tx *store.Store) error {
-			return tx.UnlinkInstallation(r.Context(), userID(r), id)
+			i, err := tx.InstallationFor(r.Context(), userID(r), id, requiredRole(r))
+			if err != nil {
+				return err
+			}
+			return tx.UnlinkInstallation(r.Context(), i.WorkspaceID, id)
 		})
 	} else {
 		err = store.ErrNotFound
 	}
-	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "github_installation_not_found")
-		return
-	}
-	if err != nil {
-		s.internalError(w, r, err)
+	if s.refused(w, r, err, "github_installation_not_found") {
 		return
 	}
 	s.githubTokens.Invalidate(id)

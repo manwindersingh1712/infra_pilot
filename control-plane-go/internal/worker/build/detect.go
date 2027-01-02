@@ -71,7 +71,7 @@ type DetectResult struct {
 	// scrubbed: it holds the owner's own commands as they set them (Task 2
 	// STAFF-7: commands are not secrets; STAFF-11), even a variable value the
 	// owner pasted into one (which shows as [redacted] in startCommand).
-	// buildInfo, and so this field, is shown to the service owner only
+	// buildInfo, and so this field, is shown to members of the workspace only
 	// (SEC-3; TestBuildInfoEffectiveIsRawOtherFieldsScrubbed).
 	Effective      svcconfig.Effective `json:"effective"`
 	ConfigFile     string              `json:"configFile,omitempty"`

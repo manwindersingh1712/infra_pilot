@@ -32,9 +32,9 @@ type connectLocal struct {
 }
 
 // getServiceConnect answers a managed database's connection variables.
-// Owner only (404 otherwise, like every route); 400 connect_not_applicable
+// Masked for every member of the workspace; 400 connect_not_applicable
 // for a service that is not a managed database. Only the generated password
-// is decrypted, and it leaves the API only with ?reveal=true, which writes
+// is decrypted, and it leaves the API only with ?reveal=true, which a viewer may not use and which writes
 // getServiceEnv's audit line (no keys, no values).
 func (s *Server) getServiceConnect(w http.ResponseWriter, r *http.Request) {
 	svc, ok := s.ownedService(w, r)
@@ -45,7 +45,7 @@ func (s *Server) getServiceConnect(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "connect_not_applicable")
 		return
 	}
-	reveal := r.URL.Query().Get("reveal") == "true"
+	reveal := wantsReveal(r)
 	vars, err := s.Store.ListEnvVars(r.Context(), svc.ID)
 	if err != nil {
 		s.internalError(w, r, err)

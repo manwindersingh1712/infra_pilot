@@ -23,7 +23,7 @@ func installation(id int64, login string) store.GithubInstallation {
 
 func mustLink(t *testing.T, st *store.Store, userID string, id int64) {
 	t.Helper()
-	if err := st.LinkInstallation(context.Background(), userID, installation(id, "octo")); err != nil {
+	if err := st.LinkInstallation(context.Background(), userID, store.PersonalWorkspaceID(userID), installation(id, "octo")); err != nil {
 		t.Fatalf("link installation %d: %v", id, err)
 	}
 }
@@ -59,18 +59,18 @@ func TestLinkInstallationOtherUserConflict(t *testing.T) {
 	a := testutil.Seed(t, st, store.TypeApp)
 	b := testutil.Seed(t, st, store.TypeApp)
 	mustLink(t, st, a.UserID, 100)
-	if err := st.LinkInstallation(ctx, b.UserID, installation(100, "thief")); !errors.Is(err, store.ErrInstallationLinked) {
+	if err := st.LinkInstallation(ctx, b.UserID, store.PersonalWorkspaceID(b.UserID), installation(100, "thief")); !errors.Is(err, store.ErrInstallationLinked) {
 		t.Fatalf("second user's link err = %v, want ErrInstallationLinked", err)
 	}
-	got, err := st.InstallationForUser(ctx, a.UserID, 100)
+	got, err := st.InstallationFor(ctx, a.UserID, 100, store.RoleViewer)
 	if err != nil || got.UserID != a.UserID || got.AccountLogin != "octo" || got.AccountType != "User" ||
 		got.LinkedByGithubUserID != 7 || got.LinkedByLogin != "octo" || got.ID == "" || got.SuspendedAt != nil || got.RemovedAt != nil {
 		t.Fatalf("installation after the refused link: %+v, %v", got, err)
 	}
-	if _, err := st.InstallationForUser(ctx, b.UserID, 100); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.InstallationFor(ctx, b.UserID, 100, store.RoleViewer); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("foreign installation err = %v, want ErrNotFound", err)
 	}
-	if l, err := st.ListInstallationsForUser(ctx, b.UserID); err != nil || l == nil || len(l) != 0 {
+	if l, err := st.ListInstallations(ctx, store.PersonalWorkspaceID(b.UserID)); err != nil || l == nil || len(l) != 0 {
 		t.Fatalf("other user's list = %v, %v, want []", l, err)
 	}
 
@@ -80,24 +80,24 @@ func TestLinkInstallationOtherUserConflict(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := st.LinkInstallation(ctx, a.UserID, installation(100, "renamed")); err != nil {
+	if err := st.LinkInstallation(ctx, a.UserID, store.PersonalWorkspaceID(a.UserID), installation(100, "renamed")); err != nil {
 		t.Fatal(err)
 	}
-	again, err := st.InstallationForUser(ctx, a.UserID, 100)
+	again, err := st.InstallationFor(ctx, a.UserID, 100, store.RoleViewer)
 	if err != nil || again.ID != got.ID || again.AccountLogin != "renamed" || again.LinkedByLogin != "renamed" ||
 		again.SuspendedAt != nil || again.RemovedAt != nil {
 		t.Fatalf("relinked installation: %+v, %v", again, err)
 	}
 
 	// Nobody holds a removed installation, so another user may link it.
-	if err := st.UnlinkInstallation(ctx, a.UserID, 100); err != nil {
+	if err := st.UnlinkInstallation(ctx, store.PersonalWorkspaceID(a.UserID), 100); err != nil {
 		t.Fatal(err)
 	}
 	mustLink(t, st, b.UserID, 100)
-	if _, err := st.InstallationForUser(ctx, a.UserID, 100); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.InstallationFor(ctx, a.UserID, 100, store.RoleViewer); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("previous owner err = %v, want ErrNotFound", err)
 	}
-	if err := st.LinkInstallation(ctx, "no-such-user", installation(101, "x")); !errors.Is(err, store.ErrNoSuchUser) {
+	if err := st.LinkInstallation(ctx, "no-such-user", store.PersonalWorkspaceID("no-such-user"), installation(101, "x")); !errors.Is(err, store.ErrNoSuchUser) {
 		t.Fatalf("unknown user err = %v, want ErrNoSuchUser", err)
 	}
 }
@@ -111,7 +111,7 @@ func TestMarkInstallation(t *testing.T) {
 	if err := st.MarkInstallation(ctx, 100, store.InstallationSuspended); err != nil {
 		t.Fatal(err)
 	}
-	got, err := st.InstallationForUser(ctx, f.UserID, 100)
+	got, err := st.InstallationFor(ctx, f.UserID, 100, store.RoleViewer)
 	if err != nil || got.SuspendedAt == nil || got.RemovedAt != nil {
 		t.Fatalf("suspended: %+v, %v", got, err)
 	}
@@ -121,14 +121,14 @@ func TestMarkInstallation(t *testing.T) {
 	if err := st.MarkInstallation(ctx, 100, store.InstallationUnsuspended); err != nil {
 		t.Fatal(err)
 	}
-	if got, err = st.InstallationForUser(ctx, f.UserID, 100); err != nil || got.SuspendedAt != nil {
+	if got, err = st.InstallationFor(ctx, f.UserID, 100, store.RoleViewer); err != nil || got.SuspendedAt != nil {
 		t.Fatalf("unsuspended: %+v, %v", got, err)
 	}
 	// CTO-8: an uninstall nulls only the installation id.
 	if err := st.MarkInstallation(ctx, 100, store.InstallationRemoved); err != nil {
 		t.Fatal(err)
 	}
-	if l, _ := st.ListInstallationsForUser(ctx, f.UserID); len(l) != 0 {
+	if l, _ := st.ListInstallations(ctx, store.PersonalWorkspaceID(f.UserID)); len(l) != 0 {
 		t.Fatalf("a removed installation is listed: %v", l)
 	}
 	svc := getService(t, st, f.ServiceID)
@@ -154,10 +154,10 @@ func TestUnlinkKeepsRepoURL(t *testing.T) {
 	mustSetGithub(t, st, other.ServiceID, 55, 200, true)
 	before := getService(t, st, f.ServiceID)
 
-	if err := st.UnlinkInstallation(ctx, other.UserID, 100); !errors.Is(err, store.ErrNotFound) {
+	if err := st.UnlinkInstallation(ctx, store.PersonalWorkspaceID(other.UserID), 100); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("foreign unlink err = %v, want ErrNotFound", err)
 	}
-	if err := st.UnlinkInstallation(ctx, f.UserID, 100); err != nil {
+	if err := st.UnlinkInstallation(ctx, store.PersonalWorkspaceID(f.UserID), 100); err != nil {
 		t.Fatal(err)
 	}
 	svc := getService(t, st, f.ServiceID)
@@ -168,7 +168,7 @@ func TestUnlinkKeepsRepoURL(t *testing.T) {
 	if o := getService(t, st, other.ServiceID); o.GithubInstallationID == nil || *o.GithubInstallationID != 200 {
 		t.Fatalf("another installation's service changed: %+v", o)
 	}
-	if err := st.UnlinkInstallation(ctx, f.UserID, 100); !errors.Is(err, store.ErrNotFound) {
+	if err := st.UnlinkInstallation(ctx, store.PersonalWorkspaceID(f.UserID), 100); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("second unlink err = %v, want ErrNotFound", err)
 	}
 }
@@ -335,11 +335,11 @@ func TestPushTargetsIgnoresDeletedAndOtherBranch(t *testing.T) {
 		byID[p.ServiceID] = p
 	}
 	linked, revoked := byID[f.ServiceID], byID[other.ServiceID]
-	if linked.OwnerUserID != f.UserID || linked.InstallationID == nil || *linked.InstallationID != 100 ||
-		linked.InstallationOwner == nil || *linked.InstallationOwner != f.UserID || !linked.AutoDeploy || linked.ServiceType != store.TypeApp {
+	if linked.InstallationID == nil || *linked.InstallationID != 100 ||
+		!linked.SameWorkspace || !linked.AutoDeploy || linked.ServiceType != store.TypeApp {
 		t.Fatalf("linked target: %+v", linked)
 	}
-	if revoked.OwnerUserID != other.UserID || revoked.InstallationID != nil || revoked.InstallationOwner != nil || revoked.AutoDeploy {
+	if revoked.InstallationID != nil || revoked.SameWorkspace || revoked.AutoDeploy {
 		t.Fatalf("revoked target: %+v", revoked)
 	}
 	if none, err := st.PushTargets(ctx, 99, "main"); err != nil || none == nil || len(none) != 0 {
@@ -537,7 +537,7 @@ func TestLinkRacingDisconnectGivesNoAccess(t *testing.T) {
 		if err := tx.SetServiceGithub(ctx, a.ServiceID, &repo, &inst, nil, true); err != nil {
 			return err
 		}
-		return st.UnlinkInstallation(ctx, a.UserID, 100) // another connection
+		return st.UnlinkInstallation(ctx, store.PersonalWorkspaceID(a.UserID), 100) // another connection
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -549,7 +549,7 @@ func TestLinkRacingDisconnectGivesNoAccess(t *testing.T) {
 	mustLink(t, st, b.UserID, 100)
 	wantAccess(t, st, a.ServiceID, d.ID, 55, 0)
 	targets, err := st.PushTargets(ctx, 55, "main")
-	if err != nil || len(targets) != 1 || targets[0].InstallationOwner == nil || *targets[0].InstallationOwner == targets[0].OwnerUserID {
+	if err != nil || len(targets) != 1 || targets[0].InstallationID == nil || targets[0].SameWorkspace {
 		t.Fatalf("targets %+v, %v: A must not own B's installation", targets, err)
 	}
 }
@@ -575,7 +575,7 @@ func TestPushTargetsOrderAndRemovedInstallation(t *testing.T) {
 		t.Fatalf("targets %+v, %v, want s-a, s-b, s-c", got, err)
 	}
 	for _, p := range got {
-		if p.InstallationOwner != nil {
+		if p.SameWorkspace {
 			t.Fatalf("removed installation has an owner: %+v", p)
 		}
 	}
@@ -588,7 +588,7 @@ func TestRemovedInstallationIDs(t *testing.T) {
 	b := testutil.Seed(t, st, store.TypeApp)
 	ids := func(userID string) []int64 {
 		t.Helper()
-		got, err := st.RemovedInstallationIDs(ctx, userID)
+		got, err := st.RemovedInstallationIDs(ctx, store.PersonalWorkspaceID(userID))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -601,7 +601,7 @@ func TestRemovedInstallationIDs(t *testing.T) {
 	if got := ids(a.UserID); len(got) != 0 {
 		t.Fatalf("nothing removed yet: %v", got)
 	}
-	if err := st.UnlinkInstallation(ctx, a.UserID, 101); err != nil {
+	if err := st.UnlinkInstallation(ctx, store.PersonalWorkspaceID(a.UserID), 101); err != nil {
 		t.Fatal(err)
 	}
 	for id, state := range map[int64]string{102: store.InstallationRemoved, 103: store.InstallationSuspended} {

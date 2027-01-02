@@ -7,32 +7,51 @@ import (
 	"github.com/lucsky/cuid"
 )
 
-const projectCols = `"id", "name", "ownerUserId", "createdAt"`
+// projectCols are read with memberOf, as the user it names.
+const projectCols = `p."id", p."name", p."ownerUserId", p."createdAt", p."workspaceId", m."role"`
 
 func scanProject(row pgx.Row) (Project, error) {
 	var p Project
-	err := row.Scan(&p.ID, &p.Name, &p.OwnerUserID, &p.CreatedAt.Time)
+	err := row.Scan(&p.ID, &p.Name, &p.OwnerUserID, &p.CreatedAt.Time, &p.WorkspaceID, &p.Role)
 	return p, noRows(err)
 }
 
-// CreateProject returns ErrNoSuchUser when ownerUserID is not a user.
-func (s *Store) CreateProject(ctx context.Context, name, ownerUserID string) (Project, error) {
+// CreateProject makes a project in the workspace, if the user's role there is
+// at least minRole at that moment. ErrNotFound: no such workspace, or a
+// stranger.
+func (s *Store) CreateProject(ctx context.Context, name, userID, workspaceID string, minRole Role) (Project, error) {
+	ws, err := s.WorkspaceFor(ctx, workspaceID, userID, minRole)
+	if err != nil {
+		return Project{}, err
+	}
 	p, err := scanProject(s.db.QueryRow(ctx,
-		`INSERT INTO "Project" ("id", "name", "ownerUserId") VALUES ($1, $2, $3) RETURNING `+projectCols,
-		cuid.New(), name, ownerUserID))
-	if isForeignKeyViolation(err) {
-		return Project{}, ErrNoSuchUser
+		`WITH p AS (INSERT INTO "Project" ("id", "name", "ownerUserId", "workspaceId") VALUES ($1, $2, $3, $4) RETURNING *)
+		 SELECT p."id", p."name", p."ownerUserId", p."createdAt", p."workspaceId", $5::text FROM p`,
+		cuid.New(), name, userID, workspaceID, ws.Role))
+	if isForeignKeyViolation(err) { // the workspace was deleted meanwhile
+		return Project{}, ErrNotFound
 	}
 	return p, err
 }
 
-func (s *Store) ListProjects(ctx context.Context, ownerUserID string) ([]Project, error) {
+// ListProjects returns the projects of every workspace the user is a member
+// of, or of one workspace, newest first.
+func (s *Store) ListProjects(ctx context.Context, userID, workspaceID string) ([]Project, error) {
 	rows, err := s.db.Query(ctx,
-		`SELECT `+projectCols+` FROM "Project" WHERE "ownerUserId" = $1 ORDER BY "createdAt" DESC`, ownerUserID)
+		`SELECT `+projectCols+` `+memberOf("$1")+`
+		 WHERE $2 = '' OR p."workspaceId" = $2 ORDER BY p."createdAt" DESC`, userID, workspaceID)
 	return collect(rows, err, scanProject)
 }
 
-func (s *Store) GetProjectForOwner(ctx context.Context, id, ownerUserID string) (Project, error) {
-	return scanProject(s.db.QueryRow(ctx,
-		`SELECT `+projectCols+` FROM "Project" WHERE "id" = $1 AND "ownerUserId" = $2`, id, ownerUserID))
+// GetProjectFor returns a project of one of the user's workspaces. ErrNotFound
+// for a stranger, ErrRoleForbidden for a role below minRole.
+func (s *Store) GetProjectFor(ctx context.Context, id, userID string, minRole Role) (Project, error) {
+	p, err := scanProject(s.db.QueryRow(ctx, `SELECT `+projectCols+` `+memberOf("$2")+` WHERE p."id" = $1`, id, userID))
+	if err != nil {
+		return Project{}, err
+	}
+	if err := allow(&p.Role, minRole); err != nil {
+		return Project{}, err
+	}
+	return p, nil
 }

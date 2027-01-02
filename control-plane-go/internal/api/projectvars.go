@@ -15,8 +15,8 @@ import (
 )
 
 // Shared variables (Plan 4 P2-6, P2-1 ruling 5): a project's variables that
-// services read through ${{shared.VAR}}. Every route checks the project's
-// owner first (404 otherwise), like the service env routes, and values are
+// services read through ${{shared.VAR}}. Every route checks the caller's role
+// first (404 or 403), like the service env routes, and values are
 // stored encrypted and answered masked unless ?reveal=true.
 
 // getProjectVariables lists the shared variables, masked; ?reveal=true
@@ -28,7 +28,7 @@ func (s *Server) getProjectVariables(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	reveal := q.Get("reveal") == "true"
+	reveal := wantsReveal(r)
 	var only map[string]bool
 	if _, filtered := q["keys"]; reveal && filtered {
 		if only, ok = parseRevealKeys(q.Get("keys")); !ok {
@@ -36,7 +36,7 @@ func (s *Server) getProjectVariables(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	vars, err := s.Store.ListProjectVarsForOwner(r.Context(), id, userID(r))
+	vars, err := s.Store.ListProjectVarsFor(r.Context(), id, userID(r))
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "Project not found")
 		return
@@ -170,7 +170,7 @@ func (s *Server) getProjectReferences(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	svcs, err := s.Store.ListServicesForOwner(ctx, userID(r), id)
+	svcs, err := s.Store.ListServicesFor(ctx, userID(r), id)
 	if err != nil {
 		s.internalError(w, r, err)
 		return

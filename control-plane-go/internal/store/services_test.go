@@ -88,13 +88,13 @@ func TestServiceSettingsRoundTrip(t *testing.T) {
 		t.Fatalf("JSON: %s", b)
 	}
 	// Every read path carries the settings.
-	owned, err := st.GetServiceForOwner(ctx, f.ServiceID, f.UserID)
+	owned, err := st.GetServiceFor(ctx, f.ServiceID, f.UserID, store.RoleViewer)
 	if err != nil || owned.Settings.TargetPort == nil || *owned.Settings.TargetPort != 8081 {
 		t.Fatalf("GetServiceForOwner: %+v %v", owned.Settings, err)
 	}
-	list, err := st.ListServicesForOwner(ctx, f.UserID, f.ProjectID)
+	list, err := st.ListServicesFor(ctx, f.UserID, f.ProjectID)
 	if err != nil || len(list) != 1 || list[0].Settings.StartCommand == nil || *list[0].Settings.StartCommand != "npm start" {
-		t.Fatalf("ListServicesForOwner: %+v %v", list, err)
+		t.Fatalf("ListServicesFor: %+v %v", list, err)
 	}
 
 	// Clearing: nil optional fields become NULL, the NOT NULL ones fall back to their defaults.

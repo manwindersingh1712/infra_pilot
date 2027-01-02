@@ -632,21 +632,21 @@ func (s *Store) GetJob(ctx context.Context, id string) (Job, error) {
 	return j, noRows(err)
 }
 
-// ownedByCaller limits deployments to live services in projects owned by $2.
-const ownedByCaller = `"serviceId" IN (
-	SELECT s."id" FROM "Service" s JOIN "Project" p ON p."id" = s."projectId"
-	WHERE p."ownerUserId" = $2 AND s."deletedAt" IS NULL)`
-
-func (s *Store) GetDeploymentForOwner(ctx context.Context, id, ownerUserID string) (Deployment, error) {
-	return scanDeployment(s.db.QueryRow(ctx,
-		`SELECT `+deploymentCols+` FROM "Deployment" WHERE "id" = $1 AND `+ownedByCaller, id, ownerUserID))
+// GetDeploymentFor returns a deployment of a live service. ErrNotFound for a
+// stranger, ErrRoleForbidden for a role below minRole.
+func (s *Store) GetDeploymentFor(ctx context.Context, id, userID string, minRole Role) (Deployment, error) {
+	return scanFor(s.db.QueryRow(ctx,
+		`SELECT (SELECT `+roleOn(`s."projectId"`, "$2")+` FROM "Service" s WHERE s."id" = "Deployment"."serviceId" AND s."deletedAt" IS NULL), `+
+			deploymentCols+` FROM "Deployment" WHERE "id" = $1`, id, userID), minRole, scanDeployment)
 }
 
-// ListDeploymentsForOwner returns the caller's 50 newest deployments, optionally for one service.
-func (s *Store) ListDeploymentsForOwner(ctx context.Context, ownerUserID, serviceID string) ([]Deployment, error) {
+// ListDeploymentsFor returns the 50 newest deployments the user can see,
+// optionally for one service.
+func (s *Store) ListDeploymentsFor(ctx context.Context, userID, serviceID string) ([]Deployment, error) {
 	rows, err := s.db.Query(ctx,
 		`SELECT `+deploymentCols+` FROM "Deployment"
-		 WHERE ($1 = '' OR "serviceId" = $1) AND `+ownedByCaller+`
-		 ORDER BY "createdAt" DESC, "id" DESC LIMIT 50`, serviceID, ownerUserID)
+		 WHERE ($1 = '' OR "serviceId" = $1) AND "serviceId" IN (
+		   SELECT s."id" FROM "Service" s WHERE s."projectId" IN `+projectsOf("$2")+` AND s."deletedAt" IS NULL)
+		 ORDER BY "createdAt" DESC, "id" DESC LIMIT 50`, serviceID, userID)
 	return collect(rows, err, scanDeployment)
 }

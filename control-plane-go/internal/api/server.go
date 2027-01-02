@@ -1,5 +1,6 @@
 // Package api is the HTTP API used by cp-ui. Every route except health, auth
-// and the ticket-authenticated log stream requires a JWT and checks ownership.
+// and the ticket-authenticated log stream requires a JWT and checks the caller's
+// role in the workspace (routeRoles).
 package api
 
 import (
@@ -84,7 +85,10 @@ type Server struct {
 	// creates and links that read from GitHub.
 	githubListLimit *ipLimiter
 	githubLinkLimit *ipLimiter
-	githubTokens    *githubCache // tokens and lists; nil while GitHub is off
+	// POST /workspaces, keyed by user; the two invite routes, per address.
+	workspaceLimit *ipLimiter
+	inviteLimit    *ipLimiter
+	githubTokens   *githubCache // tokens and lists; nil while GitHub is off
 	// POST /webhooks/github (Plan 5 Task 6): webhookLimit counts bad
 	// signatures only. The two logs are written at most once a minute.
 	webhookLimit   *ipLimiter
@@ -128,6 +132,8 @@ func newServer(d Deps) *Server {
 		githubSignInLimit:  lim(githubSignInBurst, strictEvery),
 		githubListLimit:    newIPLimiter(githubListBurst, githubListEvery),
 		githubLinkLimit:    newIPLimiter(githubLinkBurst, githubLinkEvery),
+		workspaceLimit:     newIPLimiter(workspaceBurst, workspaceEvery),
+		inviteLimit:        lim(inviteBurst, strictEvery),
 		githubTokens:       tokens,
 		webhookLimit:       lim(webhookBadBurst, webhookBadEvery),
 		webhookSlots:       newBodySlots(webhookSlots, webhookAddrSlots, webhookSlotWait, webhookReadTime),
@@ -178,6 +184,19 @@ func (s *Server) routes(mux router) {
 	if s.DevLogin {
 		mux.HandleFunc("POST /dev/login", devHostOnly(s.devLogin))
 	}
+
+	mux.Handle("GET /workspaces", s.private(s.listWorkspaces))
+	mux.Handle("POST /workspaces", s.private(userLimited(s.workspaceLimit, s.createWorkspace)))
+	mux.Handle("PATCH /workspaces/{id}", s.private(s.renameWorkspace))
+	mux.Handle("DELETE /workspaces/{id}", s.private(s.deleteWorkspace))
+	mux.Handle("GET /workspaces/{id}/members", s.private(s.listMembers))
+	mux.Handle("PATCH /workspaces/{id}/members/{userId}", s.private(s.setMemberRole))
+	mux.Handle("DELETE /workspaces/{id}/members/{userId}", s.private(s.removeMember))
+	mux.Handle("GET /workspaces/{id}/invites", s.private(s.listInvites))
+	mux.Handle("POST /workspaces/{id}/invites", s.private(s.createInvite))
+	mux.Handle("DELETE /workspaces/{id}/invites/{inviteId}", s.private(s.revokeInvite))
+	mux.Handle("POST /invites/preview", s.inviteLimit.wrap(s.private(s.previewInvite)))
+	mux.Handle("POST /invites/accept", s.inviteLimit.wrap(s.private(s.acceptInvite)))
 
 	mux.Handle("POST /projects", s.private(s.createProject))
 	mux.Handle("GET /projects", s.private(s.listProjects))
